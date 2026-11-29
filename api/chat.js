@@ -1,10 +1,8 @@
 const MODEL_FALLBACK_CHAIN = [
-  "gemini-3.8-flash",
-  "gemini-3.7-flash",
-  "gemini-3.6-flash",
-  "gemini-3.5-flash",
-  "gemini-flash-latest",
-  "gemini-flash-lite-latest",
+  { name: "gemini-3.5-flash", timeoutMs: 12000 },
+  { name: "gemini-3.5-flash-lite", timeoutMs: 8000 },
+  { name: "gemini-flash-lite-latest", timeoutMs: 8000 },
+  { name: "gemini-3.1-flash-lite", timeoutMs: 8000 },
 ];
 
 module.exports = async (req, res) => {
@@ -55,7 +53,9 @@ module.exports = async (req, res) => {
     let lastStatus = 500;
     let lastError = "Gemini API 呼叫失敗";
 
-    for (const model of MODEL_FALLBACK_CHAIN) {
+    for (const { name: model, timeoutMs } of MODEL_FALLBACK_CHAIN) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), timeoutMs);
       try {
         const response = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -63,6 +63,7 @@ module.exports = async (req, res) => {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: payload,
+            signal: ac.signal,
           }
         );
 
@@ -76,12 +77,13 @@ module.exports = async (req, res) => {
         lastStatus = response.status;
         lastError = data?.error?.message || `Gemini API 錯誤 (${response.status})`;
 
-        // Retry next fallback model on transient overload (429/503) or deprecated model (404)
         if (![404, 429, 500, 503].includes(response.status)) {
           return res.status(response.status).json({ error: lastError });
         }
       } catch (innerErr) {
-        lastError = innerErr.message;
+        lastError = innerErr.name === "AbortError" ? `模型 ${model} 回應逾時` : innerErr.message;
+      } finally {
+        clearTimeout(timer);
       }
     }
 
