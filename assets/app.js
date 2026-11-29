@@ -281,6 +281,7 @@ async function bootstrap() {
     divVault.slice(0, 3).forEach((s) => STATE.simSelected.add(s.code));
 
     renderHeaderAndTicker();
+    renderDataHealth();
     renderNotificationBell();
     renderDashboard();
     renderSmartMoneyView();
@@ -324,8 +325,10 @@ function switchView(viewName) {
   STATE.currentView = viewName;
   const pop = document.getElementById("notifPopover");
   const bell = document.getElementById("notifBellBtn");
+  const dhPop = document.getElementById("dataHealthPopover");
   if (pop) pop.classList.remove("open");
   if (bell) bell.classList.remove("active");
+  if (dhPop) dhPop.classList.remove("open");
 
   document.querySelectorAll(".view-panel").forEach((p) => p.classList.remove("active"));
   const target = document.getElementById(`view-${viewName}`);
@@ -414,6 +417,51 @@ function renderHeaderAndTicker() {
 
   // Duplicate track for seamless infinite marquee
   document.getElementById("tickerTrack").innerHTML = html + html;
+}
+
+function renderDataHealth() {
+  const dh = STATE.summary?.dataHealth;
+  if (!dh) return;
+
+  const isHealthy = dh.status === "healthy";
+  const dot = document.getElementById("dataHealthDot");
+  const badge = document.getElementById("dhStatusBadge");
+  if (dot) {
+    dot.style.background = isHealthy ? "#10b981" : "#f59e0b";
+    dot.style.boxShadow = isHealthy ? "0 0 8px #10b981" : "0 0 8px #f59e0b";
+  }
+  if (badge) {
+    badge.textContent = isHealthy ? "全源正常 ✓" : `降級警示 (${(dh.warnings || []).length})`;
+    badge.className = `badge mono ${isHealthy ? "badge-down" : "badge-gold"}`;
+  }
+
+  const sources = Object.values(dh.sources || {});
+  const listEl = document.getElementById("dhSourcesList");
+  if (listEl) {
+    const warnBanner = (dh.warnings || []).length
+      ? `<div style="padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.4);color:#fde68a;margin-bottom:4px;">${dh.warnings.map((w) => `⚠ ${escapeHtml(w)}`).join("<br/>")}</div>`
+      : "";
+    listEl.innerHTML =
+      warnBanner +
+      sources
+        .map(
+          (src) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.72);border:1px solid rgba(30,41,59,0.8);">
+            <span>${src.ok ? '<span style="color:#34d399;">✓</span>' : '<span style="color:#f59e0b;">⚠</span>'} ${escapeHtml(src.label)}</span>
+            <span class="mono" style="font-weight:700;color:${src.ok ? "#e2e8f0" : "#fcd34d"};">${fmtInt(src.count)} 筆</span>
+          </div>`
+        )
+        .join("");
+  }
+
+  const metaEl = document.getElementById("dhFooterMeta");
+  if (metaEl) {
+    metaEl.textContent = `NaN/Inf 淨化：${dh.nanSanitizedCount || 0} 筆 · TDCC ${dh.tdccDate || "--"}`;
+  }
+  const tdEl = document.getElementById("dhTradeDateBadge");
+  if (tdEl) {
+    tdEl.textContent = `交易日 ${dh.tradeDate || "--"}`;
+  }
 }
 
 /* ---------- VIEW 1: DASHBOARD ---------- */
@@ -1451,8 +1499,10 @@ async function openStockDeepDive(code) {
   STATE.ddCode = clean;
   const pop = document.getElementById("notifPopover");
   const bell = document.getElementById("notifBellBtn");
+  const dhPop = document.getElementById("dataHealthPopover");
   if (pop) pop.classList.remove("open");
   if (bell) bell.classList.remove("active");
+  if (dhPop) dhPop.classList.remove("open");
 
   if (STATE.currentView !== "deepdive") {
     STATE.currentView = "deepdive";
@@ -1751,6 +1801,29 @@ function renderDeepDiveChart(candles) {
 
 function renderDeepDiveRadar(scores) {
   document.getElementById("ddTotalScoreBadge").textContent = `${scores.total} / 100`;
+  const bd = document.getElementById("ddScoreBreakdown");
+  if (bd) {
+    const dims = [
+      { name: "基本估值", w: "22%", v: scores.valuation, desc: "PE/PB/殖利率" },
+      { name: "營收成長", w: "22%", v: scores.growth, desc: "月營收YoY動能" },
+      { name: "技術趨勢", w: "24%", v: scores.technical, desc: "MA5/20/60・RSI・MACD" },
+      { name: "量價動能", w: "17%", v: scores.momentum, desc: "5/20日報酬・量比" },
+      { name: "防禦穩定", w: "15%", v: scores.defense, desc: "20日波動・殖利率緩衝" },
+    ];
+    bd.innerHTML =
+      `<div style="font-weight:700;color:#cbd5e1;margin-bottom:6px;">評分依據與權重拆解（滿分 100）：</div>` +
+      `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;">` +
+      dims
+        .map(
+          (d) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 7px;border-radius:6px;background:rgba(10,16,30,0.7);border:1px solid rgba(30,41,59,0.75);">
+            <span><b>${d.name}</b> <span class="text-muted">(${d.w})</span></span>
+            <span class="mono" style="font-weight:700;color:${scoreColor(d.v)};">${d.v}</span>
+          </div>`
+        )
+        .join("") +
+      `</div>`;
+  }
   const ctx = document.getElementById("ddRadarCanvas").getContext("2d");
   if (STATE.ddRadarChart) STATE.ddRadarChart.destroy();
   STATE.ddRadarChart = new Chart(ctx, {
@@ -2941,6 +3014,50 @@ function ensurePortfolioWeights() {
   }
 }
 
+function buildWatchlistSignalBadges(h) {
+  const badges = [];
+  const price = Number(h.price) || 0;
+  const chg = Number(h.changePct) || 0;
+  const yld = Number(h.yield) || 0;
+
+  // Check active Paper Trade stop-loss / take-profit first
+  const activePt = (STATE.paperTrades || []).find((t) => t.code === h.code);
+  if (activePt && price > 0) {
+    if (activePt.sl > 0 && price <= activePt.sl) {
+      badges.push(`<span class="risk-badge">🚨 跌破停損 ${fmtPrice(activePt.sl)}</span>`);
+    } else if (activePt.sl > 0 && price <= activePt.sl * 1.03) {
+      badges.push(`<span class="badge badge-gold" style="font-size:10px;">⚠️ 逼近停損 ${fmtPrice(activePt.sl)}</span>`);
+    }
+    if (activePt.tp > 0 && price >= activePt.tp) {
+      badges.push(`<span class="badge badge-up" style="font-size:10px;">🎯 觸及停利</span>`);
+    }
+  } else if (h.stopLoss > 0 && price > 0 && price <= h.stopLoss * 1.02) {
+    badges.push(`<span class="badge badge-gold" style="font-size:10px;">⚠️ 逼近停損參考</span>`);
+  }
+
+  if (chg >= 5.0) {
+    badges.push(`<span class="badge badge-up" style="font-size:10px;">🔥 強勢急漲</span>`);
+  } else if (chg <= -4.0) {
+    badges.push(`<span class="badge badge-down" style="font-size:10px;">📉 顯著回檔</span>`);
+  }
+
+  if (yld >= 5.0) {
+    badges.push(`<span class="badge badge-gold" style="font-size:10px;">💰 高息 ${fmtNum(yld, 1)}%</span>`);
+  }
+
+  if ((h.chipSignals || []).includes("法人偷偷吃貨")) {
+    badges.push(`<span class="signal-chip-sm" style="font-size:10px;padding:1px 5px;">🐋 法人吃貨</span>`);
+  }
+
+  if (Array.isArray(h.riskFlags) && h.riskFlags.length) {
+    badges.push(renderRiskBadges(h.riskFlags.slice(0, 1)));
+  }
+
+  return badges.length
+    ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">${badges.slice(0, 3).join("")}</div>`
+    : "";
+}
+
 function renderPortfolioView() {
   renderPaperTrades();
   const tbody = document.getElementById("portfolioTableBody");
@@ -2986,6 +3103,7 @@ function renderPortfolioView() {
             <span class="mono" style="font-weight:700;color:#38bdf8;">${h.code}</span>
             <span style="font-weight:600;margin-left:6px;">${escapeHtml(h.name)}</span>
             <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(h.etfCategory || h.sector)}</div>
+            ${buildWatchlistSignalBadges(h)}
           </td>
           <td class="mono" style="font-weight:700;">${fmtPrice(h.price)}</td>
           <td class="mono ${chgClass(h.changePct)}">${fmtSignedPct(h.changePct)}</td>
@@ -3761,6 +3879,17 @@ function bindGlobalEvents() {
     e.target.value = "";
   });
 
+  // Data Health Popover
+  const dhPill = document.getElementById("dataHealthPill");
+  const dhPop = document.getElementById("dataHealthPopover");
+  dhPill.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const opening = !dhPop.classList.contains("open");
+    dhPop.classList.toggle("open", opening);
+    document.getElementById("notifPopover").classList.remove("open");
+  });
+  dhPop.addEventListener("click", (e) => e.stopPropagation());
+
   // Notification Bell Popover
   const bellBtn = document.getElementById("notifBellBtn");
   const bellPop = document.getElementById("notifPopover");
@@ -3769,12 +3898,14 @@ function bindGlobalEvents() {
     const opening = !bellPop.classList.contains("open");
     bellPop.classList.toggle("open", opening);
     bellBtn.classList.toggle("active", opening);
+    dhPop.classList.remove("open");
   });
   bellPop.addEventListener("click", (e) => e.stopPropagation());
   document.getElementById("bellGoRadarBtn").addEventListener("click", () => switchView("smartmoney"));
   document.addEventListener("click", () => {
     bellPop.classList.remove("open");
     bellBtn.classList.remove("active");
+    dhPop.classList.remove("open");
   });
 
   // Smart Money signal filter chips
@@ -3964,6 +4095,7 @@ function bindGlobalEvents() {
       document.getElementById("notifSettingsModal").classList.remove("open");
       document.getElementById("notifPopover").classList.remove("open");
       document.getElementById("notifBellBtn").classList.remove("active");
+      document.getElementById("dataHealthPopover").classList.remove("open");
     }
   });
 

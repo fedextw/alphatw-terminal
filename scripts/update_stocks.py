@@ -194,7 +194,26 @@ def safe_float(val, default=0.0):
 
 
 def safe_round(val, digits=2, default=0.0):
-    return round(safe_float(val, default), digits)
+    v = round(safe_float(val, default), digits)
+    if math.isnan(v) or math.isinf(v):
+        return default
+    return v
+
+
+def sanitize_json(obj, counter=None):
+    """Recursively replace any NaN/Inf floats with 0.0 so JSON is strictly RFC 8259 valid."""
+    if counter is None:
+        counter = [0]
+    if isinstance(obj, float):
+        if math.isnan(obj) or math.isinf(obj):
+            counter[0] += 1
+            return 0.0
+        return obj
+    if isinstance(obj, dict):
+        return {k: sanitize_json(v, counter) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [sanitize_json(v, counter) for v in obj]
+    return obj
 
 
 def roc_to_iso(roc_str):
@@ -1464,9 +1483,43 @@ def main():
     updated_at = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S (台灣時間)")
     all_sectors = sorted({s["sector"] for s in all_stocks if s["sector"]})
 
+    # Build comprehensive Data Health telemetry
+    health_sources = {
+        "twseQuotes": {"label": "TWSE 上市收盤行情", "count": len(twse_day), "ok": len(twse_day) > 500},
+        "twseValuation": {"label": "TWSE 本益比/殖利率", "count": len(twse_pe), "ok": len(twse_pe) > 500},
+        "twseRevenue": {"label": "TWSE 上市月營收", "count": len(twse_rev), "ok": len(twse_rev) > 500},
+        "tpexQuotes": {"label": "TPEx 上櫃收盤行情", "count": len(tpex_day), "ok": len(tpex_day) > 500},
+        "tpexValuation": {"label": "TPEx 上櫃估值", "count": len(tpex_pe), "ok": len(tpex_pe) > 300},
+        "tpexRevenue": {"label": "TPEx 上櫃月營收", "count": len(tpex_rev), "ok": len(tpex_rev) > 300},
+        "tdccDispersion": {"label": "TDCC 集保股權分散", "count": len(tdcc_map), "ok": len(tdcc_map) > 500},
+        "instFlow": {"label": "三大法人買賣超", "count": len(inst_map), "ok": len(inst_map) > 500},
+        "marginBalance": {"label": "融資融券餘額", "count": len(margin_map), "ok": len(margin_map) > 500},
+        "exDividend": {"label": "除權息預告表", "count": len(ex_dividend_calendar), "ok": True},
+        "riskWarnings": {"label": "注意與處置股公告", "count": len(notice_codes) + len(punish_map), "ok": True},
+        "globalIndices": {"label": "全球 8 大總經指標", "count": len(global_data), "ok": len(global_data) >= 6},
+        "taiexCandles": {"label": "加權指數歷史日K", "count": len(taiex.get("candles", [])), "ok": len(taiex.get("candles", [])) >= 60},
+    }
+    health_warnings = [
+        f"{v['label']} 筆數異常（僅 {v['count']} 筆）"
+        for v in health_sources.values()
+        if not v["ok"]
+    ]
+    data_health = {
+        "status": "healthy" if not health_warnings else "degraded",
+        "updatedAt": updated_at,
+        "tradeDate": roc_to_iso(trade_date_roc),
+        "tdccDate": tdcc_date,
+        "totalSecurities": len(all_stocks),
+        "sourceLabels": ["TWSE 證交所", "TPEx 櫃買中心", "TDCC 集保", "Yahoo Finance"],
+        "sources": health_sources,
+        "warnings": health_warnings,
+        "nanSanitizedCount": 0,
+    }
+
     market_summary = {
         "updatedAt": updated_at,
         "tradeDateRoc": trade_date_roc,
+        "dataHealth": data_health,
         "taiex": taiex,
         "globalMarkets": global_data,
         "usSupplyChain": us_supply_chain,
@@ -1526,22 +1579,37 @@ def main():
     ]
 
     os.makedirs("data", exist_ok=True)
+    nan_counter = [0]
+    clean_summary = sanitize_json(market_summary, nan_counter)
+    clean_all_payload = sanitize_json(
+        {
+            "updatedAt": updated_at,
+            "count": len(compact_stocks),
+            "dataHealth": {
+                "status": data_health["status"],
+                "tradeDate": data_health["tradeDate"],
+                "warnings": health_warnings,
+                "nanSanitizedCount": nan_counter[0],
+            },
+            "stocks": compact_stocks,
+        },
+        nan_counter,
+    )
+    clean_summary["dataHealth"]["nanSanitizedCount"] = nan_counter[0]
+    clean_all_payload["dataHealth"]["nanSanitizedCount"] = nan_counter[0]
+
     with open("data/market_summary.json", "w", encoding="utf-8") as f:
-        json.dump(market_summary, f, ensure_ascii=False, separators=(",", ":"))
+        json.dump(clean_summary, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
     with open("data/all_stocks.json", "w", encoding="utf-8") as f:
-        json.dump(
-            {"updatedAt": updated_at, "count": len(compact_stocks), "stocks": compact_stocks},
-            f,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        json.dump(clean_all_payload, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
     summary_kb = os.path.getsize("data/market_summary.json") / 1024
     all_kb = os.path.getsize("data/all_stocks.json") / 1024
     risk_flagged_cnt = sum(1 for s in all_stocks if s.get("riskFlags"))
     print(f"[DONE] data/market_summary.json ({summary_kb:.1f} KB)")
     print(f"[DONE] data/all_stocks.json ({all_kb:.1f} KB, {len(compact_stocks)} stocks, riskFlagged={risk_flagged_cnt})")
+    print(f"[HEALTH] status={data_health['status']}, warnings={len(health_warnings)}, nanSanitized={nan_counter[0]}, sourcesOk={sum(1 for v in health_sources.values() if v['ok'])}/{len(health_sources)}")
     print("=== LIVE QUOTE AUDIT (100% TWSE/TPEx/Yahoo Official Data) ===")
     g_map = {g["symbol"]: g for g in global_data}
     print(f"  ^TWII (加權指數): {taiex['price']:,.2f} ({taiex['changePct']:+.2f}%) | TradeDateROC={trade_date_roc}")

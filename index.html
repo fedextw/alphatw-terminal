@@ -54,9 +54,28 @@
     </div>
 
     <div class="topbar-actions">
-      <div class="status-pill">
-        <i data-lucide="clock" style="width:13px;height:13px;color:#38bdf8;"></i>
-        <span id="updatedAtText" class="mono">同步中...</span>
+      <!-- Data Sync Health & Source Indicator -->
+      <div class="bell-wrap">
+        <button id="dataHealthPill" class="status-pill" type="button" style="cursor:pointer;" title="點擊檢視各官方資料源健康度">
+          <span class="live-dot" id="dataHealthDot" style="width:7px;height:7px;"></span>
+          <span id="dataHealthSourceTag" style="color:#7dd3fc;font-weight:600;">TWSE·TPEx·TDCC·YF</span>
+          <span style="color:#475569;">|</span>
+          <span id="updatedAtText" class="mono">同步中...</span>
+        </button>
+        <div id="dataHealthPopover" class="bell-popover" style="width:min(420px,92vw);border-color:rgba(56,189,248,0.4);">
+          <div class="bell-pop-header" style="background:linear-gradient(90deg,rgba(16,185,129,0.14),rgba(15,23,42,0.5));">
+            <div style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:13.5px;">
+              <i data-lucide="shield-check" style="width:16px;height:16px;color:#34d399;"></i>
+              <span>資料串接健康度與來源稽核</span>
+            </div>
+            <span id="dhStatusBadge" class="badge badge-down mono">--</span>
+          </div>
+          <div id="dhSourcesList" class="bell-pop-list" style="max-height:340px;font-size:12px;"></div>
+          <div class="bell-pop-footer">
+            <span id="dhFooterMeta" class="mono text-muted" style="font-size:11px;">NaN 防呆：0 筆</span>
+            <span class="badge badge-accent mono" id="dhTradeDateBadge">交易日 --</span>
+          </div>
+        </div>
       </div>
 
       <!-- Smart Money Notification Bell -->
@@ -622,6 +641,22 @@
               <tbody id="exCalendarTableBody"></tbody>
             </table>
           </div>
+
+          <!-- Transparent Dividend & Ex-Dividend Methodology Guide -->
+          <div class="grid grid-3" style="margin-top:14px;gap:10px;">
+            <div class="guide-step">
+              <b>📊 殖利率與除權息口徑說明</b><br/>
+              上市個股殖利率採證交所 <code class="mono">BWIBBU_ALL</code> 官方公布值、上櫃採櫃買中心本益比分析表；除權息預告來自 <code class="mono">TWT48U_ALL</code>，「單次殖利率」為本次配息除以現價，季配／月配 ETF 須留意與「年化殖利率」之區別。
+            </div>
+            <div class="guide-step">
+              <b>🛡️ 存股防禦分（0~100）評分依據</b><br/>
+              綜合考量：現金殖利率水準（40%）、PE/PB 估值安全邊際（25%，偏好 PE 5~20x 排除一次性極端離群值）、最新月營收穩定度（20%）與日均成交流動性（15%）。
+            </div>
+            <div class="guide-step">
+              <b>💡 參與除權息實戰觀察重點</b><br/>
+              除息日開盤價會扣抵現金股利，需股價回補完成「填息」才算真正獲利；建議搭配本益比合理、營收 YoY 正成長且大戶持股穩定的標的，並注意單筆股息 ≥ NT$20,000 之二代健保 2.11% 補充保費門檻。
+            </div>
+          </div>
         </div>
       </section>
 
@@ -846,9 +881,10 @@
                 <div class="card-title">五維度量化評分雷達</div>
                 <span id="ddTotalScoreBadge" class="mono" style="font-size:20px;font-weight:800;color:#38bdf8;">--</span>
               </div>
-              <div style="height:230px;position:relative;">
+              <div style="height:220px;position:relative;">
                 <canvas id="ddRadarCanvas"></canvas>
               </div>
+              <div id="ddScoreBreakdown" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-subtle);font-size:11.5px;color:var(--text-secondary);"></div>
             </div>
 
             <div class="card">
@@ -1490,7 +1526,7 @@
           <span class="mono" style="color:var(--accent);">AlphaTW Pro Max 終極機構版</span>
         </div>
         <div>
-          <b>免責聲明：</b>本平台所提供之所有行情資訊、量化評分、大戶籌碼統計、歷史策略回測、模擬交易計算與 Gemini AI 分析報告，僅供學術研究與投資資訊參考，不構成任何有價證券之買賣要約、招攬或投資建議。投資一定有風險，過去回測績效不代表未來獲利保證，投資人應審慎評估自身風險承受能力並獨立判斷，自負盈虧。
+          <b>免責聲明：</b>本平台所提供之所有行情資訊、量化評分、大戶籌碼統計、歷史策略回測、模擬交易計算與 Gemini AI 分析報告，僅供研究參考、不構成投資建議或任何有價證券之買賣要約與招攬。投資一定有風險，過去回測績效不代表未來獲利保證，投資人應審慎評估自身風險承受能力並獨立判斷，自負盈虧。
         </div>
       </footer>
     </main>
