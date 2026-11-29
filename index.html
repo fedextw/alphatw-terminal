@@ -1557,7 +1557,7 @@
 
       <div class="seg-tabs" id="notifSettingsTabs" style="margin-bottom:14px;">
         <button class="seg-tab active" data-nstab="browser" type="button">🖥️ 桌面通知與到價提醒</button>
-        <button class="seg-tab" data-nstab="mobile" type="button">📱 Telegram / Discord 三段式戰報教學</button>
+        <button class="seg-tab" data-nstab="mobile" type="button">📱 Telegram 一鍵測試與每日 08:00 推播</button>
       </div>
 
       <!-- Tab 1: Browser Web Notification + Price Alerts -->
@@ -1598,27 +1598,50 @@
         <div id="priceAlertsList" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;"></div>
       </div>
 
-      <!-- Tab 2: Telegram / Discord 3-Phase VIP Setup Guide -->
+      <!-- Tab 2: Telegram One-Click Test & Daily 08:00 Push Setup -->
       <div id="nsTabMobile" style="display:none;">
-        <div style="display:flex;flex-direction:column;gap:10px;">
-          <div class="guide-step" style="border-color:rgba(56,189,248,0.35);">
-            <b>🕒 雲端自動三段式 VIP 戰報排程（週一至週五台灣時間）</b><br/>
-            • <b>☀️ 08:30 晨間開盤戰報</b>：美股三大指數、台積電 ADR 溢價率、今日最強連動題材。<br/>
-            • <b>⚡ 09:00~13:30 盤中主力點火</b>：僅在偵測到量比 &gt; 2.5 倍且大漲突破時即時快訊提醒。<br/>
-            • <b>🌙 16:30 盤後大戶與資優日報</b>：Top 5 大戶低檔吃貨股 + Top 5 潛在資優黑馬與買進/停利/停損價。
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <!-- Interactive One-Click Telegram Test Box -->
+          <div class="guide-step" style="border-color:rgba(56,189,248,0.48);background:linear-gradient(135deg,rgba(14,27,54,0.88),rgba(15,23,42,0.82));">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+              <b style="color:#7dd3fc;font-size:13.5px;">🧪 網頁端一鍵測試 Telegram 推播</b>
+              <span class="badge badge-accent" style="font-size:10.5px;">POST /api/notify-test</span>
+            </div>
+            <div class="text-secondary" style="font-size:12px;margin-bottom:10px;">
+              可在此暫存輸入您的 Bot Token 與 Chat ID 立即測試（留空則自動使用 Vercel 環境變數預設值），系統將發送包含即時時間、大盤摘要與精選推薦股預覽的測試訊息。
+            </div>
+            <div class="grid grid-2" style="gap:8px;margin-bottom:10px;">
+              <div class="field">
+                <label>Telegram Bot Token（選填，留空用系統預設）</label>
+                <input id="tgTestTokenInput" type="password" class="input mono" placeholder="123456:ABC-DEF..." autocomplete="off" />
+              </div>
+              <div class="field">
+                <label>Telegram Chat ID（選填，留空用系統預設）</label>
+                <input id="tgTestChatIdInput" type="text" class="input mono" placeholder="純數字 ID（如 987654321）" autocomplete="off" />
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button id="tgSendTestBtn" class="btn btn-primary btn-sm" type="button">
+                🧪 發送測試訊息
+              </button>
+              <button id="tgClearCredsBtn" class="btn btn-ghost btn-sm" type="button">
+                清除暫存金鑰
+              </button>
+              <span class="text-muted" style="font-size:11px;">僅暫存於您的瀏覽器本機，不會上傳至公開儲存庫</span>
+            </div>
+            <div id="tgTestResultBox" style="display:none;margin-top:10px;padding:9px 11px;border-radius:8px;font-size:12.5px;line-height:1.5;"></div>
+          </div>
+
+          <div class="guide-step" style="border-color:rgba(245,158,11,0.38);">
+            <b>☀️ 每日固定 08:00 台灣時間（UTC 00:00）全方面分析與推薦股票推播</b><br/>
+            每天早上 08:00 自動由 GitHub Actions 抓取最新全球美股、台積電 ADR 溢價率與全台 2,300+ 檔收盤／籌碼數據，固定發送一封完整日報（含大盤聯動分析、大戶／存股／資優摘要，以及 Top 5 精選推薦股之現價、評分、買進區間、目標價、停損點與風報比）。
           </div>
 
           <div class="guide-step">
-            <b>方式一：設定 Telegram 手機推播（免費且最推薦）</b><br/>
-            1. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@BotFather</code>，輸入 <code class="mono">/newbot</code> 建立機器人並取得 <b>Bot Token</b>。<br/>
-            2. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@userinfobot</code> 並按 Start，取得您的數字 <b>Chat ID</b>。<br/>
-            3. 前往 GitHub Secrets 頁面新增兩個密鑰：<code class="mono" style="color:#fcd34d;">TELEGRAM_BOT_TOKEN</code> 與 <code class="mono" style="color:#fcd34d;">TELEGRAM_CHAT_ID</code>。
-          </div>
-
-          <div class="guide-step">
-            <b>方式二：設定 Discord 頻道自動推播（1 分鐘完成）</b><br/>
-            1. 在您的 Discord 伺服器頻道 → <b>編輯頻道 → 整合 → Webhook → 新建 Webhook</b> → 複製 Webhook URL。<br/>
-            2. 前往 GitHub Secrets 頁面新增密鑰：<code class="mono" style="color:#fcd34d;">DISCORD_WEBHOOK_URL</code> 並貼上網址即可。
+            <b>設定自動推播步驟（Telegram / Discord）</b><br/>
+            1. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@BotFather</code> 輸入 <code class="mono">/newbot</code> 取得 <b>Bot Token</b>，並記得點進您的新 Bot 按下 <b>Start (/start)</b>。<br/>
+            2. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@userinfobot</code> 取得您的數字 <b>Chat ID</b>。<br/>
+            3. 先用上方「🧪 發送測試訊息」驗證成功後，再到 GitHub Secrets 新增 <code class="mono" style="color:#fcd34d;">TELEGRAM_BOT_TOKEN</code> 與 <code class="mono" style="color:#fcd34d;">TELEGRAM_CHAT_ID</code>（或 <code class="mono" style="color:#fcd34d;">DISCORD_WEBHOOK_URL</code>），每天 08:00 就會自動推播到手機！
           </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;flex-wrap:wrap;gap:8px;">

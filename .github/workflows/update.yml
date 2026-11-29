@@ -3,13 +3,13 @@ name: Auto Update Taiwan & Global Stock Data
 on:
   workflow_dispatch:
   schedule:
-    # 08:30 Taiwan time (Mon-Fri): Morning US/ADR Briefing
-    - cron: '30 0 * * 1-5'
-    # 09:00-13:45 Taiwan time (Mon-Fri): Intraday 15m updates & ignition alerts
+    # 每天台灣時間 08:00 (UTC 00:00)：固定執行每日全方面分析與推薦股票推播
+    - cron: '0 0 * * *'
+    # 週一至週五盤中 09:00-13:45 台灣時間：每 15 分鐘刷新網站數據
     - cron: '*/15 1-5 * * 1-5'
-    # 15:30 & 16:30 Taiwan time (Mon-Fri): Post-close institutional/chip updates & VIP Daily Report
+    # 週一至週五盤後 15:30 & 16:30 台灣時間：更新收盤與三大法人/融資/集保數據
     - cron: '30 7,8 * * 1-5'
-    # 05:30 Taiwan time (Tue-Sat / Mon-Fri UTC 21:30): US Market close sync
+    # 週一至週五美股盤後 05:30 台灣時間：同步隔夜美股與台積電 ADR 數據
     - cron: '30 21 * * 1-5'
 
 permissions:
@@ -41,9 +41,11 @@ jobs:
           git diff --staged --quiet || git commit -m "chore: update AlphaTW Pro Max full market data"
           git push
 
-      - name: Send 3-Phase VIP Briefing push notifications (if Secrets configured)
+      - name: Send Daily 08:00 Comprehensive Stock Briefing (Telegram / Discord)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
         run: python scripts/notify.py

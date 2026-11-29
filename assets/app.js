@@ -73,6 +73,7 @@ const STORAGE_ALERTS = "alphatw_price_alerts_v1";
 const STORAGE_SOUND = "alphatw_notif_sound_v1";
 const STORAGE_LAST_NOTIF = "alphatw_last_notif_sig_v1";
 const STORAGE_LARGE_FONT = "alphatw_large_font_v1";
+const STORAGE_TG_TEST = "alphatw_tg_test_creds_v1";
 
 function renderRiskBadges(flags) {
   if (!Array.isArray(flags) || !flags.length) return "";
@@ -3574,6 +3575,101 @@ function removePriceAlert(id) {
   renderNotificationBell();
 }
 
+function loadSavedTgTestCreds() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_TG_TEST) || "{}") || {};
+    const tkEl = document.getElementById("tgTestTokenInput");
+    const cidEl = document.getElementById("tgTestChatIdInput");
+    if (tkEl && saved.token) tkEl.value = saved.token;
+    if (cidEl && saved.chatId) cidEl.value = saved.chatId;
+  } catch (_) {}
+}
+
+function buildTgTestPreviewText() {
+  const nowTw = new Date(Date.now() + 8 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
+  const s = STATE.summary || {};
+  const tx = s.taiex || {};
+  const b = s.breadth || {};
+  const adr = s.usSupplyChain?.tsmAdr || {};
+  const top3 = (s.picks?.alphaBuy || []).slice(0, 3);
+
+  const lines = [
+    "🧪 【AlphaTW Pro Max 推播測試成功】",
+    `🕒 測試時間：${nowTw} (台灣時間)`,
+    "━━━━━━━━━━━━━━━━━━",
+    `📊 加權指數：${fmtNum(tx.price, 2)} (${fmtSignedPct(tx.changePct)})｜漲 ${fmtInt(b.up)} / 跌 ${fmtInt(b.down)}`,
+  ];
+  if (adr.usdPrice) {
+    lines.push(`🇹🇼 台積電 ADR：$${fmtNum(adr.usdPrice, 2)} (${fmtSignedPct(adr.changePct)})｜溢價 ${fmtSignedPct(adr.premiumPct)}`);
+  }
+  if (top3.length) {
+    lines.push("");
+    lines.push("🎯 精選推薦股預覽（Top 3）：");
+    top3.forEach((st, idx) => {
+      lines.push(
+        `${idx + 1}. ${st.code} ${st.name}｜現價 ${fmtPrice(st.price)} (${fmtSignedPct(st.changePct)})｜${st.totalScore}分\n` +
+          `   買進 ${st.buyZone}｜目標 ${fmtPrice(st.targetPrice)}｜停損 ${fmtPrice(st.stopLoss)}｜風報 ${st.rrRatio}:1`
+      );
+    });
+  }
+  lines.push("━━━━━━━━━━━━━━━━━━");
+  lines.push("☀️ 每天固定 08:00 將自動推播每日全方面分析與推薦股");
+  lines.push("🔗 https://alphatw-terminal.vercel.app/");
+  return lines.join("\n");
+}
+
+async function sendTelegramTestMessage() {
+  const btn = document.getElementById("tgSendTestBtn");
+  const resBox = document.getElementById("tgTestResultBox");
+  const token = document.getElementById("tgTestTokenInput").value.trim();
+  const chatId = document.getElementById("tgTestChatIdInput").value.trim();
+
+  if (token || chatId) {
+    localStorage.setItem(STORAGE_TG_TEST, JSON.stringify({ token, chatId }));
+  }
+
+  btn.disabled = true;
+  btn.textContent = "⏳ 發送測試訊息中...";
+  resBox.style.display = "block";
+  resBox.style.background = "rgba(56,189,248,0.12)";
+  resBox.style.border = "1px solid rgba(56,189,248,0.35)";
+  resBox.style.color = "#bae6fd";
+  resBox.textContent = "正在連線 Telegram Bot API 發送即時測試戰報...";
+
+  try {
+    const resp = await fetch("/api/notify-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token,
+        chatId,
+        text: buildTgTestPreviewText(),
+      }),
+    });
+    const json = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (resp.ok && json.ok) {
+      playAlertBeep();
+      resBox.style.background = "rgba(16,185,129,0.14)";
+      resBox.style.border = "1px solid rgba(16,185,129,0.45)";
+      resBox.style.color = "#6ee7b7";
+      resBox.innerHTML = `<b>✅ 發送成功，請查看 Telegram！</b><div style="font-size:11.5px;margin-top:2px;color:#cbd5e1;">${escapeHtml(json.message || "測試訊息已送達")}</div>`;
+    } else {
+      resBox.style.background = "rgba(244,63,94,0.14)";
+      resBox.style.border = "1px solid rgba(244,63,94,0.45)";
+      resBox.style.color = "#fecdd3";
+      resBox.innerHTML = `<b>❌ 發送失敗：</b>${escapeHtml(json.error || "未知錯誤")}`;
+    }
+  } catch (err) {
+    resBox.style.background = "rgba(244,63,94,0.14)";
+    resBox.style.border = "1px solid rgba(244,63,94,0.45)";
+    resBox.style.color = "#fecdd3";
+    resBox.innerHTML = `<b>❌ 發送失敗：</b>${escapeHtml(err.message)}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🧪 發送測試訊息";
+  }
+}
+
 /* ---------- OMNI SEARCH MODAL (Ctrl+K) ---------- */
 function openSearchModal() {
   const modal = document.getElementById("searchModal");
@@ -3788,7 +3884,16 @@ function bindGlobalEvents() {
   document.getElementById("openNotifSettingsBtn").addEventListener("click", () => {
     updateWebNotifStatusUI();
     renderPriceAlertsList();
+    loadSavedTgTestCreds();
     nsModal.classList.add("open");
+  });
+  document.getElementById("tgSendTestBtn").addEventListener("click", sendTelegramTestMessage);
+  document.getElementById("tgClearCredsBtn").addEventListener("click", () => {
+    localStorage.removeItem(STORAGE_TG_TEST);
+    document.getElementById("tgTestTokenInput").value = "";
+    document.getElementById("tgTestChatIdInput").value = "";
+    const resBox = document.getElementById("tgTestResultBox");
+    resBox.style.display = "none";
   });
   document.getElementById("closeNotifSettingsBtn").addEventListener("click", () => nsModal.classList.remove("open"));
   nsModal.addEventListener("click", (e) => {
