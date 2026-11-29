@@ -461,9 +461,9 @@ module.exports = async (req, res) => {
   const t2Price = roundPrice((buyHigh + safeBuyLow) / 2);
   const t3Price = safeBuyLow;
 
-  const rawStop = Math.min(safeBuyLow * 0.95, low20 * 0.97, ma60 * 0.95, price - atr14 * 2.0);
+  const rawStop = Math.min(safeBuyLow * 0.955, low20 * 0.97, ma60 * 0.95, price - atr14 * 2.0);
   const stopLoss = roundPrice(
-    Math.max(price * 0.85, Math.min(safeBuyLow * 0.97, rawStop))
+    Math.min(safeBuyLow * 0.955, Math.max(safeBuyLow * 0.88, rawStop))
   );
   const riskUnit = Math.max(price - stopLoss, price * 0.03);
   const targetMult = totalScore >= 78 ? 2.4 : totalScore >= 66 ? 2.0 : 1.7;
