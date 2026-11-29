@@ -1087,9 +1087,15 @@ function renderAlphaView() {
             </div>
           </div>
 
-          <div class="pick-plan mono">
-            <span>買進區間 <b class="text-accent">${escapeHtml(s.buyZone || "--")}</b></span>
-            <span>目標 <b class="text-up">${fmtPrice(s.targetPrice)}</b> · R/R <b>${s.rrRatio || "--"}</b></span>
+          <div class="pick-plan mono" style="flex-direction:column;align-items:stretch;gap:4px;">
+            <div style="display:flex;justify-content:space-between;">
+              <span>合理估值 <b class="text-gold">${fmtPrice(s.fairValue || s.price)}</b> <span style="font-size:10.5px;color:var(--text-muted);">(${escapeHtml(s.valStatus || "合理")})</span></span>
+              <span>避險區間 <b class="text-accent">${escapeHtml(s.defensiveZone || s.buyZone || "--")}</b></span>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);">
+              <span>三批 30/40/30：${Array.isArray(s.tranches) && s.tranches.length === 3 ? s.tranches.map((p) => fmtPrice(p)).join(" / ") : escapeHtml(s.buyZone || "--")}</span>
+              <span>停損 <b class="text-down">${fmtPrice(s.stopLoss)}</b></span>
+            </div>
           </div>
         </div>`;
     })
@@ -1122,8 +1128,14 @@ function renderAlphaView() {
         <td class="mono text-gold">${s.yield > 0 ? fmtNum(s.yield, 2) + "%" : "--"}</td>
         <td class="mono ${chgClass(s.revYoY)}">${s.market === "ETF" ? "--" : fmtSignedPct(s.revYoY)}</td>
         <td class="mono"><span class="rating-pill ${ratingClass(s.rating)}">${s.totalScore}</span></td>
-        <td class="mono text-accent">${escapeHtml(s.buyZone || "--")}</td>
-        <td class="mono"><span class="text-up">${fmtPrice(s.targetPrice)}</span> <span class="text-muted">(${s.rrRatio}:1)</span></td>
+        <td class="mono">
+          <div class="text-accent" style="font-weight:700;">${escapeHtml(s.defensiveZone || s.buyZone || "--")}</div>
+          <div style="font-size:11px;color:var(--gold);">合理 ${fmtPrice(s.fairValue || s.price)} · ${escapeHtml(s.valStatus || "")}</div>
+        </td>
+        <td class="mono">
+          <div style="font-size:11.5px;color:#e2e8f0;">${Array.isArray(s.tranches) && s.tranches.length === 3 ? s.tranches.map((p) => fmtPrice(p)).join(" / ") : "--"}</div>
+          <div style="font-size:11px;"><span class="text-down">停損 ${fmtPrice(s.stopLoss)}</span> · <span class="text-up">目標 ${fmtPrice(s.targetPrice)}</span></div>
+        </td>
       </tr>`
     )
     .join("");
@@ -1634,7 +1646,10 @@ function renderDeepDiveData(data, base) {
 
   // Strategy Card
   const st = data.strategy;
-  document.getElementById("ddBuyZone").textContent = st.buyZone;
+  document.getElementById("ddFairValue").textContent = fmtPrice(st.fairValue || data.price);
+  document.getElementById("ddValStatusBadge").textContent = st.valStatus || "合理估值區間";
+  document.getElementById("ddBuyZone").textContent = st.defensiveZone || st.buyZone;
+  document.getElementById("ddMosNote").textContent = `安全邊際折價 ${fmtNum(st.mosPct || 6, 1)}%`;
   document.getElementById("ddTargetPrice").textContent = `${fmtPrice(st.targetPrice)} (${fmtSignedPct(st.upsidePct)})`;
   document.getElementById("ddStopLoss").textContent = `${fmtPrice(st.stopLoss)} (${fmtSignedPct(st.downsidePct)})`;
   document.getElementById("ddRrBadge").textContent = `風報比 ${st.rrRatio} : 1`;
@@ -1669,31 +1684,34 @@ function renderDeepDiveScalingLadder(data) {
   const st = data.strategy || {};
   const ind = data.indicators || {};
   const p = Number(data.price) || 0;
-  const t1 = fmtPrice(st.buyHigh || p);
-  const t2 = fmtPrice(st.buyLow || p * 0.97);
-  const t3Raw = Math.max((st.stopLoss || p * 0.92) * 1.02, (st.buyLow || p * 0.97) * 0.985);
-  const t3 = fmtPrice(t3Raw);
+  const tranches =
+    Array.isArray(st.tranches) && st.tranches.length === 3
+      ? st.tranches
+      : [
+          { step: 1, ratio: "30%", label: "第 1 批試單", price: st.buyHigh || p, note: "靠近避險進場上緣建立試單底倉" },
+          { step: 2, ratio: "40%", label: "第 2 批支撐加碼", price: (Number(st.buyHigh || p) + Number(st.buyLow || p)) / 2, note: `拉回測試均線支撐（MA20 ${fmtPrice(ind.ma20)}）承接` },
+          { step: 3, ratio: "30%", label: "第 3 批深回檔低接", price: st.buyLow || p * 0.95, note: "安全邊際下緣縮量止穩低接補齊" },
+        ];
 
-  ladderEl.innerHTML = `
-    <div class="stat-box" style="border-color:rgba(56,189,248,0.35);">
-      <div class="stat-label">第 1 批（30% 試單倉）</div>
-      <div class="stat-val mono text-accent" style="font-size:14.5px;">≈ ${t1}</div>
-      <div class="text-muted" style="font-size:11px;margin-top:2px;">靠近買進區間上緣建立底倉</div>
-    </div>
-    <div class="stat-box" style="border-color:rgba(245,158,11,0.38);">
-      <div class="stat-label">第 2 批（40% 核心加碼）</div>
-      <div class="stat-val mono text-gold" style="font-size:14.5px;">≈ ${t2}</div>
-      <div class="text-muted" style="font-size:11px;margin-top:2px;">回檔測試 MA20 (${fmtPrice(ind.ma20)}) 承接</div>
-    </div>
-    <div class="stat-box" style="border-color:rgba(16,185,129,0.35);">
-      <div class="stat-label">第 3 批（30% 確認補齊）</div>
-      <div class="stat-val mono text-down" style="font-size:14.5px;">≈ ${t3}</div>
-      <div class="text-muted" style="font-size:11px;margin-top:2px;">強支撐縮量止穩或突破 ${fmtPrice(ind.high20)} 補齊</div>
-    </div>
-  `;
+  const boxColors = [
+    { border: "rgba(56,189,248,0.38)", cls: "text-accent" },
+    { border: "rgba(245,158,11,0.40)", cls: "text-gold" },
+    { border: "rgba(16,185,129,0.38)", cls: "text-down" },
+  ];
+
+  ladderEl.innerHTML = tranches
+    .map(
+      (tr, idx) => `
+      <div class="stat-box" style="border-color:${boxColors[idx].border};">
+        <div class="stat-label">${escapeHtml(tr.label)}（${escapeHtml(tr.ratio)}）</div>
+        <div class="stat-val mono ${boxColors[idx].cls}" style="font-size:15px;">≈ ${fmtPrice(tr.price)}</div>
+        <div class="text-muted" style="font-size:11px;margin-top:2px;">${escapeHtml(tr.note)}</div>
+      </div>`
+    )
+    .join("");
 
   const ddPct = Math.abs(Number(st.downsidePct || -7));
-  riskEl.innerHTML = `⚠️ <b>回檔與停損風控提醒：</b>此股近 20 日單日平均波動率 <b>${fmtNum(ind.dailyVolPct, 2)}%</b>（ATR ${fmtNum(ind.atr14, 2)}），距嚴格停損價 <b>${fmtPrice(st.stopLoss)}</b> 約 <b>-${ddPct.toFixed(1)}%</b>。切忌單筆一次重壓，單一個股部位建議不超過總資金 20%~30%，有效跌破停損價務必執行減碼紀律。`;
+  riskEl.innerHTML = `⚠️ <b>回檔與停損風控提醒：</b>此股合理估值 <b>${fmtPrice(st.fairValue || p)}</b>（${escapeHtml(st.valStatus || "合理")}，安全邊際折價 ${fmtNum(st.mosPct || 6, 1)}%），近 20 日波動率 <b>${fmtNum(ind.dailyVolPct, 2)}%</b>，距參考停損價 <b>${fmtPrice(st.stopLoss)}</b> 約 <b>-${ddPct.toFixed(1)}%</b>。切忌單筆重壓，單一標的建議不超過總資金 20%~30%，跌破停損價務必嚴守紀律。<div style="font-size:11px;color:#94a3b8;margin-top:4px;">※ 以上估值區間、分批階梯與停損價位僅供研究參考，不構成投資建議。</div>`;
 }
 
 function renderDeepDiveBacktest(bt) {
@@ -3136,7 +3154,7 @@ function renderPortfolioView() {
   renderPaperTrades();
   const tbody = document.getElementById("portfolioTableBody");
   if (!STATE.watchlist.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="center" style="padding:36px;color:var(--text-muted);">尚未加入任何自選股，請按右上角「搜尋加入自選股」或在任意表格點擊 ★</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="center" style="padding:36px;color:var(--text-muted);">尚未加入任何自選股，請按右上角「搜尋加入自選股」或在任意表格點擊 ★</td></tr>`;
     document.getElementById("portAvgScore").textContent = "--";
     document.getElementById("portAvgYield").textContent = "--";
     document.getElementById("portAnnualDiv").textContent = "--";
@@ -3183,6 +3201,10 @@ function renderPortfolioView() {
           <td class="mono ${chgClass(h.changePct)}">${fmtSignedPct(h.changePct)}</td>
           <td class="mono text-gold">${h.yield > 0 ? fmtNum(h.yield, 2) + "%" : "--"}</td>
           <td class="mono"><span class="badge badge-accent">${h.totalScore}</span></td>
+          <td class="mono" style="font-size:11.5px;">
+            <div class="text-accent" style="font-weight:700;">${escapeHtml(h.defensiveZone || "--")}</div>
+            <div class="text-muted" style="font-size:10.5px;">${Array.isArray(h.tranches) && h.tranches.length === 3 ? h.tranches.map((p) => fmtPrice(p)).join("/") : "--"} · <span class="text-down">損 ${h.stopLoss ? fmtPrice(h.stopLoss) : "--"}</span></div>
+          </td>
           <td onclick="event.stopPropagation()">
             <input type="number" class="input mono" value="${h.weight}" min="0" max="100" step="1" style="width:74px;height:30px;text-align:right;"
               onchange="updateHoldingWeight('${h.code}', this.value)" />

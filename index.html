@@ -467,8 +467,8 @@
                   <th>殖利率</th>
                   <th>營收 YoY</th>
                   <th>量化總分</th>
-                  <th>建議買進區間</th>
-                  <th>波段目標 / 風報比</th>
+                  <th>合理估值 / 避險進場區間</th>
+                  <th>三批階梯 (30/40/30) / 停損</th>
                 </tr>
               </thead>
               <tbody id="alphaTableBody"></tbody>
@@ -931,18 +931,24 @@
               </div>
               <span class="badge badge-gold mono" id="ddRrBadge">風報比 --</span>
             </div>
-            <div class="grid grid-3" style="gap:10px;margin-bottom:14px;">
-              <div class="stat-box" style="border-color:rgba(56,189,248,0.35);">
-                <div class="stat-label">建議分批買進區間</div>
-                <div class="stat-val mono text-accent" id="ddBuyZone" style="font-size:14.5px;">--</div>
+            <div class="grid grid-4" style="gap:9px;margin-bottom:14px;">
+              <div class="stat-box" style="border-color:rgba(245,158,11,0.38);">
+                <div class="stat-label">合理估值參考價</div>
+                <div class="stat-val mono text-gold" id="ddFairValue" style="font-size:15px;">--</div>
+                <div id="ddValStatusBadge" style="font-size:10.5px;color:#cbd5e1;margin-top:2px;">--</div>
+              </div>
+              <div class="stat-box" style="border-color:rgba(56,189,248,0.38);">
+                <div class="stat-label">避險進場區間</div>
+                <div class="stat-val mono text-accent" id="ddBuyZone" style="font-size:14px;">--</div>
+                <div id="ddMosNote" class="mono text-muted" style="font-size:10.5px;margin-top:2px;">安全邊際折價 --</div>
               </div>
               <div class="stat-box" style="border-color:rgba(244,63,94,0.35);">
                 <div class="stat-label">波段目標價</div>
-                <div class="stat-val mono text-up" id="ddTargetPrice" style="font-size:15px;">--</div>
+                <div class="stat-val mono text-up" id="ddTargetPrice" style="font-size:14px;">--</div>
               </div>
               <div class="stat-box" style="border-color:rgba(16,185,129,0.35);">
-                <div class="stat-label">嚴格紀律停損價</div>
-                <div class="stat-val mono text-down" id="ddStopLoss" style="font-size:15px;">--</div>
+                <div class="stat-label">參考停損防守價</div>
+                <div class="stat-val mono text-down" id="ddStopLoss" style="font-size:14px;">--</div>
               </div>
             </div>
             <div id="ddDiagnosisList" style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:#cbd5e1;"></div>
@@ -1504,6 +1510,7 @@
                     <th>漲跌幅</th>
                     <th>殖利率</th>
                     <th>量化分</th>
+                    <th>避險進場 / 三批 (30/40/30)</th>
                     <th style="width:95px;">配置權重 %</th>
                     <th>投入金額</th>
                     <th>預估股數 / 年領息</th>

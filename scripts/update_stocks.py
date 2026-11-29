@@ -885,12 +885,70 @@ def score_security(item, sox_pct):
         if 10 <= price <= 50:
             tags.append("小資銅板")
 
-    buy_low = round(price * 0.965, 2)
-    buy_high = round(price * 1.005, 2)
+    def fmt_p(val):
+        return f"{val:.2f}" if price < 100 else f"{val:.1f}"
+
+    def r_price(val):
+        return round(val, 2) if price < 100 else round(val, 1)
+
+    # Defensive Fair Value & Margin-of-Safety Entry Calculation
+    if is_etf:
+        fair_mult = 1.02 if div_yield >= 5.5 else (1.00 if div_yield >= 3.0 else 0.99)
+        fair_value = r_price(price * fair_mult)
+        mos_pct = 0.045 if div_yield >= 5.0 else 0.055
+    else:
+        anchors = []
+        if pe > 0:
+            fair_pe = 14.0
+            if rev_yoy >= 30:
+                fair_pe += 5.0
+            elif rev_yoy >= 15:
+                fair_pe += 3.0
+            elif rev_yoy >= 5:
+                fair_pe += 1.5
+            elif rev_yoy <= -15:
+                fair_pe -= 3.0
+            fair_pe = max(10.0, min(22.0, fair_pe))
+            pe_fair = price * max(0.72, min(1.30, fair_pe / pe))
+            anchors.append(pe_fair)
+        if div_yield >= 3.5:
+            yld_fair = price * max(0.85, min(1.25, div_yield / 5.0))
+            anchors.append(yld_fair)
+        if pb > 0:
+            pb_target = 1.8 if rev_yoy >= 15 else 1.4
+            pb_fair = price * max(0.78, min(1.22, pb_target / pb))
+            anchors.append(pb_fair)
+        if anchors:
+            fair_value = r_price(sum(anchors) / len(anchors))
+        else:
+            fair_value = r_price(price * (0.98 if rev_yoy < 0 else 1.02))
+
+        # Safety margin discount (5% ~ 9% depending on valuation & defense)
+        mos_pct = 0.05 if div_score >= 76 else (0.065 if total >= 72 else 0.085)
+        if pe > 35:
+            mos_pct = min(0.10, mos_pct + 0.02)
+
+    if price <= fair_value * 0.96:
+        val_status = "低估具安全邊際"
+    elif price <= fair_value * 1.05:
+        val_status = "合理估值區間"
+    else:
+        val_status = "偏高宜等回檔"
+
+    def_anchor = min(price, fair_value)
+    def_high = r_price(min(price * 0.995, def_anchor * (1.0 - mos_pct * 0.35)))
+    def_low = r_price(def_anchor * (1.0 - mos_pct))
+    if def_low >= def_high:
+        def_low = r_price(def_high * 0.955)
+    t1_price = def_high
+    t2_price = r_price((def_high + def_low) / 2.0)
+    t3_price = def_low
+
+    buy_low = def_low
+    buy_high = def_high
     upside = 1.18 if total >= 82 else (1.14 if total >= 74 else 1.10)
-    downside = 0.92 if total >= 75 else 0.93
-    target_price = round(price * upside, 2)
-    stop_loss = round(price * downside, 2)
+    target_price = r_price(max(fair_value * 1.08, price * upside))
+    stop_loss = r_price(min(def_low * 0.955, price * 0.91))
     risk = max(price - stop_loss, 0.01)
     rr_ratio = round((target_price - price) / risk, 2)
 
@@ -906,9 +964,14 @@ def score_security(item, sox_pct):
         "rating": rating,
         "tags": tags[:4],
         "estDividend": round(est_div, 2),
-        "buyZone": f"{buy_low:.2f}~{buy_high:.2f}" if price < 100 else f"{buy_low:.1f}~{buy_high:.1f}",
-        "targetPrice": round(target_price, 2) if price < 100 else round(target_price, 1),
-        "stopLoss": round(stop_loss, 2) if price < 100 else round(stop_loss, 1),
+        "fairValue": fair_value,
+        "valStatus": val_status,
+        "mosPct": round(mos_pct * 100.0, 1),
+        "defensiveZone": f"{fmt_p(def_low)}~{fmt_p(def_high)}",
+        "tranches": [t1_price, t2_price, t3_price],
+        "buyZone": f"{fmt_p(buy_low)}~{fmt_p(buy_high)}",
+        "targetPrice": target_price,
+        "stopLoss": stop_loss,
         "rrRatio": rr_ratio,
     }
 
@@ -1574,6 +1637,13 @@ def main():
             "shortDiff": s["shortDiff"],
             "chipSignals": s["chipSignals"],
             "riskFlags": s.get("riskFlags", []),
+            "fairValue": s.get("fairValue", s["price"]),
+            "valStatus": s.get("valStatus", "合理估值區間"),
+            "mosPct": s.get("mosPct", 6.0),
+            "defensiveZone": s.get("defensiveZone", s.get("buyZone", "")),
+            "tranches": s.get("tranches", []),
+            "stopLoss": s.get("stopLoss", 0.0),
+            "targetPrice": s.get("targetPrice", 0.0),
         }
         for s in all_stocks
     ]

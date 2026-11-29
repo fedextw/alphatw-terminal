@@ -415,19 +415,68 @@ module.exports = async (req, res) => {
   else if (totalScore >= 70) rating = "偏多買進";
   else if (totalScore >= 58) rating = "區間持有";
 
-  const supportAnchor = Math.min(price, ma20, ma5);
-  const buyLow = roundPrice(Math.max(low20 * 0.99, supportAnchor - atr14 * 0.65));
-  const buyHigh = roundPrice(Math.min(price * 1.01, Math.max(ma5, price * 0.995)));
-  const rawStop = Math.min(low20 * 0.975, ma60 * 0.96, price - atr14 * 2.0);
+  // Defensive Fair Value & Safety-Margin Entry Calculation (combines fundamentals + live MA/ATR)
+  let fairValue = price;
+  let mosPct = 0.06;
+  if (isEtf) {
+    const fairMult = divYield >= 5.5 ? 1.02 : divYield >= 3.0 ? 1.0 : 0.99;
+    fairValue = roundPrice(price * fairMult);
+    mosPct = divYield >= 5.0 ? 0.045 : 0.055;
+  } else {
+    const anchors = [];
+    if (pe > 0) {
+      let fairPe = 14;
+      if (revYoY >= 30) fairPe += 5;
+      else if (revYoY >= 15) fairPe += 3;
+      else if (revYoY >= 5) fairPe += 1.5;
+      else if (revYoY <= -15) fairPe -= 3;
+      fairPe = Math.max(10, Math.min(22, fairPe));
+      anchors.push(price * Math.max(0.72, Math.min(1.3, fairPe / pe)));
+    }
+    if (divYield >= 3.5) {
+      anchors.push(price * Math.max(0.85, Math.min(1.25, divYield / 5.0)));
+    }
+    if (pb > 0) {
+      const pbTarget = revYoY >= 15 ? 1.8 : 1.4;
+      anchors.push(price * Math.max(0.78, Math.min(1.22, pbTarget / pb)));
+    }
+    anchors.push(ma20);
+    fairValue = roundPrice(anchors.reduce((a, b) => a + b, 0) / anchors.length);
+    mosPct = scoreDefense >= 78 ? 0.05 : totalScore >= 72 ? 0.065 : 0.085;
+    if (pe > 35 || rsi14 > 75) mosPct = Math.min(0.11, mosPct + 0.02);
+  }
+
+  const valStatus =
+    price <= fairValue * 0.96
+      ? "低估具安全邊際"
+      : price <= fairValue * 1.05
+      ? "合理估值區間"
+      : "偏高宜等回檔";
+
+  const defAnchor = Math.min(price, fairValue, Math.max(ma20, price * 0.94));
+  const buyHigh = roundPrice(Math.min(price * 0.995, defAnchor * (1 - mosPct * 0.3)));
+  const buyLow = roundPrice(Math.max(low60 * 0.99, defAnchor * (1 - mosPct)));
+  const safeBuyLow = buyLow < buyHigh ? buyLow : roundPrice(buyHigh * 0.955);
+  const t1Price = buyHigh;
+  const t2Price = roundPrice((buyHigh + safeBuyLow) / 2);
+  const t3Price = safeBuyLow;
+
+  const rawStop = Math.min(safeBuyLow * 0.95, low20 * 0.97, ma60 * 0.95, price - atr14 * 2.0);
   const stopLoss = roundPrice(
-    Math.max(price * 0.88, Math.min(price * 0.955, rawStop))
+    Math.max(price * 0.85, Math.min(safeBuyLow * 0.97, rawStop))
   );
   const riskUnit = Math.max(price - stopLoss, price * 0.03);
   const targetMult = totalScore >= 78 ? 2.4 : totalScore >= 66 ? 2.0 : 1.7;
   const targetPrice = roundPrice(
-    Math.max(high20 * 1.04, price + riskUnit * targetMult)
+    Math.max(high20 * 1.04, fairValue * 1.08, price + riskUnit * targetMult)
   );
   const rrRatio = round2((targetPrice - price) / Math.max(price - stopLoss, 0.01));
+
+  const tranches = [
+    { step: 1, ratio: "30%", label: "第 1 批試單", price: t1Price, note: "靠近避險進場上緣建立試單底倉" },
+    { step: 2, ratio: "40%", label: "第 2 批支撐加碼", price: t2Price, note: `拉回測試均線支撐（MA20 ${ma20}）承接` },
+    { step: 3, ratio: "30%", label: "第 3 批深回檔低接", price: t3Price, note: "安全邊際下緣縮量止穩低接補齊" },
+  ];
 
   const maTrend =
     price > ma5 && ma5 > ma20 && ma20 > ma60
@@ -456,8 +505,8 @@ module.exports = async (req, res) => {
 
   const actionNote =
     totalScore >= 72
-      ? `綜合評分 ${totalScore} 分（${rating}），建議於 ${buyLow} ~ ${buyHigh} 區間分批布局，波段目標看 ${targetPrice}，嚴格跌破 ${stopLoss} 執行紀律停損（風報比 ${rrRatio}:1）。`
-      : `綜合評分 ${totalScore} 分（${rating}），目前建議控制部位並觀察 ${buyLow} ~ ${buyHigh} 支撐力道，若跌破 ${stopLoss} 應嚴守停損紀律。`;
+      ? `合理估值參考價 ${fairValue}（${valStatus}），綜合評分 ${totalScore} 分（${rating}）。建議於避險區間 ${safeBuyLow} ~ ${buyHigh} 分 3 批布局（30%/40%/30%），波段目標 ${targetPrice}，跌破 ${stopLoss} 嚴守停損（風報比 ${rrRatio}:1）。`
+      : `合理估值參考價 ${fairValue}（${valStatus}），綜合評分 ${totalScore} 分（${rating}）。建議耐心等待回檔至避險區間 ${safeBuyLow} ~ ${buyHigh} 再分批小額試單，嚴格以 ${stopLoss} 作為停損防守線。`;
 
   return res.status(200).json({
     code,
@@ -493,9 +542,14 @@ module.exports = async (req, res) => {
       rating,
     },
     strategy: {
-      buyLow,
+      fairValue,
+      valStatus,
+      mosPct: round2(mosPct * 100),
+      buyLow: safeBuyLow,
       buyHigh,
-      buyZone: `${buyLow} ~ ${buyHigh}`,
+      buyZone: `${safeBuyLow} ~ ${buyHigh}`,
+      defensiveZone: `${safeBuyLow} ~ ${buyHigh}`,
+      tranches,
       targetPrice,
       stopLoss,
       rrRatio,
