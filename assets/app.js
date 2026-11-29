@@ -40,6 +40,7 @@ const STATE = {
   // Watchlist, Portfolio & Paper Trading (localStorage)
   watchlist: [],
   weights: {},
+  watchGuards: {}, // { [code]: { targetBuy, stopLoss } }
   paperTrades: [],
   priceAlerts: [],
   notifSound: true,
@@ -68,6 +69,7 @@ const STATE = {
 
 const STORAGE_WATCH = "alphatw_watchlist_v2";
 const STORAGE_WEIGHTS = "alphatw_weights_v2";
+const STORAGE_GUARDS = "alphatw_watch_guards_v1";
 const STORAGE_PAPER = "alphatw_paper_trades_v1";
 const STORAGE_ALERTS = "alphatw_price_alerts_v1";
 const STORAGE_SOUND = "alphatw_notif_sound_v1";
@@ -197,6 +199,11 @@ function loadLocalWatchlist() {
     STATE.weights = {};
   }
   try {
+    STATE.watchGuards = JSON.parse(localStorage.getItem(STORAGE_GUARDS) || "{}") || {};
+  } catch {
+    STATE.watchGuards = {};
+  }
+  try {
     STATE.paperTrades = JSON.parse(localStorage.getItem(STORAGE_PAPER) || "[]") || [];
   } catch {
     STATE.paperTrades = [];
@@ -226,6 +233,7 @@ function savePriceAlerts() {
 function saveLocalWatchlist() {
   localStorage.setItem(STORAGE_WATCH, JSON.stringify(STATE.watchlist));
   localStorage.setItem(STORAGE_WEIGHTS, JSON.stringify(STATE.weights));
+  localStorage.setItem(STORAGE_GUARDS, JSON.stringify(STATE.watchGuards));
   updateWatchlistCountBadge();
 }
 
@@ -447,8 +455,12 @@ function renderDataHealth() {
       sources
         .map(
           (src) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.72);border:1px solid rgba(30,41,59,0.8);">
-            <span>${src.ok ? '<span style="color:#34d399;">✓</span>' : '<span style="color:#f59e0b;">⚠</span>'} ${escapeHtml(src.label)}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.72);border:1px solid rgba(30,41,59,0.8);gap:8px;">
+            <div>
+              ${src.ok ? '<span style="color:#34d399;">✓</span>' : '<span style="color:#f59e0b;">⚠</span>'} ${escapeHtml(src.label)}
+              ${src.usedCache ? '<span class="badge badge-gold" style="font-size:9.5px;margin-left:4px;">快取備援</span>' : ""}
+              ${src.lastSuccessAt ? `<div class="mono text-muted" style="font-size:10px;">最後成功：${escapeHtml(String(src.lastSuccessAt).slice(5, 16))}</div>` : ""}
+            </div>
             <span class="mono" style="font-weight:700;color:${src.ok ? "#e2e8f0" : "#fcd34d"};">${fmtInt(src.count)} 筆</span>
           </div>`
         )
@@ -487,6 +499,9 @@ function renderDashboard() {
       </div>`
     )
     .join("");
+
+  // 1.5 Market Regime & Suggested Equity Exposure
+  renderMarketRegime();
 
   // 2. TAIEX Header & Lightweight Chart
   const tx = s.taiex || {};
@@ -587,6 +602,31 @@ function renderDashboard() {
         </div>`;
     })
     .join("");
+}
+
+function renderMarketRegime() {
+  const reg = STATE.summary?.marketRegime;
+  if (!reg) return;
+  const lv = document.getElementById("dashRegimeLevel");
+  const rg = document.getElementById("dashRegimeRange");
+  const mt = document.getElementById("dashRegimeMetrics");
+  const bar = document.getElementById("dashRegimeBar");
+  const gd = document.getElementById("dashRegimeGuidance");
+
+  if (lv) lv.textContent = `${reg.level}（${reg.stance}）`;
+  if (rg) rg.textContent = `建議持股 ${reg.suggestedExposureRange}`;
+  if (mt) mt.textContent = `MA20 ${fmtNum(reg.taiexMa20, 0)} (乖離 ${fmtSignedPct(reg.bias20Pct)}) · VIX ${fmtNum(reg.vix, 2)}`;
+  if (bar) bar.style.width = `${Math.min(100, Math.max(15, reg.suggestedExposurePct || 60))}%`;
+  if (gd) gd.textContent = reg.guidance || "";
+
+  const pTxt = document.getElementById("portRegimeText");
+  const pBdg = document.getElementById("portRegimeBadge");
+  if (pTxt) {
+    pTxt.innerHTML = `<b style="color:#7dd3fc;">🧭 目前大盤位階：${escapeHtml(reg.level)}</b>（${escapeHtml(reg.stance)}）— ${escapeHtml(reg.guidance || "")}`;
+  }
+  if (pBdg) {
+    pBdg.textContent = `建議持股 ${reg.suggestedExposureRange}`;
+  }
 }
 
 function renderTaiexChart(candles) {
@@ -3112,6 +3152,25 @@ function buildWatchlistSignalBadges(h) {
   const chg = Number(h.changePct) || 0;
   const yld = Number(h.yield) || 0;
 
+  // Custom Watchlist Price Guardrails (Target Buy & Stop-Loss)
+  const guard = STATE.watchGuards[h.code] || {};
+  const gBuy = Number(guard.targetBuy) || 0;
+  const gStop = Number(guard.stopLoss) || 0;
+  if (gBuy > 0 && price > 0) {
+    if (price <= gBuy) {
+      badges.push(`<span class="badge badge-accent" style="font-size:10px;border-color:#38bdf8;font-weight:800;">🎯 觸及目標買價 ${fmtPrice(gBuy)}</span>`);
+    } else if (price <= gBuy * 1.03) {
+      badges.push(`<span class="badge badge-accent" style="font-size:10px;">👀 接近目標買價 ${fmtPrice(gBuy)}</span>`);
+    }
+  }
+  if (gStop > 0 && price > 0) {
+    if (price <= gStop) {
+      badges.push(`<span class="risk-badge">🚨 觸及自設停損 ${fmtPrice(gStop)}</span>`);
+    } else if (price <= gStop * 1.03) {
+      badges.push(`<span class="badge badge-gold" style="font-size:10px;">⚠️ 逼近自設停損 ${fmtPrice(gStop)}</span>`);
+    }
+  }
+
   // Check active Paper Trade stop-loss / take-profit first
   const activePt = (STATE.paperTrades || []).find((t) => t.code === h.code);
   if (activePt && price > 0) {
@@ -3150,7 +3209,22 @@ function buildWatchlistSignalBadges(h) {
     : "";
 }
 
+function updateWatchGuard(code, field, val) {
+  const cur = STATE.watchGuards[code] || {};
+  const num = Number(val);
+  cur[field] = num > 0 ? num : 0;
+  if (!cur.targetBuy && !cur.stopLoss) {
+    delete STATE.watchGuards[code];
+  } else {
+    STATE.watchGuards[code] = cur;
+  }
+  saveLocalWatchlist();
+  renderPortfolioView();
+  renderNotificationBell();
+}
+
 function renderPortfolioView() {
+  renderMarketRegime();
   renderPaperTrades();
   const tbody = document.getElementById("portfolioTableBody");
   if (!STATE.watchlist.length) {
@@ -3201,9 +3275,18 @@ function renderPortfolioView() {
           <td class="mono ${chgClass(h.changePct)}">${fmtSignedPct(h.changePct)}</td>
           <td class="mono text-gold">${h.yield > 0 ? fmtNum(h.yield, 2) + "%" : "--"}</td>
           <td class="mono"><span class="badge badge-accent">${h.totalScore}</span></td>
-          <td class="mono" style="font-size:11.5px;">
-            <div class="text-accent" style="font-weight:700;">${escapeHtml(h.defensiveZone || "--")}</div>
-            <div class="text-muted" style="font-size:10.5px;">${Array.isArray(h.tranches) && h.tranches.length === 3 ? h.tranches.map((p) => fmtPrice(p)).join("/") : "--"} · <span class="text-down">損 ${h.stopLoss ? fmtPrice(h.stopLoss) : "--"}</span></div>
+          <td class="mono" style="font-size:11px;" onclick="event.stopPropagation()">
+            <div class="text-accent" style="font-weight:700;margin-bottom:3px;">${escapeHtml(h.defensiveZone || "--")}</div>
+            <div style="display:flex;gap:4px;justify-content:flex-end;align-items:center;">
+              <input type="number" step="0.1" class="input mono" placeholder="買價" title="自設目標買進警戒價"
+                value="${(STATE.watchGuards[h.code]?.targetBuy || "")}"
+                onchange="updateWatchGuard('${h.code}','targetBuy',this.value)"
+                style="width:66px;height:24px;padding:0 5px;font-size:11px;text-align:right;" />
+              <input type="number" step="0.1" class="input mono" placeholder="停損" title="自設停損警戒價"
+                value="${(STATE.watchGuards[h.code]?.stopLoss || "")}"
+                onchange="updateWatchGuard('${h.code}','stopLoss',this.value)"
+                style="width:66px;height:24px;padding:0 5px;font-size:11px;text-align:right;border-color:rgba(244,63,94,0.35);" />
+            </div>
           </td>
           <td onclick="event.stopPropagation()">
             <input type="number" class="input mono" value="${h.weight}" min="0" max="100" step="1" style="width:74px;height:30px;text-align:right;"
@@ -3353,9 +3436,13 @@ function renderPaperTrades() {
 
       return `
         <tr onclick="openStockDeepDive('${tr.code}')">
-          <td class="left">
-            <span class="mono" style="font-weight:700;color:#38bdf8;">${tr.code}</span>
-            <span style="font-weight:600;margin-left:5px;">${escapeHtml(name)}</span>
+          <td class="left" style="white-space:normal;min-width:155px;">
+            <div>
+              <span class="mono" style="font-weight:700;color:#38bdf8;">${tr.code}</span>
+              <span style="font-weight:600;margin-left:5px;">${escapeHtml(name)}</span>
+              <button class="btn btn-ghost" type="button" onclick="editPaperTradeNote('${tr.id}', event)" title="編輯進場理由備註" style="padding:1px 5px;font-size:10px;margin-left:4px;">✏️</button>
+            </div>
+            ${tr.note ? `<div style="font-size:11px;color:#94a3b8;margin-top:2px;">📝 ${escapeHtml(tr.note)}</div>` : ""}
           </td>
           <td class="mono">${fmtPrice(tr.buyPrice)}</td>
           <td class="mono">${fmtInt(tr.shares)}</td>
@@ -3409,6 +3496,7 @@ function addPaperTradeFromForm() {
   }
   const tp = Number(document.getElementById("ptTpInput").value) || Number((buyPrice * 1.15).toFixed(2));
   const sl = Number(document.getElementById("ptSlInput").value) || Number((buyPrice * 0.93).toFixed(2));
+  const note = (document.getElementById("ptNoteInput")?.value || "").trim();
 
   STATE.paperTrades.unshift({
     id: `${code}_${Date.now()}`,
@@ -3418,6 +3506,7 @@ function addPaperTradeFromForm() {
     shares,
     tp,
     sl,
+    note,
     createdAt: new Date().toISOString().slice(0, 10),
   });
   savePaperTrades();
@@ -3425,8 +3514,20 @@ function addPaperTradeFromForm() {
   document.getElementById("ptBuyPriceInput").value = "";
   document.getElementById("ptTpInput").value = "";
   document.getElementById("ptSlInput").value = "";
+  if (document.getElementById("ptNoteInput")) document.getElementById("ptNoteInput").value = "";
   renderPaperTrades();
   renderNotificationBell();
+}
+
+function editPaperTradeNote(id, ev) {
+  if (ev) ev.stopPropagation();
+  const tr = STATE.paperTrades.find((t) => t.id === id);
+  if (!tr) return;
+  const next = prompt(`編輯 ${tr.code} ${tr.name} 的交易進場理由備註：`, tr.note || "");
+  if (next === null) return;
+  tr.note = next.trim();
+  savePaperTrades();
+  renderPaperTrades();
 }
 
 function removePaperTrade(id) {
@@ -3475,10 +3576,11 @@ function clearAllPaperTrades() {
 
 function getLocalBackupPayload() {
   return {
-    version: "alphatw-promax-v2",
+    version: "alphatw-promax-v3",
     exportedAt: new Date().toISOString(),
     watchlist: STATE.watchlist,
     weights: STATE.weights,
+    watchGuards: STATE.watchGuards,
     paperTrades: STATE.paperTrades,
     priceAlerts: STATE.priceAlerts,
   };
@@ -3519,6 +3621,7 @@ function restoreFromBackupText(rawText) {
   const data = JSON.parse(jsonStr);
   if (Array.isArray(data.watchlist)) STATE.watchlist = data.watchlist;
   if (data.weights && typeof data.weights === "object") STATE.weights = data.weights;
+  if (data.watchGuards && typeof data.watchGuards === "object") STATE.watchGuards = data.watchGuards;
   if (Array.isArray(data.paperTrades)) STATE.paperTrades = data.paperTrades;
   if (Array.isArray(data.priceAlerts)) STATE.priceAlerts = data.priceAlerts;
   saveLocalWatchlist();
@@ -3615,6 +3718,28 @@ function collectTriggeredAlerts() {
         price: live.price,
         title: `🚨 模擬部位觸及停損：${tr.code} ${live.name}`,
         detail: `最新現價 ${fmtPrice(live.price)} 已跌破停損價 ${fmtPrice(tr.sl)}，請留意風控紀律！`,
+      });
+    }
+  });
+
+  // Custom Watchlist Price Guardrails
+  Object.entries(STATE.watchGuards || {}).forEach(([code, g]) => {
+    const live = STATE.stockMap.get(code);
+    if (!live || live.price <= 0) return;
+    if (g.targetBuy > 0 && live.price <= g.targetBuy) {
+      triggered.push({
+        code,
+        price: live.price,
+        title: `🎯 自選觸及目標買價：${code} ${live.name}`,
+        detail: `最新現價 ${fmtPrice(live.price)} 已落入您設定的目標買進價 ${fmtPrice(g.targetBuy)} 以下`,
+      });
+    }
+    if (g.stopLoss > 0 && live.price <= g.stopLoss) {
+      triggered.push({
+        code,
+        price: live.price,
+        title: `🚨 自選觸及停損警戒：${code} ${live.name}`,
+        detail: `最新現價 ${fmtPrice(live.price)} 已跌破自設停損警戒價 ${fmtPrice(g.stopLoss)}`,
       });
     }
   });

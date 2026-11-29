@@ -25,14 +25,15 @@ def signed(val, fmt=".2f", suffix="%"):
 
 def build_daily_0800_report(summary):
     """
-    Daily 08:00 Taiwan Time comprehensive all-in-one briefing:
-    - TAIEX + market breadth + US indices + TSM ADR premium + leading themes
-    - Smart Money / Dividend / Hidden Gems summary
-    - Detailed Top 5 curated stock recommendations (code, name, price, change%, score, highlights, buy zone, target, stop loss, R/R)
+    Daily 08:00 Taiwan Time structured briefing:
+    Paragraph 1: Today's Market Summary, Suggested Position Level & Risk Focus
+    Paragraph 2: Top 5 Curated Stock Picks (Price, Change%, Defensive Entry Zone, Target, Stop Loss, Core Highlights)
+    Paragraph 3: Direct Website URL + Compliance Disclaimer
     """
     updated_at = summary.get("updatedAt", "--")
     taiex = summary.get("taiex") or {}
     breadth = summary.get("breadth") or {}
+    regime = summary.get("marketRegime") or {}
     g_map = {g["symbol"]: g for g in (summary.get("globalMarkets") or [])}
     us_chain = summary.get("usSupplyChain") or {}
     adr = us_chain.get("tsmAdr") or {}
@@ -40,20 +41,20 @@ def build_daily_0800_report(summary):
     picks_obj = summary.get("picks") or {}
     alpha = picks_obj.get("alphaBuy") or []
     gems = picks_obj.get("hiddenGems") or []
-    divs = picks_obj.get("dividendVault") or []
     smart = summary.get("smartMoneyPicks") or []
-    sm_stats = summary.get("smartMoneyStats") or {}
+    dh = summary.get("dataHealth") or {}
+    risk_cnt = ((dh.get("sources") or {}).get("riskWarnings") or {}).get("count", 0)
 
-    up_ratio = float(breadth.get("upRatio") or 50)
-    mkt_tone = "偏多強勢" if up_ratio >= 58 else ("偏空整理" if up_ratio <= 42 else "多空震盪")
+    vix_price = g_map.get("^VIX", {}).get("price", regime.get("vix", 0))
+    vix_note = "偏高警戒，宜分批低接" if vix_price >= 22 else "平穩健康"
 
     lines = [
-        "☀️ 【AlphaTW 每日 08:00 全方面分析與精選推薦】",
-        f"🕒 數據基準：{updated_at}",
-        "━━━━━━━━━━━━━━━━━━",
-        "📊 一、大盤與全球聯動分析",
-        f"• 加權指數：{taiex.get('price', 0):,.2f} ({signed(taiex.get('changePct'))})｜{mkt_tone}",
-        f"• 上市櫃騰落：漲 {breadth.get('up', 0)} / 跌 {breadth.get('down', 0)}（漲停 {breadth.get('limitUp', 0)} / 跌停 {breadth.get('limitDown', 0)}）",
+        "☀️ 【AlphaTW 每日 08:00 晨間全方面分析日報】",
+        f"🕒 更新基準：{updated_at}",
+        "",
+        "📌 一、今日盤勢與風險重點摘要",
+        f"• 台股加權：{taiex.get('price', 0):,.2f} ({signed(taiex.get('changePct'))})｜漲 {breadth.get('up', 0)} / 跌 {breadth.get('down', 0)}",
+        f"• 建議水位：{regime.get('level', '震盪整理')} → 持股 {regime.get('suggestedExposureRange', '55%~65%')}（{regime.get('stance', '分批布局')}）",
     ]
 
     us_parts = []
@@ -65,20 +66,16 @@ def build_daily_0800_report(summary):
 
     if adr.get("usdPrice"):
         lines.append(
-            f"• 台積電ADR：${adr['usdPrice']:.2f} ({signed(adr['changePct'], '.1f')}) → 折合 {adr.get('twEquivPrice', 0):,.1f}元 (溢價 {signed(adr.get('premiumPct'), '.1f')})"
+            f"• 台積電ADR：${adr['usdPrice']:.2f} ({signed(adr['changePct'], '.1f')})｜折合 {adr.get('twEquivPrice', 0):,.1f}元 (溢價 {signed(adr.get('premiumPct'), '.1f')})"
         )
 
     if themes:
         th_txt = "、".join(f"{t['name']}({t['direction']})" for t in themes[:2])
-        lines.append(f"• 今日強勢題材：{th_txt}")
+        lines.append(f"• 主流題材：{th_txt}")
 
-    div_top = divs[0] if divs else None
-    div_note = f"{div_top['code']}{div_top['name']} {div_top['yield']}%" if div_top else "--"
-    lines.append(
-        f"• 三大池摘要：大戶低檔 {sm_stats.get('qualifiedCount', len(smart))}檔(均大戶{sm_stats.get('avgMajor400Pct', 0)}%)｜高息首選 {div_note}"
-    )
+    lines.append(f"• 風險提示：VIX {vix_price:.2f}（{vix_note}）｜官方注意/處置股 {risk_cnt} 檔")
 
-    # Curate balanced Top 5 Recommendations (2 Alpha Strong Buy + 2 Hidden Gems + 1 Smart Money Whale, deduplicated)
+    # Select balanced Top 5 Curated Picks
     selected = []
     seen = set()
 
@@ -100,12 +97,12 @@ def build_daily_0800_report(summary):
     add_rec(alpha, "核心精選", max(0, 5 - len(selected)))
 
     lines.append("")
-    lines.append("🎯 二、今日精選推薦股票（Top 5｜建議分批布局）")
+    lines.append("🎯 二、今日精選推薦個股（Top 5｜避險分批參考）")
     for idx, (role, s) in enumerate(selected, 1):
         hl_parts = []
         if role == "大戶卡位":
             if s.get("major400Pct", 0) >= 50:
-                hl_parts.append(f"大戶 {s['major400Pct']:.0f}%")
+                hl_parts.append(f"大戶{s['major400Pct']:.0f}%")
             if s.get("instNetLots", 0) > 0:
                 hl_parts.append(f"法人+{s['instNetLots']:,}張")
             if s.get("marginDiff", 0) < 0:
@@ -115,34 +112,30 @@ def build_daily_0800_report(summary):
         if s.get("pe", 0) > 0:
             hl_parts.append(f"PE {s['pe']:.1f}x")
         if s.get("yield", 0) >= 3.5:
-            hl_parts.append(f"息 {s['yield']:.1f}%")
-        if role != "大戶卡位" and s.get("major400Pct", 0) >= 60:
-            hl_parts.append(f"大戶 {s['major400Pct']:.0f}%")
-        highlight = " / ".join(hl_parts[:3]) or "量化動能領先"
-        buy_zone = s.get("entryZone") or s.get("buyZone") or "--"
+            hl_parts.append(f"息{s['yield']:.1f}%")
+        highlight = " / ".join(hl_parts[:3]) or "量化評分領先"
+        def_zone = s.get("defensiveZone") or s.get("entryZone") or s.get("buyZone") or "--"
         lines.append(
             f"{idx}. [{role}] {s['code']} {s['name']}｜{s['price']} ({signed(s['changePct'], '.1f')})｜{s.get('totalScore', 0)}分\n"
             f"   亮點：{highlight}\n"
-            f"   買進 {buy_zone}｜目標 {s.get('targetPrice', '--')}｜停損 {s.get('stopLoss', '--')}｜風報 {s.get('rrRatio', '--')}:1"
+            f"   避險進場 {def_zone}｜目標 {s.get('targetPrice', '--')}｜停損 {s.get('stopLoss', '--')}"
         )
 
-    lines.append("━━━━━━━━━━━━━━━━━━")
-    lines.append("⚠️ 僅供研究參考、不構成投資建議，請分批進場並嚴守停損紀律。")
-    lines.append(f"🔗 完整 K 線、回測與 AI 診斷：{SITE_URL}")
+    lines.append("")
+    lines.append(f"🔗 完整 K 線、三批階梯與 AI 診斷：{SITE_URL}")
+    lines.append("⚠️ 僅供研究參考、不構成投資建議，請分批布局並嚴守停損紀律。")
     return "\n".join(lines)
 
 
 def should_send_now(mode):
     if mode in ("daily", "force"):
         return True
-    # In GitHub Actions auto mode, ONLY send on the fixed 08:00 TW schedule ('0 0 * * *') or manual workflow_dispatch!
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     event_sched = os.environ.get("GITHUB_EVENT_SCHEDULE", "").strip()
     if event_name == "workflow_dispatch":
         return True
     if event_sched == "0 0 * * *":
         return True
-    # Fallback local time window check (07:45 ~ 08:30 Taiwan time)
     now_tw = datetime.now(TW_TZ)
     hm = now_tw.hour * 100 + now_tw.minute
     if not event_name and 745 <= hm <= 830:

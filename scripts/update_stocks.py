@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import time
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 
@@ -226,21 +227,102 @@ def roc_to_iso(roc_str):
     return str(roc_str or "")
 
 
-def fetch_raw_text(session, url, label, timeout=25):
-    for verify_ssl in (True, False):
-        try:
-            resp = session.get(url, headers=HTTP_HEADERS, timeout=timeout, verify=verify_ssl)
-            resp.raise_for_status()
-            return resp.content.decode("utf-8-sig", errors="replace")
-        except requests.exceptions.SSLError:
-            if verify_ssl:
-                continue
-            print(f"[WARN] {label}: SSL error")
-            return None
-        except Exception as e:
-            print(f"[WARN] {label}: failed ({e})")
-            return None
+def fetch_raw_text(session, url, label, timeout=25, retries=3):
+    last_err = None
+    for attempt in range(1, retries + 1):
+        for verify_ssl in (True, False):
+            try:
+                resp = session.get(url, headers=HTTP_HEADERS, timeout=timeout, verify=verify_ssl)
+                resp.raise_for_status()
+                return resp.content.decode("utf-8-sig", errors="replace")
+            except requests.exceptions.SSLError as e:
+                last_err = e
+                if verify_ssl:
+                    continue
+            except Exception as e:
+                last_err = e
+                break
+        if attempt < retries:
+            sleep_sec = attempt * 1.5
+            print(f"[RETRY] {label} attempt {attempt}/{retries} failed ({last_err}); retrying in {sleep_sec}s...")
+            time.sleep(sleep_sec)
+    print(f"[WARN] {label}: all {retries} attempts failed ({last_err})")
     return None
+
+
+def load_previous_cache():
+    """Load previous valid JSON outputs as fallback cache if any external API temporarily fails."""
+    prev_summary = {}
+    prev_stocks_by_code = {}
+    try:
+        if os.path.exists("data/market_summary.json"):
+            with open("data/market_summary.json", "r", encoding="utf-8") as f:
+                prev_summary = json.load(f) or {}
+    except Exception as e:
+        print(f"[WARN] Could not read previous market_summary.json cache: {e}")
+    try:
+        if os.path.exists("data/all_stocks.json"):
+            with open("data/all_stocks.json", "r", encoding="utf-8") as f:
+                raw_all = json.load(f) or {}
+                for st in raw_all.get("stocks", []):
+                    if st.get("code"):
+                        prev_stocks_by_code[st["code"]] = st
+    except Exception as e:
+        print(f"[WARN] Could not read previous all_stocks.json cache: {e}")
+    return prev_summary, prev_stocks_by_code
+
+
+def compute_market_regime(taiex, global_data, breadth):
+    """Compute TAIEX position level and institutional suggested equity exposure."""
+    candles = taiex.get("candles") or []
+    price = float(taiex.get("price") or 0)
+    last_c = candles[-1] if candles else {}
+    ma20 = float(last_c.get("ma20") or price)
+    ma60 = float(last_c.get("ma60") or ma20)
+    g_map = {g["symbol"]: g for g in (global_data or [])}
+    vix = float(g_map.get("^VIX", {}).get("price") or 18.0)
+    up_ratio = float(breadth.get("upRatio") or 50.0)
+
+    above_ma20 = price >= ma20 if ma20 > 0 else True
+    above_ma60 = price >= ma60 if ma60 > 0 else True
+    bias20 = round(((price / ma20) - 1.0) * 100.0, 2) if ma20 > 0 else 0.0
+
+    if above_ma20 and above_ma60 and vix < 20 and up_ratio >= 50:
+        level = "多頭強勢位階"
+        exposure_pct = 80
+        exposure_range = "75% ~ 85%"
+        stance = "積極偏多"
+        guidance = "大盤站穩月線與季線且 VIX 穩定，建議核心持股 75%~85%，保留 15%~25% 機動現金因應短線震盪。"
+    elif above_ma60 and vix < 25:
+        level = "偏多震盪位階"
+        exposure_pct = 65
+        exposure_range = "60% ~ 70%"
+        stance = "逢回分批布局"
+        guidance = "中期季線架構仍偏多，但短線震盪或 VIX 偏高；建議維持 60%~70% 持股，於月線附近分 3 批低接，不追高乖離過大個股。"
+    elif above_ma20 or above_ma60:
+        level = "高檔警戒／區間整理"
+        exposure_pct = 50
+        exposure_range = "45% ~ 55%"
+        stance = "均衡防禦"
+        guidance = "市場波動升溫（VIX 偏高或騰落分歧），建議將持股水位控管在 45%~55%，拉高高殖利率防禦股與 ETF 比重。"
+    else:
+        level = "弱勢防禦位階"
+        exposure_pct = 35
+        exposure_range = "25% ~ 40%"
+        stance = "現金為王・嚴守停損"
+        guidance = "加權指數跌破月線與季線，建議將持股降至 25%~40%，保留充裕現金等待大盤止穩與大戶低檔承接訊號。"
+
+    return {
+        "level": level,
+        "stance": stance,
+        "suggestedExposurePct": exposure_pct,
+        "suggestedExposureRange": exposure_range,
+        "taiexMa20": round(ma20, 2),
+        "taiexMa60": round(ma60, 2),
+        "bias20Pct": bias20,
+        "vix": round(vix, 2),
+        "guidance": guidance,
+    }
 
 
 def fetch_json_payload(session, url, label):
@@ -1215,9 +1297,23 @@ def build_smart_money_and_ignition(normal_stocks, tdcc_date):
 def main():
     print("=== AlphaTW Pro Max Ultimate Full-Market Pipeline ===")
     session = requests.Session()
+    prev_summary, prev_stocks_by_code = load_previous_cache()
+    prev_health_sources = (prev_summary.get("dataHealth") or {}).get("sources") or {}
 
-    # 1. Global, US Supply Chain, USD/TWD, TAIEX
+    # 1. Global, US Supply Chain, USD/TWD, TAIEX (with previous-cache fallback)
     global_data, us_leaders, usd_twd, taiex, sox_pct = fetch_global_us_and_taiex()
+    used_cache = {}
+    if len(global_data) < 4 and prev_summary.get("globalMarkets"):
+        global_data = prev_summary["globalMarkets"]
+        used_cache["globalIndices"] = True
+        print("[FALLBACK] globalMarkets restored from previous cache.")
+    if len(taiex.get("candles", [])) < 20 and (prev_summary.get("taiex") or {}).get("candles"):
+        taiex = prev_summary["taiex"]
+        used_cache["taiexCandles"] = True
+        print("[FALLBACK] taiex candles restored from previous cache.")
+    if not us_leaders and (prev_summary.get("usSupplyChain") or {}).get("usLeaders"):
+        us_leaders = prev_summary["usSupplyChain"]["usLeaders"]
+        usd_twd = prev_summary["usSupplyChain"].get("usdTwd", usd_twd)
 
     # 2. Fetch 8 TWSE & TPEx market/fundamental endpoints
     twse_day = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", "TWSE STOCK_DAY_ALL") or []
@@ -1234,6 +1330,35 @@ def main():
     tdcc_map, tdcc_date = fetch_tdcc_dispersion(session)
     inst_map, margin_map = fetch_institutional_and_margin(session)
     notice_codes, punish_map = fetch_risk_warnings(session)
+
+    # Fallback protection for TDCC / Inst / Margin / Valuation / Revenue from previous cache if API fails
+    if not tdcc_map and prev_stocks_by_code:
+        used_cache["tdccDispersion"] = True
+        tdcc_date = (prev_summary.get("dataHealth") or {}).get("tdccDate", "")
+        for c, ps in prev_stocks_by_code.items():
+            tdcc_map[c] = {
+                "major400Pct": ps.get("major400Pct", 0.0),
+                "major1000Pct": ps.get("major1000Pct", 0.0),
+                "shareholders": ps.get("shareholders", 0),
+            }
+        print("[FALLBACK] TDCC dispersion restored from previous cache.")
+    if not inst_map and prev_stocks_by_code:
+        used_cache["instFlow"] = True
+        for c, ps in prev_stocks_by_code.items():
+            inst_map[c] = {
+                "instNetLots": ps.get("instNetLots", 0),
+                "foreignNetLots": ps.get("foreignNetLots", 0),
+                "trustNetLots": ps.get("trustNetLots", 0),
+            }
+        print("[FALLBACK] Institutional flow restored from previous cache.")
+    if not margin_map and prev_stocks_by_code:
+        used_cache["marginBalance"] = True
+        for c, ps in prev_stocks_by_code.items():
+            margin_map[c] = {
+                "marginDiff": ps.get("marginDiff", 0),
+                "shortDiff": ps.get("shortDiff", 0),
+            }
+        print("[FALLBACK] Margin balance restored from previous cache.")
 
     val_map = {}
     for row in twse_pe:
@@ -1401,6 +1526,22 @@ def main():
         trade_value = safe_float(row.get("TransactionAmount"))
         process_quote(code, name, "上櫃", open_p, high_p, low_p, close_p, change_val, shares, trade_value)
 
+    # Exchange-level cache fallback if TWSE or TPEx quotes temporarily timed out
+    if not twse_day and prev_stocks_by_code:
+        used_cache["twseQuotes"] = True
+        for ps in prev_stocks_by_code.values():
+            if ps.get("exchange") == "上市" and ps["code"] not in seen_codes:
+                seen_codes.add(ps["code"])
+                all_stocks.append(dict(ps))
+        print("[FALLBACK] TWSE quotes restored from previous cache.")
+    if not tpex_day and prev_stocks_by_code:
+        used_cache["tpexQuotes"] = True
+        for ps in prev_stocks_by_code.values():
+            if ps.get("exchange") == "上櫃" and ps["code"] not in seen_codes:
+                seen_codes.add(ps["code"])
+                all_stocks.append(dict(ps))
+        print("[FALLBACK] TPEx quotes restored from previous cache.")
+
     print(f"[OK] Total merged Taiwan securities: {len(all_stocks)}")
     stock_by_code = {s["code"]: s for s in all_stocks}
 
@@ -1410,8 +1551,12 @@ def main():
     # 4. US-TW Supply Chain & TSM ADR Premium
     us_supply_chain = build_us_supply_chain(us_leaders, usd_twd, stock_by_code)
 
-    # 5. Ex-Dividend Calendar (TWT48U_ALL)
+    # 5. Ex-Dividend Calendar (TWT48U_ALL with cache fallback)
     ex_dividend_calendar = fetch_ex_dividend_calendar(session, stock_by_code)
+    if not ex_dividend_calendar and prev_summary.get("exDividendCalendar"):
+        ex_dividend_calendar = prev_summary["exDividendCalendar"]
+        used_cache["exDividend"] = True
+        print("[FALLBACK] Ex-dividend calendar restored from previous cache.")
 
     # 6. Smart Money Radar & Intraday Ignition
     smart_money_picks, smart_money_stats, ignition_picks = build_smart_money_and_ignition(normal_stocks, tdcc_date)
@@ -1546,31 +1691,45 @@ def main():
     updated_at = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S (台灣時間)")
     all_sectors = sorted({s["sector"] for s in all_stocks if s["sector"]})
 
-    # Build comprehensive Data Health telemetry
+    # Build comprehensive Data Health telemetry with per-source lastSuccessAt & cache fallback status
+    def make_src(key, label, count, min_ok):
+        cached = bool(used_cache.get(key))
+        ok = (count >= min_ok) and not cached
+        prev_ts = (prev_health_sources.get(key) or {}).get("lastSuccessAt", "")
+        last_ok = updated_at if ok else (prev_ts or updated_at)
+        return {
+            "label": label,
+            "count": count,
+            "ok": ok,
+            "usedCache": cached,
+            "lastSuccessAt": last_ok,
+        }
+
     health_sources = {
-        "twseQuotes": {"label": "TWSE 上市收盤行情", "count": len(twse_day), "ok": len(twse_day) > 500},
-        "twseValuation": {"label": "TWSE 本益比/殖利率", "count": len(twse_pe), "ok": len(twse_pe) > 500},
-        "twseRevenue": {"label": "TWSE 上市月營收", "count": len(twse_rev), "ok": len(twse_rev) > 500},
-        "tpexQuotes": {"label": "TPEx 上櫃收盤行情", "count": len(tpex_day), "ok": len(tpex_day) > 500},
-        "tpexValuation": {"label": "TPEx 上櫃估值", "count": len(tpex_pe), "ok": len(tpex_pe) > 300},
-        "tpexRevenue": {"label": "TPEx 上櫃月營收", "count": len(tpex_rev), "ok": len(tpex_rev) > 300},
-        "tdccDispersion": {"label": "TDCC 集保股權分散", "count": len(tdcc_map), "ok": len(tdcc_map) > 500},
-        "instFlow": {"label": "三大法人買賣超", "count": len(inst_map), "ok": len(inst_map) > 500},
-        "marginBalance": {"label": "融資融券餘額", "count": len(margin_map), "ok": len(margin_map) > 500},
-        "exDividend": {"label": "除權息預告表", "count": len(ex_dividend_calendar), "ok": True},
-        "riskWarnings": {"label": "注意與處置股公告", "count": len(notice_codes) + len(punish_map), "ok": True},
-        "globalIndices": {"label": "全球 8 大總經指標", "count": len(global_data), "ok": len(global_data) >= 6},
-        "taiexCandles": {"label": "加權指數歷史日K", "count": len(taiex.get("candles", [])), "ok": len(taiex.get("candles", [])) >= 60},
+        "twseQuotes": make_src("twseQuotes", "TWSE 上市收盤行情", len(twse_day), 500),
+        "twseValuation": make_src("twseValuation", "TWSE 本益比/殖利率", len(twse_pe), 500),
+        "twseRevenue": make_src("twseRevenue", "TWSE 上市月營收", len(twse_rev), 500),
+        "tpexQuotes": make_src("tpexQuotes", "TPEx 上櫃收盤行情", len(tpex_day), 500),
+        "tpexValuation": make_src("tpexValuation", "TPEx 上櫃估值", len(tpex_pe), 300),
+        "tpexRevenue": make_src("tpexRevenue", "TPEx 上櫃月營收", len(tpex_rev), 300),
+        "tdccDispersion": make_src("tdccDispersion", "TDCC 集保股權分散", len(tdcc_map), 500),
+        "instFlow": make_src("instFlow", "三大法人買賣超", len(inst_map), 500),
+        "marginBalance": make_src("marginBalance", "融資融券餘額", len(margin_map), 500),
+        "exDividend": make_src("exDividend", "除權息預告表", len(ex_dividend_calendar), 0),
+        "riskWarnings": make_src("riskWarnings", "注意與處置股公告", len(notice_codes) + len(punish_map), 0),
+        "globalIndices": make_src("globalIndices", "全球 8 大總經指標", len(global_data), 6),
+        "taiexCandles": make_src("taiexCandles", "加權指數歷史日K", len(taiex.get("candles", [])), 60),
     }
-    health_warnings = [
-        f"{v['label']} 筆數異常（僅 {v['count']} 筆）"
-        for v in health_sources.values()
-        if not v["ok"]
-    ]
+    health_warnings = []
+    for v in health_sources.values():
+        if not v["ok"]:
+            cnt = v["count"]
+            reason = "改用前次快取" if v["usedCache"] else f"筆數異常（{cnt} 筆）"
+            health_warnings.append(f"{v['label']} {reason}")
     data_health = {
         "status": "healthy" if not health_warnings else "degraded",
         "updatedAt": updated_at,
-        "tradeDate": roc_to_iso(trade_date_roc),
+        "tradeDate": roc_to_iso(trade_date_roc or prev_summary.get("tradeDateRoc", "")),
         "tdccDate": tdcc_date,
         "totalSecurities": len(all_stocks),
         "sourceLabels": ["TWSE 證交所", "TPEx 櫃買中心", "TDCC 集保", "Yahoo Finance"],
@@ -1579,10 +1738,13 @@ def main():
         "nanSanitizedCount": 0,
     }
 
+    market_regime = compute_market_regime(taiex, global_data, breadth)
+
     market_summary = {
         "updatedAt": updated_at,
-        "tradeDateRoc": trade_date_roc,
+        "tradeDateRoc": trade_date_roc or prev_summary.get("tradeDateRoc", ""),
         "dataHealth": data_health,
+        "marketRegime": market_regime,
         "taiex": taiex,
         "globalMarkets": global_data,
         "usSupplyChain": us_supply_chain,

@@ -204,6 +204,24 @@
         <!-- 8 Global Macro Cards -->
         <div id="globalMacroGrid" class="macro-grid"></div>
 
+        <!-- Market Regime & Suggested Equity Exposure Bar -->
+        <div id="dashRegimeBanner" class="card" style="margin-bottom:16px;padding:13px 16px;border-color:rgba(56,189,248,0.34);background:linear-gradient(90deg,rgba(14,27,54,0.88),rgba(13,21,38,0.82));">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span class="badge badge-accent" style="font-size:12px;padding:4px 9px;">🧭 大盤位階與建議持股水位</span>
+              <b id="dashRegimeLevel" style="font-size:15px;color:#fff;">計算中...</b>
+              <span id="dashRegimeRange" class="badge badge-gold mono" style="font-size:12.5px;">建議持股 --</span>
+              <span id="dashRegimeMetrics" class="mono text-secondary" style="font-size:12px;">--</span>
+            </div>
+            <div style="width:180px;">
+              <div class="meter-track" style="height:8px;margin-top:0;">
+                <div id="dashRegimeBar" class="meter-fill" style="width:60%;background:linear-gradient(90deg,#38bdf8,#f59e0b);"></div>
+              </div>
+            </div>
+          </div>
+          <div id="dashRegimeGuidance" class="text-secondary" style="font-size:12.5px;margin-top:6px;"></div>
+        </div>
+
         <!-- TAIEX Chart + Market Breadth -->
         <div class="grid grid-dash" style="margin-bottom:16px;">
           <div class="card">
@@ -1410,6 +1428,12 @@
           </div>
         </div>
 
+        <!-- Portfolio Market Regime & Exposure Reminder -->
+        <div id="portRegimeBanner" class="card" style="margin-bottom:16px;padding:12px 16px;border-color:rgba(56,189,248,0.3);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="font-size:12.5px;color:#cbd5e1;" id="portRegimeText">載入大盤位階與建議持股水位...</div>
+          <span id="portRegimeBadge" class="badge badge-gold mono">建議持股 --</span>
+        </div>
+
         <!-- PAPER TRADING LEDGER & STOP-LOSS / TAKE-PROFIT MONITOR -->
         <div class="card" style="margin-bottom:18px;border-color:rgba(245,158,11,0.34);">
           <div class="card-header">
@@ -1467,6 +1491,10 @@
               <label>設定停損價</label>
               <input id="ptSlInput" type="number" step="0.05" class="input mono" placeholder="-7%" />
             </div>
+            <div class="field" style="flex:1;min-width:170px;">
+              <label>交易進場理由備註</label>
+              <input id="ptNoteInput" type="text" class="input" placeholder="如：站上MA20＋大戶集中，第1批試單" />
+            </div>
             <button id="ptAddBtn" class="btn btn-primary" type="button" style="height:36px;">
               <i data-lucide="plus-circle" style="width:15px;height:15px;"></i> 記錄模擬買進
             </button>
@@ -1510,7 +1538,7 @@
                     <th>漲跌幅</th>
                     <th>殖利率</th>
                     <th>量化分</th>
-                    <th>避險進場 / 三批 (30/40/30)</th>
+                    <th>避險進場 / 價位警戒設定</th>
                     <th style="width:95px;">配置權重 %</th>
                     <th>投入金額</th>
                     <th>預估股數 / 年領息</th>
