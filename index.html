@@ -22,9 +22,9 @@
 <body>
   <!-- Global Market Ticker Marquee -->
   <div class="ticker-strip">
-    <div class="ticker-label">
-      <span class="live-dot"></span>
-      <span>LIVE MARKET</span>
+    <div class="ticker-label" id="marketStatusBadge">
+      <span class="live-dot" id="marketStatusDot"></span>
+      <span id="marketStatusText">載入市場狀態...</span>
     </div>
     <div class="ticker-track-wrap">
       <div id="tickerTrack" class="ticker-track">
@@ -89,6 +89,11 @@
         <span>安裝 App</span>
       </button>
 
+      <!-- A+ Comfortable Large Font Toggle -->
+      <button id="fontSizeToggleBtn" class="btn btn-ghost btn-sm mono" type="button" title="切換 A+ 舒適大字閱讀模式">
+        A+
+      </button>
+
       <!-- Notification Settings Button -->
       <button id="openNotifSettingsBtn" class="bell-btn" type="button" title="通知中心與手機推播設定">
         <i data-lucide="settings" style="width:16px;height:16px;"></i>
@@ -133,6 +138,10 @@
       <button class="nav-item" data-view="deepdive" type="button">
         <i data-lucide="candlestick-chart" style="width:17px;height:17px;"></i>
         <span>個股 360° 診斷</span>
+      </button>
+      <button class="nav-item" data-view="pk" type="button">
+        <i data-lucide="swords" style="width:17px;height:17px;color:#f59e0b;"></i>
+        <span>個股雙強 PK</span>
       </button>
       <button class="nav-item" data-view="builder" type="button">
         <i data-lucide="brain-circuit" style="width:17px;height:17px;color:#38bdf8;"></i>
@@ -766,6 +775,9 @@
             <button id="ddQuickPaperBuyBtn" class="btn btn-ghost btn-sm" type="button" style="border-color:rgba(245,158,11,0.45);color:#fcd34d;">
               <i data-lucide="shopping-cart" style="width:14px;height:14px;"></i> 模擬買進
             </button>
+            <button id="ddQuickPkBtn" class="btn btn-ghost btn-sm" type="button">
+              <i data-lucide="swords" style="width:14px;height:14px;color:#f59e0b;"></i> 加入 PK
+            </button>
             <button id="ddAskAiBtn" class="btn btn-ai" type="button">
               <i data-lucide="sparkles" style="width:15px;height:15px;"></i>
               <span>一鍵 Gemini AI 深度診斷</span>
@@ -949,6 +961,91 @@
         </div>
       </section>
 
+      <!-- ==================== VIEW 5.2: STOCK PK ARENA ==================== -->
+      <section id="view-pk" class="view-panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="swords" style="width:23px;height:23px;color:#f59e0b;"></i>
+              個股 PK 對決擂台（雙強 / 三強同框深度比拚）
+            </h1>
+            <p class="page-desc">輸入全台任意 2 ~ 3 檔上市櫃個股或 ETF，即時並列比較基本估值、大戶籌碼、技術指標、1 年回測勝率與累積報酬走勢</p>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <div class="chip-row">
+            <span style="font-size:12px;color:var(--text-muted);align-self:center;">熱門對決：</span>
+            <button class="chip" type="button" onclick="runPkPreset('2330','2317','')">2330 台積電 vs 2317 鴻海</button>
+            <button class="chip" type="button" onclick="runPkPreset('0050','00878','')">0050 元大台灣50 vs 00878 國泰高息</button>
+            <button class="chip" type="button" onclick="runPkPreset('2454','3711','')">2454 聯發科 vs 3711 日月光投控</button>
+            <button class="chip" type="button" onclick="runPkPreset('2382','3231','6669')">AI 伺服器三強：廣達 vs 緯創 vs 緯穎</button>
+          </div>
+
+          <div class="filter-bar" style="margin-bottom:0;">
+            <div class="field" style="width:155px;">
+              <label>選手 A 代號</label>
+              <input id="pkCode1" type="text" class="input mono" value="2330" placeholder="如 2330" />
+            </div>
+            <div class="field" style="width:155px;">
+              <label>選手 B 代號</label>
+              <input id="pkCode2" type="text" class="input mono" value="2317" placeholder="如 2317" />
+            </div>
+            <div class="field" style="width:155px;">
+              <label>選手 C 代號（選填）</label>
+              <input id="pkCode3" type="text" class="input mono" value="" placeholder="留空為雙強 PK" />
+            </div>
+            <button id="pkRunBtn" class="btn btn-primary" type="button" style="height:36px;">
+              <i data-lucide="swords" style="width:15px;height:15px;"></i> 開始深度對決
+            </button>
+          </div>
+        </div>
+
+        <div id="pkStatusBanner" class="card" style="display:none;text-align:center;padding:24px;margin-bottom:16px;"></div>
+
+        <!-- Winner Verdict Banner -->
+        <div id="pkVerdictCard" class="card" style="display:none;margin-bottom:16px;border-color:rgba(245,158,11,0.45);background:linear-gradient(135deg,rgba(245,158,11,0.1),rgba(13,21,38,0.86));">
+          <div id="pkVerdictContent"></div>
+        </div>
+
+        <!-- Overlapping Radar + Normalized Return Line Chart -->
+        <div id="pkChartsRow" class="grid grid-2" style="display:none;margin-bottom:16px;">
+          <div class="card">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div class="card-title">五維度量化評分重疊雷達</div>
+              <div class="card-subtitle">基本估值 / 營收成長 / 技術趨勢 / 量價動能 / 防禦穩定</div>
+            </div>
+            <div style="height:260px;position:relative;">
+              <canvas id="pkRadarCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div class="card-title">近 6 個月累積報酬率走勢對決</div>
+              <div class="card-subtitle">以同一起始日歸零（0%），直觀比較波段強弱與抗跌度</div>
+            </div>
+            <div style="height:260px;position:relative;">
+              <canvas id="pkReturnLineCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- Side-by-Side Comparison Table -->
+        <div id="pkTableCard" class="card" style="display:none;">
+          <div class="card-header">
+            <div class="card-title">機構級全維度數據並列對決表</div>
+            <div class="card-subtitle">金色標亮為該項目表現勝出者</div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead id="pkTableHead"></thead>
+              <tbody id="pkTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- ==================== VIEW 5.5: AI PORTFOLIO BUILDER ==================== -->
       <section id="view-builder" class="view-panel">
         <div class="page-header">
@@ -1008,7 +1105,7 @@
             <div class="chip-row" style="margin-bottom:0;">
               <span style="font-size:11.5px;color:var(--text-muted);align-self:center;margin-right:2px;">快捷預算：</span>
               <button class="chip" type="button" onclick="setBuilderCapital(50000)">5萬 (小資零股)</button>
-              <button class="chip" type="button" onclick="setBuilderCapital(150000)">15萬</button>
+              <button class="chip" type="button" onclick="setBuilderCapital(200000)">20萬</button>
               <button class="chip active" type="button" onclick="setBuilderCapital(300000)">30萬</button>
               <button class="chip" type="button" onclick="setBuilderCapital(500000)">50萬</button>
               <button class="chip" type="button" onclick="setBuilderCapital(1000000)">100萬</button>
@@ -1075,8 +1172,34 @@
                 <input id="bldMinYieldSlider" type="range" min="0" max="7" step="0.5" value="0" style="accent-color:#f59e0b;" />
               </div>
             </div>
+
+            <!-- AI WISHLIST CUSTOM PORTFOLIO BUILDER -->
+            <div class="wish-box">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+                <div style="font-size:13.5px;font-weight:800;color:#c7d2fe;display:flex;align-items:center;gap:6px;">
+                  <i data-lucide="sparkles" style="width:16px;height:16px;color:#818cf8;"></i>
+                  ✨ AI 許願池客製化配股（自然語言輸入，Gemini 直接幫您組裝下單購物車）
+                </div>
+                <button id="bldWishExitBtn" class="btn btn-ghost btn-sm" type="button" style="display:none;">切回系統量化策略</button>
+              </div>
+              <div class="chip-row" style="margin-bottom:8px;">
+                <button class="chip" type="button" onclick="fillBuilderWish('我有 50 萬，想要每年穩領股息又想搭一點 AI 趨勢，不要波動太大的中小型股', 500000)">50萬：穩領息＋AI趨勢</button>
+                <button class="chip" type="button" onclick="fillBuilderWish('我有 100 萬，想跟隨主力大戶低檔佈局並避開追高與營收衰退股', 1000000)">100萬：大戶低檔卡位</button>
+                <button class="chip" type="button" onclick="fillBuilderWish('我有 20 萬小資存股，希望分散在季配高息 ETF 與低本益比績優股', 200000)">20萬：小資存股分散</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input id="bldWishInput" type="text" class="input" style="flex:1;min-width:240px;" placeholder="輸入您的投資願望（例如：我有 50 萬，想穩領股息又想搭 AI 趨勢，不要波動太大的中小型股）..." />
+                <button id="bldWishSubmitBtn" class="btn btn-ai" type="button">
+                  <i data-lucide="wand-2" style="width:15px;height:15px;"></i> AI 客製化配股
+                </button>
+              </div>
+              <div id="bldWishStatus" style="display:none;margin-top:8px;font-size:12.5px;color:#e0f2fe;"></div>
+            </div>
           </div>
         </div>
+
+        <!-- 2ND-GEN NHI SUPPLEMENTARY PREMIUM ALERT BANNER -->
+        <div id="bldNhiAlertBox" class="nhi-alert-banner" style="display:none;"></div>
 
         <!-- STEP 3: PORTFOLIO HEALTH KPI DASHBOARD -->
         <div class="grid grid-4" style="margin-bottom:16px;">
@@ -1223,7 +1346,11 @@
               </div>
               <div class="card-subtitle">記錄模擬買進部位、設定停利/停損價，系統自動比對最新收盤價並在觸價時以醒目色塊＋桌面通知警示</div>
             </div>
-            <span id="ptAlertCountBadge" class="badge badge-muted mono">停損停利監控中</span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button id="ptLoadDemoBtn" class="btn btn-ai btn-sm" type="button">✨ 載入百萬示範投組預覽</button>
+              <button id="ptClearAllBtn" class="btn btn-ghost btn-sm" type="button" style="display:none;color:#fda4af;">清空模擬部位</button>
+              <span id="ptAlertCountBadge" class="badge badge-muted mono">停損停利監控中</span>
+            </div>
           </div>
 
           <div class="grid grid-4" style="gap:10px;margin-bottom:14px;">
@@ -1353,6 +1480,19 @@
           </div>
         </div>
       </section>
+
+      <!-- Professional Compliance Footer -->
+      <footer class="compliance-footer">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+          <div>
+            <b>官方資料來源：</b>TWSE 臺灣證券交易所 OpenAPI · TPEx 證券櫃檯買賣中心 OpenAPI · TDCC 臺灣集中保管結算所（股權分散表） · Yahoo Finance 即時歷史行情
+          </div>
+          <span class="mono" style="color:var(--accent);">AlphaTW Pro Max 終極機構版</span>
+        </div>
+        <div>
+          <b>免責聲明：</b>本平台所提供之所有行情資訊、量化評分、大戶籌碼統計、歷史策略回測、模擬交易計算與 Gemini AI 分析報告，僅供學術研究與投資資訊參考，不構成任何有價證券之買賣要約、招攬或投資建議。投資一定有風險，過去回測績效不代表未來獲利保證，投資人應審慎評估自身風險承受能力並獨立判斷，自負盈虧。
+        </div>
+      </footer>
     </main>
   </div>
 

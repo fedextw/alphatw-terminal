@@ -426,6 +426,39 @@ def fetch_ex_dividend_calendar(session, stock_by_code):
     return calendar
 
 
+def fetch_risk_warnings(session):
+    """Fetch official TWSE & TPEx Attention (注意股) and Disposition (處置股) lists."""
+    notice_codes = set()
+    punish_map = {}
+
+    twse_notice = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/announcement/notice", "TWSE Notice") or []
+    for row in twse_notice:
+        c = str(row.get("Code", "")).strip()
+        if c:
+            notice_codes.add(c)
+
+    twse_punish = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/announcement/punish", "TWSE Punish") or []
+    for row in twse_punish:
+        c = str(row.get("Code", "")).strip()
+        if c:
+            punish_map[c] = str(row.get("DispositionMeasures", "處置股")).strip() or "處置股"
+
+    tpex_notice = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information", "TPEx Notice") or []
+    for row in tpex_notice:
+        c = str(row.get("SecuritiesCompanyCode", "")).strip()
+        if c:
+            notice_codes.add(c)
+
+    tpex_punish = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", "TPEx Punish") or []
+    for row in tpex_punish:
+        c = str(row.get("SecuritiesCompanyCode", "")).strip()
+        if c:
+            punish_map[c] = "處置股"
+
+    print(f"[OK] Official Risk Warnings: notice={len(notice_codes)}, punish={len(punish_map)}")
+    return notice_codes, punish_map
+
+
 def infer_etf_category(code, name):
     if code in ETF_META_MAP:
         return ETF_META_MAP[code]["cat"]
@@ -1115,9 +1148,10 @@ def main():
     tpex_rev = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue") or []
     tpex_ind = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info") or []
 
-    # 3. Fetch TDCC, 3-Inst, Margin
+    # 3. Fetch TDCC, 3-Inst, Margin, and Official Risk Warnings (Notice/Punish)
     tdcc_map, tdcc_date = fetch_tdcc_dispersion(session)
     inst_map, margin_map = fetch_institutional_and_margin(session)
+    notice_codes, punish_map = fetch_risk_warnings(session)
 
     val_map = {}
     for row in twse_pe:
@@ -1203,6 +1237,20 @@ def main():
         inst_net = inst.get("instNetLots", 0)
         inst_vol_ratio = round((inst_net / max(vol_lots, 1)) * 100.0, 1) if vol_lots > 0 else 0.0
 
+        # Risk Radar Flags (Official Notice/Punish + Fundamental/Overbought Risk Checks)
+        risk_flags = []
+        if code in punish_map:
+            risk_flags.append("🚨 處置股")
+        if code in notice_codes:
+            risk_flags.append("⚠️ 注意股")
+        if not is_etf:
+            if rev.get("revYoY", 0.0) <= -25.0:
+                risk_flags.append("🚨 營收衰退警示")
+            if change_pct >= 8.5:
+                risk_flags.append("⚠️ 追高注意")
+            if val.get("pe", 0.0) >= 65.0:
+                risk_flags.append("⚠️ 高估值風險")
+
         base_item = {
             "code": code,
             "name": name,
@@ -1235,6 +1283,7 @@ def main():
             "marginDiff": mrg.get("marginDiff", 0),
             "shortDiff": mrg.get("shortDiff", 0),
             "chipSignals": [],
+            "riskFlags": risk_flags[:3],
         }
 
         scored = score_security(base_item, sox_pct)
@@ -1471,6 +1520,7 @@ def main():
             "marginDiff": s["marginDiff"],
             "shortDiff": s["shortDiff"],
             "chipSignals": s["chipSignals"],
+            "riskFlags": s.get("riskFlags", []),
         }
         for s in all_stocks
     ]
@@ -1489,8 +1539,18 @@ def main():
 
     summary_kb = os.path.getsize("data/market_summary.json") / 1024
     all_kb = os.path.getsize("data/all_stocks.json") / 1024
+    risk_flagged_cnt = sum(1 for s in all_stocks if s.get("riskFlags"))
     print(f"[DONE] data/market_summary.json ({summary_kb:.1f} KB)")
-    print(f"[DONE] data/all_stocks.json ({all_kb:.1f} KB, {len(compact_stocks)} stocks)")
+    print(f"[DONE] data/all_stocks.json ({all_kb:.1f} KB, {len(compact_stocks)} stocks, riskFlagged={risk_flagged_cnt})")
+    print("=== LIVE QUOTE AUDIT (100% TWSE/TPEx/Yahoo Official Data) ===")
+    g_map = {g["symbol"]: g for g in global_data}
+    print(f"  ^TWII (加權指數): {taiex['price']:,.2f} ({taiex['changePct']:+.2f}%) | TradeDateROC={trade_date_roc}")
+    if "^GSPC" in g_map:
+        print(f"  ^GSPC (S&P 500): {g_map['^GSPC']['price']:,.2f} ({g_map['^GSPC']['changePct']:+.2f}%)")
+    for chk in ("2330", "2454", "2317", "0050", "00878"):
+        st = stock_by_code.get(chk)
+        if st:
+            print(f"  {st['code']} {st['name']}: {st['price']} ({st['changePct']:+.2f}%) | PE={st['pe']} | Yield={st['yield']}% | YoY={st['revYoY']}%")
 
 
 if __name__ == "__main__":

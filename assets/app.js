@@ -51,9 +51,15 @@ const STATE = {
   bldStrategy: "balanced",
   bldUnit: "odd", // 'odd' | 'lot'
   bldExcluded: new Set(),
+  bldWishOverride: null,
   bldResult: null,
   bldRolePieChart: null,
   bldSectorBarChart: null,
+
+  // Stock PK Arena
+  pkRadarChart: null,
+  pkReturnChart: null,
+  pkLoadedOnce: false,
 
   // Omni Search
   searchResults: [],
@@ -66,6 +72,46 @@ const STORAGE_PAPER = "alphatw_paper_trades_v1";
 const STORAGE_ALERTS = "alphatw_price_alerts_v1";
 const STORAGE_SOUND = "alphatw_notif_sound_v1";
 const STORAGE_LAST_NOTIF = "alphatw_last_notif_sig_v1";
+const STORAGE_LARGE_FONT = "alphatw_large_font_v1";
+
+function renderRiskBadges(flags) {
+  if (!Array.isArray(flags) || !flags.length) return "";
+  return flags
+    .slice(0, 2)
+    .map((f) => `<span class="risk-badge">${escapeHtml(f)}</span>`)
+    .join(" ");
+}
+
+function updateMarketStatusIndicator() {
+  const now = new Date();
+  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+  const tw = new Date(utcMs + 8 * 3600000);
+  const day = tw.getDay(); // 0=Sun, 6=Sat
+  const hm = tw.getHours() * 100 + tw.getMinutes();
+  const isOpen = day >= 1 && day <= 5 && hm >= 900 && hm <= 1330;
+
+  const dot = document.getElementById("marketStatusDot");
+  const txt = document.getElementById("marketStatusText");
+  if (!dot || !txt) return;
+  if (isOpen) {
+    dot.classList.remove("closed");
+    txt.textContent = "🟢 台股開盤交易中";
+  } else {
+    dot.classList.add("closed");
+    txt.textContent = "⚪ 台股休市中（最新收盤結算）";
+  }
+}
+
+function initFontSizeToggle() {
+  const isLarge = localStorage.getItem(STORAGE_LARGE_FONT) === "true";
+  document.documentElement.classList.toggle("font-large", isLarge);
+  const btn = document.getElementById("fontSizeToggleBtn");
+  if (btn) {
+    btn.classList.toggle("btn-primary", isLarge);
+    btn.classList.toggle("btn-ghost", !isLarge);
+    btn.textContent = isLarge ? "A+ 大字中" : "A+";
+  }
+}
 
 /* ---------- Formatting Utilities ---------- */
 function fmtNum(n, dec = 2) {
@@ -212,6 +258,9 @@ function toggleWatchlist(code, ev) {
 /* ---------- Data Loading ---------- */
 async function bootstrap() {
   loadLocalWatchlist();
+  initFontSizeToggle();
+  updateMarketStatusIndicator();
+  setInterval(updateMarketStatusIndicator, 60000);
   registerPwa();
   bindGlobalEvents();
   updateWebNotifStatusUI();
@@ -303,6 +352,11 @@ function switchView(viewName) {
       openStockDeepDive(STATE.ddCode);
     } else if (STATE.ddChart) {
       setTimeout(() => STATE.ddChart.timeScale().fitContent(), 60);
+    }
+  } else if (viewName === "pk") {
+    if (!STATE.pkLoadedOnce) {
+      STATE.pkLoadedOnce = true;
+      runStockPk();
     }
   } else if (viewName === "builder") {
     renderBuilderView();
@@ -1005,6 +1059,7 @@ function renderAlphaView() {
           <span style="font-weight:600;margin-left:6px;">${escapeHtml(s.name)}</span>
           <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;">
             ${(s.tags || []).slice(0, 2).map((t) => `<span class="badge badge-muted" style="font-size:10px;padding:1px 5px;">${escapeHtml(t)}</span>`).join("")}
+            ${renderRiskBadges(s.riskFlags)}
           </div>
         </td>
         <td class="left">
@@ -1368,6 +1423,7 @@ function renderScreenerTable() {
         <td class="mono"><span class="rating-pill ${ratingClass(s.rating)}">${s.totalScore}</span></td>
         <td class="left">
           ${(s.tags || []).slice(0, 2).map((t) => `<span class="badge badge-accent" style="font-size:10px;margin-right:3px;">${escapeHtml(t)}</span>`).join("")}
+          ${renderRiskBadges(s.riskFlags)}
         </td>
       </tr>`
     )
@@ -1425,9 +1481,10 @@ async function openStockDeepDive(code) {
   document.getElementById("ddTitle").textContent = `${base.code} ${base.name}`;
   document.getElementById("ddMarketBadge").textContent = base.market || "上市";
   document.getElementById("ddSectorBadge").textContent = base.etfCategory || base.sector || "--";
-  document.getElementById("ddTagsWrap").innerHTML = (base.tags || [])
-    .map((t) => `<span class="badge badge-accent">${escapeHtml(t)}</span>`)
-    .join("");
+  document.getElementById("ddTagsWrap").innerHTML =
+    (base.tags || []).map((t) => `<span class="badge badge-accent">${escapeHtml(t)}</span>`).join("") +
+    " " +
+    renderRiskBadges(base.riskFlags);
   document.getElementById("ddPe").textContent = base.pe > 0 ? `${fmtNum(base.pe, 2)}x` : "--";
   document.getElementById("ddPb").textContent = base.pb > 0 ? `${fmtNum(base.pb, 2)}x` : "--";
   document.getElementById("ddYield").textContent =
@@ -1500,6 +1557,12 @@ function renderDeepDiveData(data, base) {
 
   // Indicators
   const ind = data.indicators;
+  if (ind.rsi14 >= 80) {
+    const tw = document.getElementById("ddTagsWrap");
+    if (tw && !tw.textContent.includes("RSI>80")) {
+      tw.innerHTML += ` <span class="risk-badge">⚠️ 追高注意 (RSI>80)</span>`;
+    }
+  }
   document.getElementById("ddRsi").textContent = fmtNum(ind.rsi14, 1);
   const rsiBar = document.getElementById("ddRsiBar");
   rsiBar.style.width = `${Math.min(100, Math.max(0, ind.rsi14))}%`;
@@ -1770,6 +1833,262 @@ async function askStockAi() {
   }
 }
 
+/* ---------- VIEW 5.2: STOCK PK ARENA ---------- */
+function runPkPreset(c1, c2, c3) {
+  document.getElementById("pkCode1").value = c1 || "";
+  document.getElementById("pkCode2").value = c2 || "";
+  document.getElementById("pkCode3").value = c3 || "";
+  runStockPk();
+}
+
+async function runStockPk() {
+  const codes = [
+    document.getElementById("pkCode1").value.trim().toUpperCase(),
+    document.getElementById("pkCode2").value.trim().toUpperCase(),
+    document.getElementById("pkCode3").value.trim().toUpperCase(),
+  ].filter((c, i, arr) => c && arr.indexOf(c) === i);
+
+  const banner = document.getElementById("pkStatusBanner");
+  if (codes.length < 2) {
+    banner.style.display = "block";
+    banner.innerHTML = `<div class="text-up">請至少輸入 2 檔不同的台股或 ETF 代號進行 PK 對決！</div>`;
+    return;
+  }
+
+  banner.style.display = "block";
+  banner.innerHTML = `<div class="mono text-accent">正在同步向雲端抓取 ${codes.join(" vs ")} 近 1 年歷史 K 線、技術指標與回測績效...</div>`;
+  document.getElementById("pkVerdictCard").style.display = "none";
+  document.getElementById("pkChartsRow").style.display = "none";
+  document.getElementById("pkTableCard").style.display = "none";
+
+  try {
+    const results = await Promise.all(
+      codes.map(async (code) => {
+        const base = STATE.stockMap.get(code) || {
+          code,
+          name: code,
+          market: code.startsWith("00") ? "ETF" : "上市",
+          exchange: "上市",
+          sector: "--",
+          pe: 0,
+          pb: 0,
+          yield: 0,
+          revYoY: 0,
+          major400Pct: 0,
+          instNetLots: 0,
+          riskFlags: [],
+        };
+        const qs = new URLSearchParams({
+          code: base.code,
+          market: base.market || "上市",
+          exchange: base.exchange || base.market || "上市",
+          pe: String(base.pe || 0),
+          pb: String(base.pb || 0),
+          yield: String(base.yield || 0),
+          revYoY: String(base.revYoY || 0),
+        });
+        const r = await fetch(`/api/stock?${qs.toString()}`);
+        const data = await r.json();
+        if (!r.ok) throw new Error(`${code}: ${data.error || "查詢失敗"}`);
+        return { base, api: data };
+      })
+    );
+
+    banner.style.display = "none";
+    renderPkResults(results);
+  } catch (err) {
+    banner.style.display = "block";
+    banner.innerHTML = `<div class="text-up">PK 對決載入失敗：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function classifyInvestorFit(item) {
+  const b = item.base;
+  const s = item.api.scores;
+  if ((b.yield || 0) >= 5.0 || s.defense >= 80) return "適合穩健領息／防禦存股型";
+  if ((b.revYoY || 0) >= 20 || s.growth >= 80) return "適合積極波段／成長進攻型";
+  if ((b.major400Pct || 0) >= 70 && (b.instNetLots || 0) > 0) return "適合跟隨法人籌碼波段型";
+  return "適合核心均衡配置型";
+}
+
+function renderPkResults(items) {
+  document.getElementById("pkVerdictCard").style.display = "block";
+  document.getElementById("pkChartsRow").style.display = "grid";
+  document.getElementById("pkTableCard").style.display = "block";
+
+  const sorted = [...items].sort((a, b) => b.api.scores.total - a.api.scores.total);
+  const champ = sorted[0];
+
+  document.getElementById("pkVerdictContent").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div>
+        <div style="font-size:12px;color:#fcd34d;font-weight:700;letter-spacing:0.05em;">🏆 綜合量化對決勝出</div>
+        <div style="font-size:21px;font-weight:800;margin-top:2px;">
+          ${champ.base.code} ${escapeHtml(champ.base.name)}
+          <span class="badge badge-gold mono" style="font-size:13px;margin-left:8px;">綜合評分 ${champ.api.scores.total} 分 (${champ.api.scores.rating})</span>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        ${items
+          .map(
+            (it) => `
+          <div style="padding:8px 11px;border-radius:9px;background:rgba(10,16,30,0.78);border:1px solid var(--border-subtle);font-size:12px;">
+            <b class="mono" style="color:#38bdf8;">${it.base.code}</b> <b>${escapeHtml(it.base.name)}</b>：
+            <span style="color:#e2e8f0;">${classifyInvestorFit(it)}</span>
+          </div>`
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+
+  // 1. Overlapping 5-D Radar Chart
+  const colors = [
+    { stroke: "#38bdf8", fill: "rgba(56,189,248,0.22)" },
+    { stroke: "#f43f5e", fill: "rgba(244,63,94,0.20)" },
+    { stroke: "#f59e0b", fill: "rgba(245,158,11,0.20)" },
+  ];
+  const rCtx = document.getElementById("pkRadarCanvas").getContext("2d");
+  if (STATE.pkRadarChart) STATE.pkRadarChart.destroy();
+  STATE.pkRadarChart = new Chart(rCtx, {
+    type: "radar",
+    data: {
+      labels: ["基本估值", "營收成長", "技術趨勢", "量價動能", "防禦穩定"],
+      datasets: items.map((it, idx) => ({
+        label: `${it.base.code} ${it.base.name}`,
+        data: [
+          it.api.scores.valuation,
+          it.api.scores.growth,
+          it.api.scores.technical,
+          it.api.scores.momentum,
+          it.api.scores.defense,
+        ],
+        borderColor: colors[idx % 3].stroke,
+        backgroundColor: colors[idx % 3].fill,
+        borderWidth: 2.2,
+        pointRadius: 3,
+      })),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        r: {
+          min: 0,
+          max: 100,
+          ticks: { display: false, stepSize: 25 },
+          pointLabels: { color: "#cbd5e1", font: { size: 12 } },
+          grid: { color: "rgba(51,65,85,0.65)" },
+          angleLines: { color: "rgba(51,65,85,0.65)" },
+        },
+      },
+      plugins: { legend: { labels: { color: "#e2e8f0", font: { size: 12 } } } },
+    },
+  });
+
+  // 2. Normalized 6-Month Cumulative Return Comparison Line Chart
+  const recentMaps = items.map((it) => {
+    const slice = (it.api.candles || []).slice(-125);
+    const m = new Map(slice.map((c) => [c.time, c.close]));
+    return { slice, m };
+  });
+  const commonDates = recentMaps[0].slice
+    .map((c) => c.time)
+    .filter((d) => recentMaps.every((rm) => rm.m.has(d)));
+
+  const lCtx = document.getElementById("pkReturnLineCanvas").getContext("2d");
+  if (STATE.pkReturnChart) STATE.pkReturnChart.destroy();
+  STATE.pkReturnChart = new Chart(lCtx, {
+    type: "line",
+    data: {
+      labels: commonDates.map((d) => d.slice(5)),
+      datasets: items.map((it, idx) => {
+        const baseClose = recentMaps[idx].m.get(commonDates[0]) || 1;
+        return {
+          label: `${it.base.code} ${it.base.name}`,
+          data: commonDates.map((d) => Number((((recentMaps[idx].m.get(d) - baseClose) / baseClose) * 100).toFixed(2))),
+          borderColor: colors[idx % 3].stroke,
+          borderWidth: 2.2,
+          pointRadius: 0,
+          tension: 0.15,
+        };
+      }),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      scales: {
+        x: { ticks: { color: "#94a3b8", maxTicksLimit: 8 }, grid: { color: "rgba(30,41,59,0.4)" } },
+        y: { ticks: { color: "#94a3b8", callback: (v) => `${v > 0 ? "+" : ""}${v}%` }, grid: { color: "rgba(30,41,59,0.55)" } },
+      },
+      plugins: { legend: { labels: { color: "#e2e8f0", font: { size: 12 } } } },
+    },
+  });
+
+  // 3. Side-by-Side Comparison Table
+  document.getElementById("pkTableHead").innerHTML = `
+    <tr>
+      <th class="left" style="width:190px;">對決維度指標</th>
+      ${items
+        .map(
+          (it, idx) => `
+        <th class="center" style="cursor:pointer;" onclick="openStockDeepDive('${it.base.code}')">
+          <span style="color:${colors[idx % 3].stroke};font-weight:800;">${it.base.code} ${escapeHtml(it.base.name)}</span>
+          <div style="font-size:10.5px;color:var(--text-muted);font-weight:500;">${escapeHtml(it.base.market)} · ${escapeHtml(it.base.etfCategory || it.base.sector)}</div>
+        </th>`
+        )
+        .join("")}
+    </tr>`;
+
+  const rows = [
+    { label: "最新收盤價 / 漲跌幅", vals: items.map((i) => `${fmtPrice(i.api.price)} (${fmtSignedPct(i.api.changePct)})`), raw: items.map((i) => i.api.changePct), higherBetter: true },
+    { label: "綜合量化總分", vals: items.map((i) => `${i.api.scores.total} 分 (${i.api.scores.rating})`), raw: items.map((i) => i.api.scores.total), higherBetter: true },
+    { label: "本益比 (PE)", vals: items.map((i) => (i.base.pe > 0 ? `${fmtNum(i.base.pe, 2)}x` : "--")), raw: items.map((i) => (i.base.pe > 0 ? i.base.pe : 9999)), higherBetter: false },
+    { label: "股價淨值比 (PB)", vals: items.map((i) => (i.base.pb > 0 ? `${fmtNum(i.base.pb, 2)}x` : "--")), raw: items.map((i) => (i.base.pb > 0 ? i.base.pb : 9999)), higherBetter: false },
+    { label: "現金殖利率", vals: items.map((i) => (i.base.yield > 0 ? `${fmtNum(i.base.yield, 2)}%` : "--")), raw: items.map((i) => i.base.yield || 0), higherBetter: true },
+    { label: "最新月營收 YoY", vals: items.map((i) => (i.base.market === "ETF" ? "ETF" : fmtSignedPct(i.base.revYoY))), raw: items.map((i) => (i.base.market === "ETF" ? -9999 : i.base.revYoY || 0)), higherBetter: true },
+    { label: "400張以上大戶持股", vals: items.map((i) => (i.base.major400Pct > 0 ? `${fmtNum(i.base.major400Pct, 1)}%` : "--")), raw: items.map((i) => i.base.major400Pct || 0), higherBetter: true },
+    { label: "三大法人買賣超", vals: items.map((i) => `${i.base.instNetLots > 0 ? "+" : ""}${fmtInt(i.base.instNetLots || 0)} 張`), raw: items.map((i) => i.base.instNetLots || 0), higherBetter: true },
+    { label: "近 20 日報酬率", vals: items.map((i) => fmtSignedPct(i.api.indicators.ret20d)), raw: items.map((i) => i.api.indicators.ret20d), higherBetter: true },
+    { label: "RSI(14) / MACD 訊號", vals: items.map((i) => `${i.api.indicators.rsi14} · ${i.api.indicators.macd.signal}`), raw: null },
+    { label: "1年策略回測勝率 / 累計報酬", vals: items.map((i) => `${i.api.backtest?.winRate ?? "--"}% / ${fmtSignedPct(i.api.backtest?.totalReturnPct ?? 0)}`), raw: items.map((i) => i.api.backtest?.totalReturnPct ?? -999), higherBetter: true },
+    { label: "策略風險報酬比 (R/R)", vals: items.map((i) => `${i.api.strategy.rrRatio} : 1 (目標 ${fmtPrice(i.api.strategy.targetPrice)})`), raw: items.map((i) => i.api.strategy.rrRatio), higherBetter: true },
+    {
+      label: "風險避雷警示",
+      vals: items.map((i) => {
+        const fl = [...(i.base.riskFlags || [])];
+        if (i.api.indicators.rsi14 >= 80) fl.push("⚠️ 追高注意");
+        return fl.length ? renderRiskBadges(fl) : `<span style="color:#34d399;">✓ 無異常警示</span>`;
+      }),
+      raw: null,
+      isHtml: true,
+    },
+  ];
+
+  document.getElementById("pkTableBody").innerHTML = rows
+    .map((r) => {
+      let winIdx = -1;
+      if (r.raw) {
+        const best = r.higherBetter ? Math.max(...r.raw) : Math.min(...r.raw);
+        if (best !== 9999 && best !== -9999) {
+          winIdx = r.raw.indexOf(best);
+        }
+      }
+      return `
+        <tr>
+          <td class="left" style="font-weight:700;color:var(--text-secondary);">${r.label}</td>
+          ${r.vals
+            .map(
+              (v, idx) =>
+                `<td class="center mono ${idx === winIdx ? "pk-winner-cell" : ""}">${r.isHtml ? v : escapeHtml(v)}</td>`
+            )
+            .join("")}
+        </tr>`;
+    })
+    .join("");
+}
+
 /* ---------- VIEW 5.5: AI PORTFOLIO BUILDER ---------- */
 const BUILDER_STRATEGIES = {
   dividend: {
@@ -1962,6 +2281,85 @@ function formatQtyLabel(shares) {
   return `${fmtInt(odd)} 股 (零股)`;
 }
 
+function getDividendFrequency(code) {
+  const monthly = new Set(["00929", "00940", "00939", "00934", "00936", "00946", "00944", "00933B", "00937B", "00948B", "00953B", "00772B"]);
+  const quarterly = new Set(["00878", "0056", "00919", "00713", "00915", "00918", "00891", "00927", "00712", "00900", "00679B", "00687B", "00720B", "00751B", "2330"]);
+  const semi = new Set(["0050", "006208", "00881", "00922", "00923", "00692", "00850"]);
+  if (monthly.has(code)) return { freq: 12, label: "月配" };
+  if (quarterly.has(code)) return { freq: 4, label: "季配" };
+  if (semi.has(code)) return { freq: 2, label: "半年配" };
+  return { freq: 1, label: "年配" };
+}
+
+function fillBuilderWish(text, capitalVal) {
+  document.getElementById("bldWishInput").value = text;
+  if (capitalVal) setBuilderCapital(capitalVal);
+}
+
+async function runAiWishlistBuilder() {
+  const wish = document.getElementById("bldWishInput").value.trim();
+  if (!wish) {
+    alert("請先輸入您的投資許願需求！");
+    return;
+  }
+  const capital = Math.max(10000, Number(document.getElementById("bldCapitalInput").value) || 300000);
+  const count = Math.max(3, Math.min(8, Number(document.getElementById("bldCountSlider").value) || 5));
+  const unitMode = STATE.bldUnit;
+
+  const statusEl = document.getElementById("bldWishStatus");
+  statusEl.style.display = "block";
+  statusEl.textContent = "✨ Gemini AI 投組經理正在根據您的願望從全市場高分池挑股配重...";
+
+  // Build diverse candidate pool (respecting lot affordability if in lot mode)
+  const picks = STATE.summary?.picks || {};
+  const rawPool = [
+    ...(picks.dividendVault || []).slice(0, 15),
+    ...(picks.hotEtfs || []).slice(0, 15),
+    ...(picks.hiddenGems || []).slice(0, 15),
+    ...(STATE.summary?.smartMoneyPicks || []).slice(0, 15),
+    ...(picks.alphaBuy || []).slice(0, 15),
+  ];
+  const seen = new Set();
+  const candidates = [];
+  const maxLotPrice = (capital / Math.max(count - 1, 2)) / 1000;
+  for (const s of rawPool) {
+    if (!s || seen.has(s.code) || (s.name || "").includes("*")) continue;
+    if (unitMode === "lot" && s.price > maxLotPrice * 1.4) continue;
+    seen.add(s.code);
+    candidates.push({
+      code: s.code,
+      name: s.name,
+      market: s.market,
+      sector: s.etfCategory || s.sector,
+      price: s.price,
+      pe: s.pe,
+      yield: s.yield,
+      revYoY: s.revYoY,
+      major400Pct: s.major400Pct || 0,
+      instNetLots: s.instNetLots || 0,
+      score: s.totalScore,
+      riskFlags: s.riskFlags || [],
+    });
+  }
+
+  try {
+    const r = await fetch("/api/portfolio-ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ wish, capital, unitMode, count, candidates }),
+    });
+    const json = await r.json();
+    if (!r.ok) throw new Error(json.error || "AI 配股失敗");
+
+    STATE.bldWishOverride = json;
+    document.getElementById("bldWishExitBtn").style.display = "inline-flex";
+    statusEl.innerHTML = `<b style="color:#fcd34d;">✨ AI 客製化投組【${escapeHtml(json.strategyTitle || "專屬配置")}】：</b>${escapeHtml(json.summary || "")} <span class="badge badge-muted mono" style="margin-left:6px;">${escapeHtml(json.model || "gemini")}</span>`;
+    renderBuilderView();
+  } catch (err) {
+    statusEl.innerHTML = `<span class="text-up">AI 許願池呼叫失敗：${escapeHtml(err.message)}</span>`;
+  }
+}
+
 function computeSmartPortfolio() {
   const capital = Math.max(10000, Number(document.getElementById("bldCapitalInput").value) || 300000);
   const unitMode = STATE.bldUnit; // 'odd' | 'lot'
@@ -1971,100 +2369,128 @@ function computeSmartPortfolio() {
   const minYield = Number(document.getElementById("bldMinYieldSlider").value) || 0;
   const strat = BUILDER_STRATEGIES[STATE.bldStrategy] || BUILDER_STRATEGIES.balanced;
 
-  const slots = allocateBuilderSlots(strat.roles, targetCount);
   const chosenCodes = new Set();
   const sectorCount = {};
   const sectorWeight = {};
   const items = [];
   let remainingCash = capital;
-
   const calcFee = (amt) => (amt > 0 ? Math.max(1, Math.floor(amt * feeRate)) : 0);
 
-  for (let i = 0; i < slots.length; i++) {
-    const slot = slots[i];
-    const pool = getBuilderRolePool(slot.roleKey, minYield);
-    const idealBudget = capital * (slot.targetWeight / 100);
-    // In lot mode allow borrowing up to remainingCash / remainingSlots * 1.6 so a quality affordable lot still fits
-    const remSlots = slots.length - i;
-    const maxSlotBudget =
-      unitMode === "lot"
-        ? Math.min(remainingCash, Math.max(idealBudget * 1.45, (remainingCash / remSlots) * 1.35))
-        : Math.min(remainingCash, idealBudget);
-
-    let picked = null;
-    for (const s of pool) {
-      if (chosenCodes.has(s.code) || STATE.bldExcluded.has(s.code)) continue;
-      const isEtf = s.market === "ETF";
-      const sec = s.sector || "其他";
-      if (!isEtf) {
-        if ((sectorCount[sec] || 0) >= 2) continue;
-        if ((sectorWeight[sec] || 0) + slot.targetWeight > 40.5) continue;
+  // If AI Wishlist override is active, build directly from Gemini's picks!
+  if (STATE.bldWishOverride && Array.isArray(STATE.bldWishOverride.picks) && STATE.bldWishOverride.picks.length) {
+    const rawPicks = STATE.bldWishOverride.picks.filter((p) => !STATE.bldExcluded.has(p.code) && STATE.stockMap.has(p.code));
+    const sumW = rawPicks.reduce((a, p) => a + (Number(p.weight) || 20), 0) || 100;
+    for (const wp of rawPicks) {
+      const picked = STATE.stockMap.get(wp.code);
+      if (!picked || chosenCodes.has(picked.code)) continue;
+      const targetWeight = ((Number(wp.weight) || 20) / sumW) * 100;
+      const idealBudget = capital * (targetWeight / 100);
+      let shares =
+        unitMode === "lot"
+          ? Math.floor(Math.min(remainingCash, idealBudget * 1.25) / (picked.price * 1000 * (1 + feeRate))) * 1000
+          : Math.floor(Math.min(remainingCash, idealBudget) / (picked.price * (1 + feeRate)));
+      while (shares > 0 && shares * picked.price + calcFee(shares * picked.price) > remainingCash) {
+        shares -= unitMode === "lot" ? 1000 : 1;
       }
+      if (shares <= 0) continue;
+      const stockCost = shares * picked.price;
+      const fee = calcFee(stockCost);
+      const totalCost = stockCost + fee;
+      remainingCash -= totalCost;
+      chosenCodes.add(picked.code);
+      items.push({
+        stock: picked,
+        roleKey: "ai",
+        roleLabel: wp.role || "AI嚴選",
+        badgeClass: "role-alpha",
+        targetWeight,
+        shares,
+        stockCost,
+        fee,
+        totalCost,
+        buyZone: picked.entryZone || picked.buyZone || `${fmtPrice(picked.price * 0.97)}~${fmtPrice(picked.price * 1.01)}`,
+        stopLoss: picked.stopLoss || Number((picked.price * 0.92).toFixed(2)),
+        targetPrice: picked.targetPrice || Number((picked.price * 1.15).toFixed(2)),
+        reason: wp.reason || buildOneLineReason(picked, "alpha"),
+      });
+    }
+  } else {
+    const slots = allocateBuilderSlots(strat.roles, targetCount);
+    for (let i = 0; i < slots.length; i++) {
+      const slot = slots[i];
+      const pool = getBuilderRolePool(slot.roleKey, minYield);
+      const idealBudget = capital * (slot.targetWeight / 100);
+      const remSlots = slots.length - i;
+      const maxSlotBudget =
+        unitMode === "lot"
+          ? Math.min(remainingCash, Math.max(idealBudget * 1.45, (remainingCash / remSlots) * 1.35))
+          : Math.min(remainingCash, idealBudget);
 
+      let picked = null;
+      for (const s of pool) {
+        if (chosenCodes.has(s.code) || STATE.bldExcluded.has(s.code)) continue;
+        const isEtf = s.market === "ETF";
+        const sec = s.sector || "其他";
+        if (!isEtf) {
+          if ((sectorCount[sec] || 0) >= 2) continue;
+          if ((sectorWeight[sec] || 0) + slot.targetWeight > 40.5) continue;
+        }
+        if (unitMode === "lot") {
+          const oneLotCost = s.price * 1000 + calcFee(s.price * 1000);
+          if (oneLotCost > maxSlotBudget || oneLotCost > remainingCash) continue;
+        } else {
+          const oneShareCost = s.price + calcFee(s.price);
+          if (oneShareCost > remainingCash) continue;
+        }
+        picked = s;
+        break;
+      }
+      if (!picked) continue;
+
+      let shares = 0;
       if (unitMode === "lot") {
-        const oneLotCost = s.price * 1000 + calcFee(s.price * 1000);
-        if (oneLotCost > maxSlotBudget || oneLotCost > remainingCash) continue;
+        const budgetForLots = Math.min(remainingCash, Math.max(idealBudget, picked.price * 1000 + calcFee(picked.price * 1000)));
+        const lots = Math.floor(budgetForLots / (picked.price * 1000 * (1 + feeRate)));
+        shares = Math.max(1, lots) * 1000;
+        while (shares > 0 && shares * picked.price + calcFee(shares * picked.price) > remainingCash) {
+          shares -= 1000;
+        }
       } else {
-        const oneShareCost = s.price + calcFee(s.price);
-        if (oneShareCost > remainingCash) continue;
+        shares = Math.floor(idealBudget / (picked.price * (1 + feeRate)));
+        while (shares > 0 && shares * picked.price + calcFee(shares * picked.price) > remainingCash) {
+          shares -= 1;
+        }
       }
-      picked = s;
-      break;
-    }
+      if (shares <= 0) continue;
 
-    if (!picked) continue;
+      const stockCost = shares * picked.price;
+      const fee = calcFee(stockCost);
+      const totalCost = stockCost + fee;
+      remainingCash -= totalCost;
 
-    let shares = 0;
-    if (unitMode === "lot") {
-      const budgetForLots = Math.min(remainingCash, Math.max(idealBudget, picked.price * 1000 + calcFee(picked.price * 1000)));
-      const lots = Math.floor(budgetForLots / (picked.price * 1000 * (1 + feeRate)));
-      shares = Math.max(1, lots) * 1000;
-      while (shares > 0 && shares * picked.price + calcFee(shares * picked.price) > remainingCash) {
-        shares -= 1000;
+      chosenCodes.add(picked.code);
+      if (picked.market !== "ETF") {
+        const sec = picked.sector || "其他";
+        sectorCount[sec] = (sectorCount[sec] || 0) + 1;
+        sectorWeight[sec] = (sectorWeight[sec] || 0) + slot.targetWeight;
       }
-    } else {
-      shares = Math.floor(idealBudget / (picked.price * (1 + feeRate)));
-      while (shares > 0 && shares * picked.price + calcFee(shares * picked.price) > remainingCash) {
-        shares -= 1;
-      }
+
+      items.push({
+        stock: picked,
+        roleKey: slot.roleKey,
+        roleLabel: slot.roleLabel,
+        badgeClass: slot.badgeClass,
+        targetWeight: slot.targetWeight,
+        shares,
+        stockCost,
+        fee,
+        totalCost,
+        buyZone: picked.entryZone || picked.buyZone || `${fmtPrice(picked.price * 0.97)}~${fmtPrice(picked.price * 1.01)}`,
+        stopLoss: picked.stopLoss || Number((picked.price * 0.92).toFixed(2)),
+        targetPrice: picked.targetPrice || Number((picked.price * 1.15).toFixed(2)),
+        reason: buildOneLineReason(picked, slot.roleKey),
+      });
     }
-
-    if (shares <= 0) continue;
-
-    const stockCost = shares * picked.price;
-    const fee = calcFee(stockCost);
-    const totalCost = stockCost + fee;
-    remainingCash -= totalCost;
-
-    chosenCodes.add(picked.code);
-    if (picked.market !== "ETF") {
-      const sec = picked.sector || "其他";
-      sectorCount[sec] = (sectorCount[sec] || 0) + 1;
-      sectorWeight[sec] = (sectorWeight[sec] || 0) + slot.targetWeight;
-    }
-
-    const buyZone =
-      picked.entryZone ||
-      picked.buyZone ||
-      `${fmtPrice(picked.price * 0.97)}~${fmtPrice(picked.price * 1.01)}`;
-    const stopLoss = picked.stopLoss || Number((picked.price * 0.92).toFixed(2));
-    const targetPrice = picked.targetPrice || Number((picked.price * 1.15).toFixed(2));
-
-    items.push({
-      stock: picked,
-      roleKey: slot.roleKey,
-      roleLabel: slot.roleLabel,
-      badgeClass: slot.badgeClass,
-      targetWeight: slot.targetWeight,
-      shares,
-      stockCost,
-      fee,
-      totalCost,
-      buyZone,
-      stopLoss,
-      targetPrice,
-      reason: buildOneLineReason(picked, slot.roleKey),
-    });
   }
 
   // Cash-sweep pass: deploy leftover cash smoothly without exceeding 40% non-ETF industry cap
@@ -2132,9 +2558,27 @@ function computeSmartPortfolio() {
   const finalSectorWeights = {};
   const finalRoleWeights = {};
 
+  const totalSellTax = items.reduce((a, it) => {
+    const rate = it.stock.market === "ETF" ? 0.001 : 0.003;
+    return a + Math.floor(it.stockCost * rate);
+  }, 0);
+
+  const nhiWarnings = [];
   items.forEach((it) => {
     it.actualWeight = (it.totalCost / Math.max(investedTotal, 1)) * 100;
     it.annualDiv = it.stockCost * ((Number(it.stock.yield) || 0) / 100);
+    const { freq, label: freqLabel } = getDividendFrequency(it.stock.code);
+    it.singlePayout = it.annualDiv / freq;
+    it.freqLabel = freqLabel;
+    if (it.singlePayout >= 20000) {
+      nhiWarnings.push({
+        code: it.stock.code,
+        name: it.stock.name,
+        freqLabel,
+        singlePayout: Math.round(it.singlePayout),
+        nhiFee: Math.round(it.singlePayout * 0.0211),
+      });
+    }
     const ratio = it.stockCost / totalStockVal;
     weightedScore += (Number(it.stock.totalScore) || 60) * ratio;
     weightedYield += (Number(it.stock.yield) || 0) * ratio;
@@ -2174,10 +2618,12 @@ function computeSmartPortfolio() {
     unitMode,
     feeDiscount,
     strategyKey: STATE.bldStrategy,
-    strategyName: strat.name,
+    strategyName: STATE.bldWishOverride ? `✨ ${STATE.bldWishOverride.strategyTitle || "AI 許願客製化"}` : strat.name,
     items,
     investedTotal,
     totalFees,
+    totalSellTax,
+    nhiWarnings,
     cashLeft,
     utilizationPct,
     weightedScore,
@@ -2223,7 +2669,19 @@ function renderBuilderView() {
   document.getElementById("bldKpiYield").textContent = `${res.weightedYield.toFixed(2)}%`;
   document.getElementById("bldKpiPe").textContent = res.avgPe > 0 ? `加權平均本益比 ${res.avgPe.toFixed(1)}x` : "以 ETF 為主（無個股 PE）";
 
-  document.getElementById("bldFeeSummaryBadge").textContent = `預估券商手續費：NT$ ${fmtInt(res.totalFees)}（${(res.feeDiscount * 10).toFixed(1).replace(".0", "")} 折）`;
+  document.getElementById("bldFeeSummaryBadge").textContent = `買進手續費 NT$${fmtInt(res.totalFees)}（${(res.feeDiscount * 10).toFixed(1).replace(".0", "")}折）· 預估賣出證交稅 NT$${fmtInt(res.totalSellTax || 0)}`;
+
+  // 2nd-Gen NHI Supplementary Premium Alert Banner
+  const nhiBox = document.getElementById("bldNhiAlertBox");
+  if (res.nhiWarnings && res.nhiWarnings.length > 0) {
+    nhiBox.style.display = "block";
+    const itemsTxt = res.nhiWarnings
+      .map((w) => `<b>${w.code} ${escapeHtml(w.name)}</b>（${w.freqLabel}，單筆約 NT$${fmtInt(w.singlePayout)} → 預扣 NT$${fmtInt(w.nhiFee)}）`)
+      .join("、");
+    nhiBox.innerHTML = `⚠️ <b>台灣二代健保補充保費提示：</b>偵測到 ${itemsTxt} 預估單筆股息逾 NT$20,000 門檻，將扣繳 2.11% 補充保費。建議調高檔數適度分散，或改搭配季配／月配息 ETF 合法節省保費！`;
+  } else {
+    nhiBox.style.display = "none";
+  }
 
   const roleSummaryText = Object.entries(res.roleWeights)
     .map(([k, v]) => `${k} ${v.toFixed(1)}%`)
@@ -2634,9 +3092,13 @@ function renderPaperTrades() {
   const tbody = document.getElementById("paperTradesTableBody");
   if (!tbody) return;
   const trades = STATE.paperTrades || [];
+  const demoBtn = document.getElementById("ptLoadDemoBtn");
+  const clearBtn = document.getElementById("ptClearAllBtn");
+  if (demoBtn) demoBtn.style.display = trades.length === 0 ? "inline-flex" : "none";
+  if (clearBtn) clearBtn.style.display = trades.length > 0 ? "inline-flex" : "none";
 
   if (!trades.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="center" style="padding:26px;color:var(--text-muted);">尚未記錄任何模擬部位，可在上方輸入代號建立，或在任一個股 360° 診斷頁按「模擬買進」一鍵帶入。</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="center" style="padding:28px;color:var(--text-muted);">尚未記錄任何模擬部位，可點擊右上角「✨ 載入百萬示範投組預覽」立即體驗即時損益與停利停損警示，或由「智慧投組大師」一鍵匯入。</td></tr>`;
     document.getElementById("ptTotalCost").textContent = "NT$ 0";
     document.getElementById("ptTotalValue").textContent = "NT$ 0";
     document.getElementById("ptTotalPnl").textContent = "NT$ 0";
@@ -2755,6 +3217,43 @@ function addPaperTradeFromForm() {
 
 function removePaperTrade(id) {
   STATE.paperTrades = STATE.paperTrades.filter((t) => t.id !== id);
+  savePaperTrades();
+  renderPaperTrades();
+  renderNotificationBell();
+}
+
+function loadDemoPaperPortfolio() {
+  const demoConfigs = [
+    { code: "2330", fallback: 2180, budget: 350000, buyMult: 0.86, tpMult: 0.99, slMult: 0.80 }, // Triggers Take-Profit alert!
+    { code: "00878", fallback: 29.26, budget: 250000, buyMult: 0.96, tpMult: 1.12, slMult: 0.90 }, // Healthy profit
+    { code: "2317", fallback: 219, budget: 220000, buyMult: 1.09, tpMult: 1.22, slMult: 1.02 },   // Triggers Stop-Loss alert!
+    { code: "0050", fallback: 92.4, budget: 180000, buyMult: 0.98, tpMult: 1.15, slMult: 0.92 },   // Healthy holding
+  ];
+  const today = new Date().toISOString().slice(0, 10);
+  STATE.paperTrades = demoConfigs.map((cfg, idx) => {
+    const live = STATE.stockMap.get(cfg.code);
+    const cur = live && live.price > 0 ? live.price : cfg.fallback;
+    const buyPrice = Number((cur * cfg.buyMult).toFixed(2));
+    const shares = Math.max(100, Math.round(cfg.budget / buyPrice / 100) * 100);
+    return {
+      id: `demo_${cfg.code}_${Date.now()}_${idx}`,
+      code: cfg.code,
+      name: live ? live.name : cfg.code,
+      buyPrice,
+      shares,
+      tp: Number((cur * cfg.tpMult).toFixed(2)),
+      sl: Number((cur * cfg.slMult).toFixed(2)),
+      createdAt: today,
+    };
+  });
+  savePaperTrades();
+  renderPaperTrades();
+  renderNotificationBell();
+}
+
+function clearAllPaperTrades() {
+  if (!confirm("確定要清空所有模擬交易部位嗎？")) return;
+  STATE.paperTrades = [];
   savePaperTrades();
   renderPaperTrades();
   renderNotificationBell();
@@ -3076,6 +3575,44 @@ function bindGlobalEvents() {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
+  // A+ Large Font Toggle
+  document.getElementById("fontSizeToggleBtn").addEventListener("click", () => {
+    const next = !document.documentElement.classList.contains("font-large");
+    localStorage.setItem(STORAGE_LARGE_FONT, String(next));
+    initFontSizeToggle();
+  });
+
+  // Stock PK Arena Controls
+  document.getElementById("pkRunBtn").addEventListener("click", runStockPk);
+  ["pkCode1", "pkCode2", "pkCode3"].forEach((id) => {
+    document.getElementById(id).addEventListener("keydown", (e) => {
+      if (e.key === "Enter") runStockPk();
+    });
+  });
+  document.getElementById("ddQuickPkBtn").addEventListener("click", () => {
+    const cur = STATE.ddCode || "2330";
+    const rival = cur === "2330" ? "2317" : cur === "0050" ? "00878" : "2330";
+    switchView("pk");
+    STATE.pkLoadedOnce = true;
+    runPkPreset(cur, rival, "");
+  });
+
+  // AI Wishlist Controls
+  document.getElementById("bldWishSubmitBtn").addEventListener("click", runAiWishlistBuilder);
+  document.getElementById("bldWishInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runAiWishlistBuilder();
+  });
+  document.getElementById("bldWishExitBtn").addEventListener("click", () => {
+    STATE.bldWishOverride = null;
+    document.getElementById("bldWishExitBtn").style.display = "none";
+    document.getElementById("bldWishStatus").style.display = "none";
+    renderBuilderView();
+  });
+
+  // Paper Trading Demo & Clear Buttons
+  document.getElementById("ptLoadDemoBtn").addEventListener("click", loadDemoPaperPortfolio);
+  document.getElementById("ptClearAllBtn").addEventListener("click", clearAllPaperTrades);
+
   // AI Portfolio Builder Controls
   document.getElementById("bldCapitalInput").addEventListener("input", renderBuilderView);
   document.getElementById("bldFeeDiscount").addEventListener("change", renderBuilderView);
@@ -3098,6 +3635,9 @@ function bindGlobalEvents() {
       btn.classList.add("active");
       STATE.bldStrategy = btn.dataset.strategy;
       STATE.bldExcluded.clear();
+      STATE.bldWishOverride = null;
+      document.getElementById("bldWishExitBtn").style.display = "none";
+      document.getElementById("bldWishStatus").style.display = "none";
       renderBuilderView();
     });
   });

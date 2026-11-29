@@ -23,12 +23,12 @@
   --gold-soft: rgba(245, 158, 11, 0.14);
 
   --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-secondary: #a8b8d0;
+  --text-muted: #7c8ea8;
 
-  --sidebar-w: 236px;
+  --sidebar-w: 238px;
   --topbar-h: 58px;
-  --ticker-h: 34px;
+  --ticker-h: 36px;
   --radius-lg: 14px;
   --radius-md: 10px;
   --radius-sm: 6px;
@@ -47,11 +47,29 @@ html, body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 14.5px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
   min-height: 100vh;
+}
+
+/* A+ Comfortable Large Font Mode */
+html.font-large body {
+  font-size: 16.5px;
+}
+html.font-large table.data-table {
+  font-size: 14.5px;
+}
+html.font-large .stat-val {
+  font-size: 19px;
+}
+html.font-large .card-subtitle,
+html.font-large .page-desc {
+  font-size: 14px;
+}
+html.font-large .ticker-item {
+  font-size: 13.5px;
 }
 
 body {
@@ -748,7 +766,7 @@ body {
 table.data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13.2px;
 }
 
 table.data-table th {
@@ -1311,6 +1329,64 @@ table.data-table tbody tr:hover {
   border: 1px solid rgba(56, 189, 248, 0.3);
   margin-top: 14px;
 }
+
+/* Risk Flag Badge, AI Wishlist Box, PK Arena & Compliance Footer */
+.risk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(225, 29, 72, 0.22);
+  color: #fecdd3;
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  white-space: nowrap;
+}
+
+.nhi-alert-banner {
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin-bottom: 14px;
+}
+
+.wish-box {
+  background: linear-gradient(135deg, rgba(30, 27, 75, 0.55), rgba(14, 27, 54, 0.72));
+  border: 1px solid rgba(129, 140, 248, 0.45);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-top: 14px;
+}
+
+.pk-winner-cell {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a !important;
+  font-weight: 800;
+}
+
+.live-dot.closed {
+  background: #94a3b8;
+  box-shadow: none;
+  animation: none;
+}
+
+.compliance-footer {
+  margin-top: 36px;
+  padding: 20px 22px;
+  border-radius: 13px;
+  background: rgba(10, 16, 30, 0.78);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.7;
+}
+.compliance-footer b { color: var(--text-secondary); }
 
 @media (max-width: 1100px) {
   .adr-hero { grid-template-columns: 1fr; }
