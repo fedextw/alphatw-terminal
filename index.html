@@ -51,6 +51,31 @@
         <i data-lucide="clock" style="width:13px;height:13px;color:#38bdf8;"></i>
         <span id="updatedAtText" class="mono">同步中...</span>
       </div>
+
+      <!-- Smart Money Notification Bell -->
+      <div class="bell-wrap">
+        <button id="notifBellBtn" class="bell-btn" type="button" title="今日大戶異動提醒">
+          <i data-lucide="bell-ring" style="width:17px;height:17px;"></i>
+          <span id="notifBellCount" class="bell-count">0</span>
+        </button>
+        <div id="notifPopover" class="bell-popover">
+          <div class="bell-pop-header">
+            <div style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:13.5px;">
+              <i data-lucide="radar" style="width:16px;height:16px;color:#f43f5e;"></i>
+              <span>今日主力大戶低檔吃貨快報</span>
+            </div>
+            <span id="bellTdccBadge" class="badge badge-gold mono" style="font-size:10px;">TDCC</span>
+          </div>
+          <div id="bellAlertList" class="bell-pop-list">
+            <div class="text-muted" style="padding:18px;text-align:center;">掃描中...</div>
+          </div>
+          <div class="bell-pop-footer">
+            <span class="text-muted" style="font-size:11px;">近20日漲幅 ≤ 10% · 主力卡位訊號</span>
+            <button id="bellGoRadarBtn" class="btn btn-primary btn-sm" type="button">查看完整雷達 →</button>
+          </div>
+        </div>
+      </div>
+
       <button id="openGlobalAiBtn" class="btn btn-ai" type="button">
         <i data-lucide="sparkles" style="width:15px;height:15px;"></i>
         <span>AI 策略師</span>
@@ -65,6 +90,11 @@
       <button class="nav-item active" data-view="dashboard" type="button">
         <i data-lucide="layout-dashboard" style="width:17px;height:17px;"></i>
         <span>戰情總覽</span>
+      </button>
+      <button class="nav-item" data-view="smartmoney" type="button">
+        <i data-lucide="radar" style="width:17px;height:17px;"></i>
+        <span>主力大戶雷達</span>
+        <span class="nav-badge" id="navSmartCount" style="background:rgba(244,63,94,0.22);color:#fda4af;">30</span>
       </button>
       <button class="nav-item" data-view="alpha" type="button">
         <i data-lucide="flame" style="width:17px;height:17px;"></i>
@@ -225,6 +255,95 @@
             </div>
           </div>
           <div id="sectorHeatmapGrid" class="heatmap-grid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 1.5: SMART MONEY RADAR ==================== -->
+      <section id="view-smartmoney" class="view-panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="radar" style="width:22px;height:22px;color:#f43f5e;"></i>
+              大戶與主力提前佈局雷達（Smart Money Radar）
+            </h1>
+            <p class="page-desc">串接台灣集保結算所（TDCC）股權分散表、證交所 T86 與櫃買中心三大法人及融資融券變化，鎖定「近 20 日漲幅 ≤ 10% 尚未噴出」之主力低檔吃貨股</p>
+          </div>
+          <span class="badge badge-gold mono" id="smTdccDateBadge">TDCC 集保基準日：--</span>
+        </div>
+
+        <!-- 4 KPI Telemetry Cards -->
+        <div class="grid grid-4" style="margin-bottom:16px;">
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">符合低檔主力吃貨條件</div>
+            <div class="stat-val mono text-up" id="smKpiQualified" style="font-size:22px;">--</div>
+            <div class="text-muted" style="font-size:11.5px;margin-top:2px;" id="smKpiScanned">全市場掃描普通股 -- 檔</div>
+          </div>
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">精選平均 400 張以上大戶持股</div>
+            <div class="stat-val mono text-gold" id="smKpiAvg400" style="font-size:22px;">--</div>
+            <div class="text-muted" style="font-size:11.5px;margin-top:2px;">籌碼高度集中鎖碼區間</div>
+          </div>
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">法人偷偷吃貨訊號</div>
+            <div class="stat-val mono text-accent" id="smKpiInstAccum" style="font-size:22px;">--</div>
+            <div class="text-muted" style="font-size:11.5px;margin-top:2px;">三大法人買超佔成交量高比重</div>
+          </div>
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">散戶退場籌碼乾淨</div>
+            <div class="stat-val mono text-down" id="smKpiRetailExit" style="font-size:22px;">--</div>
+            <div class="text-muted" style="font-size:11.5px;margin-top:2px;">融資餘額減少＋法人承接</div>
+          </div>
+        </div>
+
+        <!-- Signal Filter Chips -->
+        <div class="chip-row" id="smFilterChips">
+          <button class="chip active" data-sm-filter="ALL" type="button">全部精選 (Top 30)</button>
+          <button class="chip" data-sm-filter="法人偷偷吃貨" type="button">法人偷偷吃貨</button>
+          <button class="chip" data-sm-filter="散戶退場籌碼乾淨" type="button">散戶退場籌碼乾淨</button>
+          <button class="chip" data-sm-filter="大戶集中" type="button">大戶集中 (400張≥60%)</button>
+          <button class="chip" data-sm-filter="千張大戶鎖碼" type="button">千張大戶鎖碼</button>
+          <button class="chip" data-sm-filter="土洋同步買超" type="button">土洋同步買超</button>
+          <button class="chip" data-sm-filter="低檔剛轉強" type="button">低檔剛轉強</button>
+        </div>
+
+        <!-- Top 6 Smart Money Spotlight Cards -->
+        <div id="smCardsGrid" class="grid grid-3" style="margin-bottom:18px;"></div>
+
+        <!-- Complete Top 30 Smart Money Table -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-header">
+            <div class="card-title" id="smTableTitle">大戶提前佈局雷達完整名單 (Top 30)</div>
+            <div class="card-subtitle">均已驗證近 20 個交易日漲幅 ≤ 10% · 點擊任一列立即進入 360° K 線與 AI 診斷</div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="center" style="width:40px;">自選</th>
+                  <th class="left">代號 / 名稱 &amp; 籌碼訊號</th>
+                  <th class="left">市場 / 產業</th>
+                  <th>現價 / 漲跌</th>
+                  <th>20日漲幅 / 位階</th>
+                  <th>400張 / 千張大戶%</th>
+                  <th>總股東人數</th>
+                  <th>三大法人 (佔量%)</th>
+                  <th>融資增減</th>
+                  <th>建議卡位區間</th>
+                  <th>雷達分</th>
+                </tr>
+              </thead>
+              <tbody id="smTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Push Notification Guide Footer -->
+        <div class="card" style="padding:13px 16px;border-color:rgba(56,189,248,0.28);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="font-size:12.5px;color:var(--text-secondary);">
+            <b style="color:#7dd3fc;">📱 盤後手機自動推播已就緒：</b>
+            於 GitHub Repository 的 <code class="mono" style="color:#e2e8f0;">Settings → Secrets → Actions</code> 設定 <code class="mono" style="color:#fcd34d;">TELEGRAM_BOT_TOKEN</code> + <code class="mono" style="color:#fcd34d;">TELEGRAM_CHAT_ID</code> 或 <code class="mono" style="color:#fcd34d;">DISCORD_WEBHOOK_URL</code>，每日排程更新後將自動推播 Top 5 主力低檔吃貨股至您的手機。
+          </div>
+          <span class="badge badge-accent mono">scripts/notify.py</span>
         </div>
       </section>
 
@@ -655,7 +774,7 @@
 
             <div class="card">
               <div class="card-header" style="margin-bottom:10px;">
-                <div class="card-title">基本估值與營收體質</div>
+                <div class="card-title">基本估值、營收與大戶籌碼體質</div>
               </div>
               <div class="grid grid-2" style="gap:8px;">
                 <div class="stat-box">
@@ -673,6 +792,14 @@
                 <div class="stat-box">
                   <div class="stat-label">最新月營收 YoY</div>
                   <div class="stat-val mono" id="ddRevYoy">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">400張 / 千張大戶持股</div>
+                  <div class="stat-val mono text-gold" id="ddWhalePct" style="font-size:14px;">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">三大法人 / 融資增減</div>
+                  <div class="stat-val mono" id="ddChipFlow" style="font-size:13.5px;">--</div>
                 </div>
               </div>
             </div>

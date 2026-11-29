@@ -12,6 +12,9 @@ const STATE = {
   // Alpha Picks
   alphaTab: "alphaBuy",
 
+  // Smart Money Radar
+  smFilter: "ALL",
+
   // Dividend Simulator
   divMode: "target",
   divList: "dividendVault",
@@ -158,6 +161,7 @@ function toggleWatchlist(code, ev) {
   }
   saveLocalWatchlist();
   // Sync visible star UI without breaking layout
+  if (STATE.currentView === "smartmoney") renderSmartMoneyView();
   if (STATE.currentView === "alpha") renderAlphaView();
   if (STATE.currentView === "dividend") renderDividendTable();
   if (STATE.currentView === "screener") renderScreenerTable();
@@ -181,13 +185,16 @@ async function bootstrap() {
     Object.values(pickGroups).forEach((arr) => {
       (arr || []).forEach((s) => STATE.stockMap.set(s.code, s));
     });
+    (STATE.summary.smartMoneyPicks || []).forEach((s) => STATE.stockMap.set(s.code, s));
 
     // Pre-select top 3 dividend vault items for simulator
     const divVault = pickGroups.dividendVault || [];
     divVault.slice(0, 3).forEach((s) => STATE.simSelected.add(s.code));
 
     renderHeaderAndTicker();
+    renderNotificationBell();
     renderDashboard();
+    renderSmartMoneyView();
     renderAlphaView();
     renderDividendView();
 
@@ -222,6 +229,11 @@ async function loadAllStocks() {
 /* ---------- Navigation ---------- */
 function switchView(viewName) {
   STATE.currentView = viewName;
+  const pop = document.getElementById("notifPopover");
+  const bell = document.getElementById("notifBellBtn");
+  if (pop) pop.classList.remove("open");
+  if (bell) bell.classList.remove("active");
+
   document.querySelectorAll(".view-panel").forEach((p) => p.classList.remove("active"));
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.add("active");
@@ -234,6 +246,8 @@ function switchView(viewName) {
 
   if (viewName === "dashboard" && STATE.taiexChart) {
     setTimeout(() => STATE.taiexChart.timeScale().fitContent(), 60);
+  } else if (viewName === "smartmoney") {
+    renderSmartMoneyView();
   } else if (viewName === "alpha") {
     renderAlphaView();
   } else if (viewName === "dividend") {
@@ -541,6 +555,202 @@ function filterScreenerBySector(sector) {
     STATE.scrPage = 1;
     renderScreenerTable();
   }
+}
+
+/* ---------- SMART MONEY RADAR & NOTIFICATION BELL ---------- */
+function chipSignalClass(sig) {
+  if (sig.includes("散戶退場")) return "signal-chip-sm signal-chip-clean";
+  if (sig.includes("大戶") || sig.includes("鎖碼")) return "signal-chip-sm signal-chip-whale";
+  return "signal-chip-sm";
+}
+
+function renderNotificationBell() {
+  const picks = STATE.summary?.smartMoneyPicks || [];
+  const stats = STATE.summary?.smartMoneyStats || {};
+  document.getElementById("notifBellCount").textContent = String(picks.length);
+  document.getElementById("navSmartCount").textContent = String(picks.length);
+  document.getElementById("bellTdccBadge").textContent = stats.tdccDate ? `TDCC ${stats.tdccDate}` : "LIVE";
+
+  const listEl = document.getElementById("bellAlertList");
+  if (!picks.length) {
+    listEl.innerHTML = `<div class="text-muted" style="padding:18px;text-align:center;">今日暫無符合條件之大戶異動標的</div>`;
+    return;
+  }
+
+  listEl.innerHTML = picks
+    .slice(0, 6)
+    .map((s) => {
+      const instSign = s.instNetLots > 0 ? "+" : "";
+      const mrgSign = s.marginDiff > 0 ? "+" : "";
+      return `
+        <div class="bell-alert-item" onclick="openStockDeepDive('${s.code}')">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <span class="mono" style="font-weight:800;color:#38bdf8;">${s.code}</span>
+              <span style="font-weight:700;margin-left:5px;">${escapeHtml(s.name)}</span>
+              <span class="badge badge-muted" style="font-size:10px;margin-left:4px;">${escapeHtml(s.stage || "低位階")}</span>
+            </div>
+            <div class="mono" style="text-align:right;">
+              <span style="font-weight:700;">${fmtPrice(s.price)}</span>
+              <span class="${chgClass(s.changePct)}" style="font-size:11.5px;margin-left:4px;">${fmtSignedPct(s.changePct)}</span>
+            </div>
+          </div>
+          <div class="mono" style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-secondary);margin-top:5px;">
+            <span>大戶 <b class="text-gold">${fmtNum(s.major400Pct, 1)}%</b></span>
+            <span>法人 <b class="${chgClass(s.instNetLots)}">${instSign}${fmtInt(s.instNetLots)}張</b></span>
+            <span>融資 <b class="${s.marginDiff < 0 ? "text-down" : "text-up"}">${mrgSign}${fmtInt(s.marginDiff)}張</b></span>
+            <span>20日 <b class="${chgClass(s.ret20d)}">${fmtSignedPct(s.ret20d)}</b></span>
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;">
+            ${(s.chipSignals || []).slice(0, 3).map((sig) => `<span class="${chipSignalClass(sig)}">${escapeHtml(sig)}</span>`).join("")}
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+function renderSmartMoneyView() {
+  if (!STATE.summary) return;
+  const allPicks = STATE.summary.smartMoneyPicks || [];
+  const stats = STATE.summary.smartMoneyStats || {};
+
+  document.getElementById("smTdccDateBadge").textContent = `TDCC 集保基準日：${stats.tdccDate || "--"}`;
+  document.getElementById("smKpiQualified").textContent = `${fmtInt(stats.qualifiedCount || allPicks.length)} 檔`;
+  document.getElementById("smKpiScanned").textContent = `全市場掃描普通股 ${fmtInt(stats.scannedCount || 0)} 檔（近20日漲幅 ≤ 10%）`;
+  document.getElementById("smKpiAvg400").textContent = `${fmtNum(stats.avgMajor400Pct || 0, 1)}%`;
+  document.getElementById("smKpiInstAccum").textContent = `${fmtInt(stats.instAccumCount || 0)} 檔`;
+  document.getElementById("smKpiRetailExit").textContent = `${fmtInt(stats.retailExitCount || 0)} 檔`;
+
+  const list =
+    STATE.smFilter === "ALL"
+      ? allPicks
+      : allPicks.filter((s) => (s.chipSignals || []).includes(STATE.smFilter));
+
+  document.getElementById("smTableTitle").textContent =
+    STATE.smFilter === "ALL"
+      ? `大戶提前佈局雷達完整名單（共 ${list.length} 檔）`
+      : `訊號篩選「${STATE.smFilter}」（共 ${list.length} 檔）`;
+
+  // Top 6 Spotlight Radar Cards
+  const cardsEl = document.getElementById("smCardsGrid");
+  if (!list.length) {
+    cardsEl.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--text-muted);padding:26px;">此訊號條件下目前無符合標的，請切換其他訊號頁籤。</div>`;
+  } else {
+    cardsEl.innerHTML = list
+      .slice(0, 6)
+      .map((s) => {
+        const m400 = Math.min(100, Number(s.major400Pct) || 0);
+        const m1000 = Math.min(100, Number(s.major1000Pct) || 0);
+        const instSign = s.instNetLots > 0 ? "+" : "";
+        const mrgSign = s.marginDiff > 0 ? "+" : "";
+        return `
+          <div class="pick-card" onclick="openStockDeepDive('${s.code}')">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                  <span class="mono" style="font-size:14px;font-weight:800;color:#38bdf8;">${s.code}</span>
+                  <span style="font-size:15.5px;font-weight:700;">${escapeHtml(s.name)}</span>
+                  <span class="badge badge-muted" style="font-size:10px;">${escapeHtml(s.market)}</span>
+                  <span class="badge badge-accent" style="font-size:10px;">${escapeHtml(s.stage || "低位階")}</span>
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">${escapeHtml(s.sector)} · 股東 ${fmtInt(s.shareholders)} 人</div>
+                <div style="display:flex;align-items:baseline;gap:8px;margin-top:6px;">
+                  <span class="mono" style="font-size:20px;font-weight:800;">${fmtPrice(s.price)}</span>
+                  <span class="mono ${chgClass(s.changePct)}" style="font-size:12.5px;font-weight:700;">${fmtSignedPct(s.changePct)}</span>
+                </div>
+              </div>
+              ${renderScoreRing(s.smartMoneyScore)}
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:5px;">
+              ${(s.chipSignals || []).map((sig) => `<span class="${chipSignalClass(sig)}">${escapeHtml(sig)}</span>`).join("")}
+            </div>
+
+            <!-- TDCC Whale Bar -->
+            <div style="background:rgba(7,11,20,0.65);border:1px solid rgba(30,41,59,0.75);border-radius:8px;padding:8px 9px;">
+              <div class="mono" style="display:flex;justify-content:space-between;font-size:11px;">
+                <span>400張+大戶 <b class="text-accent">${fmtNum(m400, 1)}%</b></span>
+                <span>千張大戶 <b class="text-gold">${fmtNum(m1000, 1)}%</b></span>
+              </div>
+              <div class="whale-bar-track">
+                <div class="whale-bar-400" style="width:${m400.toFixed(1)}%;"></div>
+                <div class="whale-bar-1000" style="width:${m1000.toFixed(1)}%;"></div>
+              </div>
+            </div>
+
+            <div class="pick-metrics mono">
+              <div>
+                <div class="pick-m-label">三大法人 (佔量)</div>
+                <div class="pick-m-val ${chgClass(s.instNetLots)}">${instSign}${fmtInt(s.instNetLots)}張 <span style="font-size:10px;opacity:0.85;">(${fmtNum(s.instVolRatio, 0)}%)</span></div>
+              </div>
+              <div>
+                <div class="pick-m-label">融資增減</div>
+                <div class="pick-m-val ${s.marginDiff < 0 ? "text-down" : "text-up"}">${mrgSign}${fmtInt(s.marginDiff)} 張</div>
+              </div>
+              <div>
+                <div class="pick-m-label">近20日漲幅</div>
+                <div class="pick-m-val ${chgClass(s.ret20d)}">${fmtSignedPct(s.ret20d)}</div>
+              </div>
+            </div>
+
+            <div class="pick-plan mono">
+              <span>建議卡位區間 <b class="text-accent">${escapeHtml(s.entryZone || "--")}</b></span>
+              <span class="text-muted">位階 <b>${fmtNum(s.pos20Pct, 0)}%</b></span>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  // Full Smart Money Table
+  const tbody = document.getElementById("smTableBody");
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="11" class="center" style="padding:28px;color:var(--text-muted);">無符合條件標的</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = list
+    .map((s) => {
+      const instSign = s.instNetLots > 0 ? "+" : "";
+      const mrgSign = s.marginDiff > 0 ? "+" : "";
+      return `
+        <tr onclick="openStockDeepDive('${s.code}')">
+          <td class="center">
+            <button class="star-btn ${isStarred(s.code) ? "starred" : ""}" onclick="toggleWatchlist('${s.code}', event)">★</button>
+          </td>
+          <td class="left">
+            <span class="mono" style="font-weight:700;color:#38bdf8;">${s.code}</span>
+            <span style="font-weight:600;margin-left:6px;">${escapeHtml(s.name)}</span>
+            <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;">
+              ${(s.chipSignals || []).slice(0, 3).map((sig) => `<span class="${chipSignalClass(sig)}" style="font-size:9.5px;padding:1px 5px;">${escapeHtml(sig)}</span>`).join("")}
+            </div>
+          </td>
+          <td class="left">
+            <span class="badge badge-muted">${escapeHtml(s.market)}</span>
+            <span style="font-size:12px;color:var(--text-secondary);margin-left:4px;">${escapeHtml(s.sector)}</span>
+          </td>
+          <td class="mono">
+            <div style="font-weight:700;">${fmtPrice(s.price)}</div>
+            <div class="${chgClass(s.changePct)}" style="font-size:11px;">${fmtSignedPct(s.changePct)}</div>
+          </td>
+          <td class="mono">
+            <div class="${chgClass(s.ret20d)}" style="font-weight:700;">${fmtSignedPct(s.ret20d)}</div>
+            <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(s.stage || "--")} (${fmtNum(s.pos20Pct, 0)}%)</div>
+          </td>
+          <td class="mono">
+            <div class="text-gold" style="font-weight:700;">${fmtNum(s.major400Pct, 1)}%</div>
+            <div style="font-size:11px;color:var(--text-muted);">千張 ${fmtNum(s.major1000Pct, 1)}%</div>
+          </td>
+          <td class="mono">${fmtInt(s.shareholders)}</td>
+          <td class="mono">
+            <div class="${chgClass(s.instNetLots)}" style="font-weight:700;">${instSign}${fmtInt(s.instNetLots)} 張</div>
+            <div style="font-size:11px;color:var(--text-muted);">佔量 ${fmtNum(s.instVolRatio, 1)}%</div>
+          </td>
+          <td class="mono ${s.marginDiff < 0 ? "text-down" : "text-up"}" style="font-weight:700;">${mrgSign}${fmtInt(s.marginDiff)} 張</td>
+          <td class="mono text-accent" style="font-weight:600;">${escapeHtml(s.entryZone || "--")}</td>
+          <td class="mono"><span class="rating-pill rating-strong">${s.smartMoneyScore}</span></td>
+        </tr>`;
+    })
+    .join("");
 }
 
 /* ---------- VIEW 2: ALPHA PICKS ---------- */
@@ -967,6 +1177,10 @@ function updateDdStarButton() {
 async function openStockDeepDive(code) {
   const clean = String(code || "2330").trim().toUpperCase();
   STATE.ddCode = clean;
+  const pop = document.getElementById("notifPopover");
+  const bell = document.getElementById("notifBellBtn");
+  if (pop) pop.classList.remove("open");
+  if (bell) bell.classList.remove("active");
 
   if (STATE.currentView !== "deepdive") {
     STATE.currentView = "deepdive";
@@ -1005,6 +1219,22 @@ async function openStockDeepDive(code) {
   const revEl = document.getElementById("ddRevYoy");
   revEl.textContent = base.market === "ETF" ? "ETF 不適用" : fmtSignedPct(base.revYoY);
   revEl.className = `stat-val mono ${base.market === "ETF" ? "text-muted" : chgClass(base.revYoY)}`;
+
+  const whaleEl = document.getElementById("ddWhalePct");
+  if (whaleEl) {
+    whaleEl.textContent =
+      base.major400Pct > 0
+        ? `${fmtNum(base.major400Pct, 1)}% / ${fmtNum(base.major1000Pct || 0, 1)}%`
+        : "--";
+  }
+  const chipEl = document.getElementById("ddChipFlow");
+  if (chipEl) {
+    const instN = Number(base.instNetLots || 0);
+    const mrgN = Number(base.marginDiff || 0);
+    const iSign = instN > 0 ? "+" : "";
+    const mSign = mrgN > 0 ? "+" : "";
+    chipEl.innerHTML = `<span class="${chgClass(instN)}">${iSign}${fmtInt(instN)}</span> / <span class="${mrgN < 0 ? "text-down" : "text-up"}">${mSign}${fmtInt(mrgN)}張</span>`;
+  }
 
   document.getElementById("ddAiOutput").textContent =
     `點擊上方「立即產生 AI 診斷」，Gemini 將結合 ${base.code} ${base.name} 的即時 6 個月 K 線均線、RSI/MACD、估值與營收 YoY 撰寫機構級多空分析報告。`;
@@ -1272,6 +1502,12 @@ async function askStockAi() {
           pb: base.pb,
           yield: base.yield,
           revYoY: base.revYoY,
+          major400Pct: base.major400Pct || 0,
+          major1000Pct: base.major1000Pct || 0,
+          shareholders: base.shareholders || 0,
+          instNetLots: base.instNetLots || 0,
+          marginDiff: base.marginDiff || 0,
+          chipSignals: base.chipSignals || [],
           indicators: STATE.ddData.indicators,
           scores: STATE.ddData.scores,
           strategy: STATE.ddData.strategy,
@@ -1562,6 +1798,32 @@ function bindGlobalEvents() {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
+  // Notification Bell Popover
+  const bellBtn = document.getElementById("notifBellBtn");
+  const bellPop = document.getElementById("notifPopover");
+  bellBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const opening = !bellPop.classList.contains("open");
+    bellPop.classList.toggle("open", opening);
+    bellBtn.classList.toggle("active", opening);
+  });
+  bellPop.addEventListener("click", (e) => e.stopPropagation());
+  document.getElementById("bellGoRadarBtn").addEventListener("click", () => switchView("smartmoney"));
+  document.addEventListener("click", () => {
+    bellPop.classList.remove("open");
+    bellBtn.classList.remove("active");
+  });
+
+  // Smart Money signal filter chips
+  document.querySelectorAll("#smFilterChips .chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#smFilterChips .chip").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      STATE.smFilter = btn.dataset.smFilter;
+      renderSmartMoneyView();
+    });
+  });
+
   // TAIEX fit button
   document.getElementById("taiexFitBtn").addEventListener("click", () => {
     if (STATE.taiexChart) STATE.taiexChart.timeScale().fitContent();
@@ -1736,6 +1998,8 @@ function bindGlobalEvents() {
     } else if (e.key === "Escape") {
       closeSearchModal();
       document.getElementById("globalAiModal").classList.remove("open");
+      document.getElementById("notifPopover").classList.remove("open");
+      document.getElementById("notifBellBtn").classList.remove("active");
     }
   });
 

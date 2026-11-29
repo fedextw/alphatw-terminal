@@ -25,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run full-market Taiwan & Global stock pipeline
+      - name: Run full-market & Smart Money Radar pipeline
         run: python scripts/update_stocks.py
 
       - name: Commit and push updated JSON files
@@ -33,5 +33,12 @@ jobs:
           git config user.name "AlphaTW Bot"
           git config user.email "bot@alphatw.local"
           git add data/*.json
-          git diff --staged --quiet || git commit -m "chore: update full Taiwan & global market data"
+          git diff --staged --quiet || git commit -m "chore: update full Taiwan market & Smart Money Radar data"
           git push
+
+      - name: Send Smart Money Radar mobile push notifications (if Secrets configured)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python scripts/notify.py

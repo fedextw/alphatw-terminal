@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import math
 import os
@@ -26,7 +28,6 @@ GLOBAL_SYMBOLS = [
     {"symbol": "CL=F", "name": "WTI 原油", "group": "商品"},
 ]
 
-# Official TWSE / TPEx 2-digit industry code fallback map
 INDUSTRY_CODE_MAP = {
     "01": "水泥工業",
     "02": "食品工業",
@@ -70,7 +71,6 @@ INDUSTRY_CODE_MAP = {
     "91": "存託憑證",
 }
 
-# Popular Taiwan ETF trailing reference metadata (TWSE BWIBBU_ALL does not list ETF dividend yields)
 ETF_META_MAP = {
     "0050": {"cat": "市值型", "yield": 3.1},
     "006208": {"cat": "市值型", "yield": 2.9},
@@ -123,6 +123,10 @@ ETF_META_MAP = {
 
 NORMAL_STOCK_RE = re.compile(r"^[1-9]\d{3}$")
 ETF_CODE_RE = re.compile(r"^00\d{2,4}[A-Z]?$")
+HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+}
 
 
 def safe_float(val, default=0.0):
@@ -141,35 +145,194 @@ def safe_float(val, default=0.0):
 
 
 def safe_round(val, digits=2, default=0.0):
-    f = safe_float(val, default)
-    return round(f, digits)
+    return round(safe_float(val, default), digits)
 
 
-def fetch_json_list(session, url, label):
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-    }
+def fetch_raw_text(session, url, label, timeout=25):
     for verify_ssl in (True, False):
         try:
-            resp = session.get(url, headers=headers, timeout=25, verify=verify_ssl)
+            resp = session.get(url, headers=HTTP_HEADERS, timeout=timeout, verify=verify_ssl)
             resp.raise_for_status()
-            text = resp.content.decode("utf-8-sig", errors="replace")
-            data = json.loads(text)
-            if isinstance(data, list):
-                print(f"[OK] {label}: {len(data)} rows")
-                return data
-            print(f"[WARN] {label}: unexpected payload type {type(data)}")
-            return []
+            return resp.content.decode("utf-8-sig", errors="replace")
         except requests.exceptions.SSLError:
             if verify_ssl:
                 continue
             print(f"[WARN] {label}: SSL error")
-            return []
+            return None
         except Exception as e:
             print(f"[WARN] {label}: failed ({e})")
-            return []
-    return []
+            return None
+    return None
+
+
+def fetch_json_payload(session, url, label):
+    txt = fetch_raw_text(session, url, label)
+    if not txt:
+        return None
+    try:
+        data = json.loads(txt)
+        size = len(data) if isinstance(data, list) else len(data.get("data", [])) if isinstance(data, dict) else 0
+        print(f"[OK] {label}: {size} rows")
+        return data
+    except Exception as e:
+        print(f"[WARN] {label}: JSON parse error ({e})")
+        return None
+
+
+def fetch_tdcc_dispersion(session):
+    """Fetch TDCC equity dispersion (id=1-5): 400+ lots %, 1000+ lots %, total shareholders."""
+    url = "https://smart.tdcc.com.tw/opendata/getOD.ashx?id=1-5"
+    txt = fetch_raw_text(session, url, "TDCC Equity Dispersion (1-5)", timeout=35)
+    tdcc_map = {}
+    tdcc_date = ""
+    if not txt:
+        return tdcc_map, tdcc_date
+
+    reader = csv.reader(io.StringIO(txt))
+    header = next(reader, None)
+    if not header:
+        return tdcc_map, tdcc_date
+
+    tmp = defaultdict(lambda: {"m400": 0.0, "m1000": 0.0, "holders": 0})
+    for row in reader:
+        if len(row) < 6:
+            continue
+        dt = row[0].strip()
+        if not tdcc_date and dt:
+            tdcc_date = dt
+        code = row[1].strip()
+        if not (NORMAL_STOCK_RE.match(code) or ETF_CODE_RE.match(code)):
+            continue
+        level = row[2].strip()
+        people = int(safe_float(row[3], 0))
+        pct = safe_float(row[5], 0.0)
+        if level in ("12", "13", "14", "15"):
+            tmp[code]["m400"] += pct
+        if level == "15":
+            tmp[code]["m1000"] = pct
+        elif level == "17":
+            tmp[code]["holders"] = people
+
+    for code, v in tmp.items():
+        tdcc_map[code] = {
+            "major400Pct": round(min(100.0, v["m400"]), 2),
+            "major1000Pct": round(min(100.0, v["m1000"]), 2),
+            "shareholders": v["holders"],
+        }
+    print(f"[OK] TDCC Dispersion parsed: {len(tdcc_map)} securities (date={tdcc_date})")
+    return tdcc_map, tdcc_date
+
+
+def fetch_institutional_and_margin(session):
+    """Fetch TWSE T86, TWSE MI_MARGN, TPEx 3-Inst, and TPEx Margin Balance."""
+    inst_map = {}
+    margin_map = {}
+
+    # 1. TWSE T86 (Three Institutional Investors)
+    t86 = fetch_json_payload(
+        session,
+        "https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999",
+        "TWSE T86 (3-Inst)",
+    )
+    if isinstance(t86, dict) and t86.get("stat") == "OK":
+        fields = t86.get("fields", [])
+        idx_code = 0
+        idx_f1 = next((i for i, f in enumerate(fields) if "外陸資買賣超" in f), 4)
+        idx_f2 = next((i for i, f in enumerate(fields) if "外資自營商買賣超" in f), 7)
+        idx_trust = next((i for i, f in enumerate(fields) if "投信買賣超" in f), 10)
+        idx_dealer = next((i for i, f in enumerate(fields) if f == "自營商買賣超股數"), 11)
+        idx_total = next((i for i, f in enumerate(fields) if "三大法人買賣超" in f), len(fields) - 1)
+
+        for row in t86.get("data", []):
+            if len(row) <= idx_total:
+                continue
+            code = str(row[idx_code]).strip()
+            if not code:
+                continue
+            f_shares = safe_float(row[idx_f1]) + safe_float(row[idx_f2])
+            t_shares = safe_float(row[idx_trust])
+            d_shares = safe_float(row[idx_dealer])
+            tot_shares = safe_float(row[idx_total])
+            inst_map[code] = {
+                "foreignNetLots": int(round(f_shares / 1000.0)),
+                "trustNetLots": int(round(t_shares / 1000.0)),
+                "dealerNetLots": int(round(d_shares / 1000.0)),
+                "instNetLots": int(round(tot_shares / 1000.0)),
+            }
+
+    # 2. TPEx 3-Inst OpenAPI
+    tpex_inst = fetch_json_payload(
+        session,
+        "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
+        "TPEx 3-Inst Daily",
+    )
+    if isinstance(tpex_inst, list):
+        for row in tpex_inst:
+            code = str(row.get("SecuritiesCompanyCode", "")).strip()
+            if not code:
+                continue
+            # Match key dynamically due to occasional whitespace in TPEx OpenAPI keys
+            f_val = 0.0
+            for k, v in row.items():
+                if "ForeignInvestorsInclude" in k and "Difference" in k:
+                    f_val = safe_float(v)
+                    break
+            t_val = safe_float(row.get("SecuritiesInvestmentTrustCompanies-Difference"))
+            d_val = safe_float(row.get("Dealers-Difference"))
+            tot_val = safe_float(row.get("TotalDifference"))
+            inst_map[code] = {
+                "foreignNetLots": int(round(f_val / 1000.0)),
+                "trustNetLots": int(round(t_val / 1000.0)),
+                "dealerNetLots": int(round(d_val / 1000.0)),
+                "instNetLots": int(round(tot_val / 1000.0)),
+            }
+
+    # 3. TWSE Margin (MI_MARGN OpenAPI - already in lots)
+    twse_margin = fetch_json_payload(
+        session,
+        "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN",
+        "TWSE MI_MARGN",
+    )
+    if isinstance(twse_margin, list):
+        for row in twse_margin:
+            code = str(row.get("股票代號", "")).strip()
+            if not code:
+                continue
+            m_prev = safe_float(row.get("融資前日餘額"))
+            m_today = safe_float(row.get("融資今日餘額"))
+            s_prev = safe_float(row.get("融券前日餘額"))
+            s_today = safe_float(row.get("融券今日餘額"))
+            margin_map[code] = {
+                "marginBalance": int(round(m_today)),
+                "marginDiff": int(round(m_today - m_prev)),
+                "shortBalance": int(round(s_today)),
+                "shortDiff": int(round(s_today - s_prev)),
+            }
+
+    # 4. TPEx Margin Balance OpenAPI (already in lots)
+    tpex_margin = fetch_json_payload(
+        session,
+        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance",
+        "TPEx Margin Balance",
+    )
+    if isinstance(tpex_margin, list):
+        for row in tpex_margin:
+            code = str(row.get("SecuritiesCompanyCode", "")).strip()
+            if not code:
+                continue
+            m_prev = safe_float(row.get("MarginPurchaseBalancePreviousDay"))
+            m_today = safe_float(row.get("MarginPurchaseBalance"))
+            s_prev = safe_float(row.get("ShortSaleBalancePreviousDay"))
+            s_today = safe_float(row.get("ShortSaleBalance"))
+            margin_map[code] = {
+                "marginBalance": int(round(m_today)),
+                "marginDiff": int(round(m_today - m_prev)),
+                "shortBalance": int(round(s_today)),
+                "shortDiff": int(round(s_today - s_prev)),
+            }
+
+    print(f"[OK] Chip maps merged: inst={len(inst_map)}, margin={len(margin_map)}")
+    return inst_map, margin_map
 
 
 def infer_etf_category(code, name):
@@ -194,7 +357,6 @@ def normalize_sector(raw_sector):
     s = str(raw_sector).strip()
     if s in INDUSTRY_CODE_MAP:
         return INDUSTRY_CODE_MAP[s]
-    # Clean redundant suffixes slightly while keeping official names readable
     return s if s else "其他"
 
 
@@ -337,7 +499,6 @@ def score_security(item, sox_pct):
         elif pb > 8.0:
             vg -= 5
     else:
-        # ETF value/growth reflects category & valuation balance
         etf_cat = item.get("etfCategory", "")
         vg = 66.0
         if etf_cat in ("市值型", "科技半導體"):
@@ -371,12 +532,10 @@ def score_security(item, sox_pct):
             div += 9
         elif pe <= 0 or pe > 35:
             div -= 10
-
         if 0 < pb <= 1.8:
             div += 7
         elif 1.8 < pb <= 3.0:
             div += 3
-
         if rev_yoy >= 5:
             div += 8
         elif rev_yoy >= -8:
@@ -414,7 +573,6 @@ def score_security(item, sox_pct):
     elif change_pct < -2.0:
         mom -= 12
 
-    # Intraday close position (close near high = strong buying pressure)
     if high > low > 0:
         pos = (price - low) / (high - low)
         if pos >= 0.75:
@@ -439,9 +597,14 @@ def score_security(item, sox_pct):
     if sector in tech_sectors:
         mom += 4 if sox_pct >= 0 else -2
 
+    # Slight institutional chip alignment bonus
+    if item.get("instNetLots", 0) > 100:
+        mom += 4
+    elif item.get("instNetLots", 0) < -300:
+        mom -= 3
+
     mom_score = round(max(15.0, min(98.0, mom)), 1)
 
-    # Composite Quant Score
     if is_etf:
         total = round(mom_score * 0.40 + div_score * 0.40 + vg_score * 0.20, 1)
     else:
@@ -457,7 +620,6 @@ def score_security(item, sox_pct):
     else:
         rating = "保守觀望"
 
-    # Strategy Tags
     tags = []
     if is_etf:
         etf_cat = item.get("etfCategory", "主題型")
@@ -488,7 +650,6 @@ def score_security(item, sox_pct):
         if 10 <= price <= 50:
             tags.append("小資銅板")
 
-    # Baseline strategy estimates for overview tables (Deep Dive uses live 6mo OHLCV via /api/stock)
     buy_low = round(price * 0.965, 2)
     buy_high = round(price * 1.005, 2)
     upside = 1.18 if total >= 82 else (1.14 if total >= 74 else 1.10)
@@ -517,25 +678,260 @@ def score_security(item, sox_pct):
     }
 
 
+def build_smart_money_radar(normal_stocks, tdcc_date):
+    """
+    Scan all normal stocks for Smart Money early accumulation:
+    1) Pre-screen top ~95 liquid stocks with strong chip footprint (3-inst buy, margin drop, 400+/1000+ major holders).
+    2) Batch-fetch 2mo daily closes via yfinance in ONE single vectorized call (~3-5s) to verify TRUE 20-day return <= 10%.
+    3) Score, tag, and select Top 30 smartMoneyPicks.
+    """
+    pre_pool = []
+    for s in normal_stocks:
+        if s["volLots"] < 200 or s["price"] < 12:
+            continue
+        inst_lots = s.get("instNetLots", 0)
+        inst_ratio = s.get("instVolRatio", 0.0)
+        margin_diff = s.get("marginDiff", 0)
+        m400 = s.get("major400Pct", 0.0)
+        m1000 = s.get("major1000Pct", 0.0)
+
+        # Require meaningful positive smart-money footprint
+        has_inst_acc = inst_lots >= 50 and inst_ratio >= 5.0
+        has_clean_chips = margin_diff <= -15 and inst_lots >= 0
+        has_whale_lock = m400 >= 58.0 and (inst_lots >= 20 or margin_diff < 0)
+        if not (has_inst_acc or has_clean_chips or has_whale_lock):
+            continue
+
+        pre_score = (
+            min(35.0, max(0.0, inst_ratio * 1.4))
+            + (18.0 if margin_diff < 0 else (-6.0 if margin_diff > 200 else 0.0))
+            + min(25.0, m400 * 0.32)
+            + (8.0 if m1000 >= 45.0 else 0.0)
+            + (8.0 if s.get("foreignNetLots", 0) > 0 and s.get("trustNetLots", 0) > 0 else 0.0)
+            + (s["totalScore"] * 0.15)
+        )
+        pre_pool.append((pre_score, s))
+
+    pre_pool.sort(key=lambda x: x[0], reverse=True)
+    shortlist = [s for _, s in pre_pool[:95]]
+    print(f"[INFO] Smart Money pre-screened {len(shortlist)} candidates; batch-fetching 20d price history...")
+
+    # Batch-download 2mo daily prices for exact 20-day return & low-base verification
+    ticker_map = {}
+    for s in shortlist:
+        suffix = ".TWO" if s["exchange"] == "上櫃" else ".TW"
+        ticker_map[f"{s['code']}{suffix}"] = s
+
+    hist_metrics = {}
+    if ticker_map:
+        try:
+            df = yf.download(
+                list(ticker_map.keys()),
+                period="2mo",
+                interval="1d",
+                group_by="ticker",
+                threads=True,
+                progress=False,
+                auto_adjust=False,
+            )
+            multi = isinstance(df.columns, pd.MultiIndex)
+            for sym, st in ticker_map.items():
+                try:
+                    sub = df[sym] if multi else df
+                    closes = sub["Close"].dropna()
+                    highs = sub["High"].dropna()
+                    lows = sub["Low"].dropna()
+                    if len(closes) < 15:
+                        continue
+                    c_now = float(closes.iloc[-1])
+                    idx_20 = max(0, len(closes) - 21)
+                    c_20 = float(closes.iloc[idx_20])
+                    ret20 = ((c_now - c_20) / c_20 * 100.0) if c_20 > 0 else 0.0
+                    ma20 = float(closes.tail(20).mean())
+                    hi20 = float(highs.tail(20).max())
+                    lo20 = float(lows.tail(20).min())
+                    pos20 = ((c_now - lo20) / (hi20 - lo20) * 100.0) if hi20 > lo20 else 50.0
+                    hist_metrics[st["code"]] = {
+                        "ret20d": round(ret20, 2),
+                        "ma20": round(ma20, 2),
+                        "pos20Pct": round(pos20, 1),
+                        "low20": round(lo20, 2),
+                        "high20": round(hi20, 2),
+                    }
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"[WARN] Smart Money batch yf.download failed: {e}")
+
+    print(f"[OK] Smart Money 20d history verified for {len(hist_metrics)} / {len(shortlist)} candidates")
+
+    picks = []
+    for s in shortlist:
+        hm = hist_metrics.get(s["code"])
+        if not hm:
+            continue
+        ret20 = hm["ret20d"]
+        pos20 = hm["pos20Pct"]
+        ma20 = hm["ma20"]
+
+        # Strict low-base / early-breakout requirement: 20-day gain <= 10% (and avoid severe -15% freefalls)
+        if ret20 > 10.0 or ret20 < -15.0:
+            continue
+
+        inst_lots = s["instNetLots"]
+        inst_ratio = s["instVolRatio"]
+        margin_diff = s["marginDiff"]
+        m400 = s["major400Pct"]
+        m1000 = s["major1000Pct"]
+        holders = s["shareholders"]
+        price = s["price"]
+
+        # Smart Money Composite Score (0~100)
+        sm = 42.0
+        # 1. Institutional net buy ratio
+        if inst_ratio >= 20.0:
+            sm += 22
+        elif inst_ratio >= 12.0:
+            sm += 17
+        elif inst_ratio >= 6.0:
+            sm += 11
+        elif inst_lots > 0:
+            sm += 5
+
+        if s["foreignNetLots"] > 0 and s["trustNetLots"] > 0:
+            sm += 7
+
+        # 2. Margin reduction (retail exiting, clean chips)
+        if margin_diff <= -100:
+            sm += 14
+        elif margin_diff <= -20:
+            sm += 10
+        elif margin_diff < 0:
+            sm += 6
+        elif margin_diff > 150:
+            sm -= 8
+
+        # 3. TDCC Whale concentration & compact shareholder base
+        if m400 >= 75.0:
+            sm += 14
+        elif m400 >= 60.0:
+            sm += 10
+        elif m400 >= 48.0:
+            sm += 5
+        if m1000 >= 55.0:
+            sm += 5
+        if 0 < holders <= 20000:
+            sm += 4
+
+        # 4. Low-base sweet spot bonus (-4% ~ +7% 20d return, not overextended)
+        if -4.0 <= ret20 <= 7.0:
+            sm += 7
+        elif 7.0 < ret20 <= 10.0:
+            sm += 3
+        if pos20 <= 65.0:
+            sm += 4
+
+        # 5. Fundamental support
+        if s["revYoY"] >= 15.0:
+            sm += 5
+        elif s["revYoY"] > 0:
+            sm += 2
+
+        sm_score = round(max(45.0, min(98.0, sm)), 1)
+
+        # Dedicated Chip Signal Badges
+        signals = []
+        if inst_ratio >= 8.0 and inst_lots >= 50:
+            signals.append("法人偷偷吃貨")
+        if margin_diff < 0 and inst_lots >= 0:
+            signals.append("散戶退場籌碼乾淨")
+        if m400 >= 60.0 or m1000 >= 45.0:
+            signals.append("大戶集中")
+        if m1000 >= 55.0:
+            signals.append("千張大戶鎖碼")
+        if s["foreignNetLots"] > 0 and s["trustNetLots"] > 0:
+            signals.append("土洋同步買超")
+        if -5.0 <= ret20 <= 8.0 and s["changePct"] >= 0:
+            signals.append("低檔剛轉強")
+        if not signals:
+            signals.append("主力低檔卡位")
+
+        # Stage description
+        if ret20 <= 0 and pos20 <= 45:
+            stage = "低位階築底"
+        elif ret20 <= 5.0:
+            stage = "整理區蓄勢"
+        else:
+            stage = "剛突破起漲"
+
+        # Entry zone anchored to MA20 & current price
+        anchor = min(price, ma20) if ma20 > 0 else price
+        e_low = round(max(hm["low20"] * 0.99, anchor * 0.985), 2)
+        e_high = round(price * 1.01, 2)
+        if e_low > e_high:
+            e_low = round(price * 0.975, 2)
+        entry_zone = f"{e_low:.2f}~{e_high:.2f}" if price < 100 else f"{e_low:.1f}~{e_high:.1f}"
+
+        # Write chipSignals back to master stock object too
+        s["chipSignals"] = signals[:3]
+        s["ret20d"] = ret20
+
+        pick_obj = dict(s)
+        pick_obj.update({
+            "smartMoneyScore": sm_score,
+            "ret20d": ret20,
+            "pos20Pct": pos20,
+            "ma20": ma20,
+            "stage": stage,
+            "entryZone": entry_zone,
+            "chipSignals": signals[:4],
+        })
+        picks.append(pick_obj)
+
+    picks.sort(key=lambda x: (x["smartMoneyScore"], x["instVolRatio"], x["major400Pct"]), reverse=True)
+    top30 = picks[:30]
+
+    stats = {
+        "tdccDate": tdcc_date,
+        "scannedCount": len(normal_stocks),
+        "qualifiedCount": len(picks),
+        "topCount": len(top30),
+        "instAccumCount": sum(1 for x in top30 if "法人偷偷吃貨" in x["chipSignals"]),
+        "retailExitCount": sum(1 for x in top30 if x["marginDiff"] < 0),
+        "avgMajor400Pct": round(
+            sum(x["major400Pct"] for x in top30) / max(len(top30), 1), 1
+        ),
+    }
+    print(
+        f"[OK] Smart Money Radar: {len(picks)} qualified (ret20d<=10%), "
+        f"Top30 avgMajor400={stats['avgMajor400Pct']}%, instAccum={stats['instAccumCount']}, retailExit={stats['retailExitCount']}"
+    )
+    return top30, stats
+
+
 def main():
-    print("=== AlphaTW Institutional 2.0 Full-Market Data Pipeline ===")
+    print("=== AlphaTW Institutional 2.0 + Smart Money Radar Pipeline ===")
     session = requests.Session()
 
-    # 1. Global indices & TAIEX via yfinance (only 9 tickers total -> super fast)
+    # 1. Global indices & TAIEX via yfinance
     global_data, taiex, sox_pct = fetch_global_and_taiex()
 
-    # 2. Fetch all 8 TWSE & TPEx OpenAPI endpoints
-    twse_day = fetch_json_list(session, "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", "TWSE STOCK_DAY_ALL")
-    twse_pe = fetch_json_list(session, "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "TWSE BWIBBU_ALL")
-    twse_rev = fetch_json_list(session, "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "TWSE Monthly Revenue")
-    twse_ind = fetch_json_list(session, "https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "TWSE Industry Info")
+    # 2. Fetch all 8 TWSE & TPEx market/fundamental endpoints
+    twse_day = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", "TWSE STOCK_DAY_ALL") or []
+    twse_pe = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "TWSE BWIBBU_ALL") or []
+    twse_rev = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "TWSE Monthly Revenue") or []
+    twse_ind = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "TWSE Industry Info") or []
 
-    tpex_day = fetch_json_list(session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", "TPEx Daily Close")
-    tpex_pe = fetch_json_list(session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", "TPEx PE/Yield/PB")
-    tpex_rev = fetch_json_list(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue")
-    tpex_ind = fetch_json_list(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info")
+    tpex_day = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", "TPEx Daily Close") or []
+    tpex_pe = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", "TPEx PE/Yield/PB") or []
+    tpex_rev = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue") or []
+    tpex_ind = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info") or []
 
-    # 3. Build lookup maps for PE/Yield/PB, Monthly Revenue, Industry
+    # 3. Fetch Smart Money chip data (TDCC, TWSE T86/Margin, TPEx 3-Inst/Margin)
+    tdcc_map, tdcc_date = fetch_tdcc_dispersion(session)
+    inst_map, margin_map = fetch_institutional_and_margin(session)
+
+    # 4. Build lookup maps
     val_map = {}
     for row in twse_pe:
         code = str(row.get("Code", "")).strip()
@@ -569,7 +965,6 @@ def main():
             "revYoY": safe_round(row.get("營業收入-去年同月增減(%)"), 2),
             "revMoM": safe_round(row.get("營業收入-上月比較增減(%)"), 2),
             "cumRevYoY": safe_round(row.get("累計營業收入-前期比較增減(%)"), 2),
-            "revMonth": str(row.get("資料年月", "")).strip(),
         }
 
     for row in twse_ind:
@@ -582,7 +977,7 @@ def main():
         if code and code not in sector_map:
             sector_map[code] = normalize_sector(row.get("SecuritiesIndustryCode", ""))
 
-    # 4. Merge all TWSE & TPEx quotes (exclude warrants, keep normal 4-digit stocks & 00xxxx ETFs)
+    # 5. Merge all TWSE & TPEx securities
     all_stocks = []
     seen_codes = set()
     trade_date_roc = ""
@@ -601,18 +996,16 @@ def main():
         seen_codes.add(code)
         market = "ETF" if is_etf else market_origin
         prev_close = close_p - change_val
-        if prev_close > 0:
-            change_pct = round((change_val / prev_close) * 100.0, 2)
-        else:
-            change_pct = 0.0
-
-        # Guard against crazy outlier change_pct from data glitches or newly listed IPOs
+        change_pct = round((change_val / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
         if abs(change_pct) > 100:
             change_pct = 0.0
 
         vol_lots = int(round(shares / 1000.0))
         val = val_map.get(code, {})
         rev = rev_map.get(code, {})
+        tdcc = tdcc_map.get(code, {})
+        inst = inst_map.get(code, {})
+        mrg = margin_map.get(code, {})
 
         etf_cat = infer_etf_category(code, name) if is_etf else ""
         sector = "ETF" if is_etf else sector_map.get(code, "其他")
@@ -621,11 +1014,14 @@ def main():
         if is_etf and div_yield <= 0 and code in ETF_META_MAP:
             div_yield = ETF_META_MAP[code]["yield"]
 
+        inst_net = inst.get("instNetLots", 0)
+        inst_vol_ratio = round((inst_net / max(vol_lots, 1)) * 100.0, 1) if vol_lots > 0 else 0.0
+
         base_item = {
             "code": code,
             "name": name,
             "market": market,
-            "exchange": market_origin,  # 上市 or 上櫃 (needed for .TW vs .TWO)
+            "exchange": market_origin,
             "sector": sector,
             "etfCategory": etf_cat,
             "price": round(close_p, 2),
@@ -635,7 +1031,7 @@ def main():
             "change": round(change_val, 2),
             "changePct": change_pct,
             "volLots": vol_lots,
-            "tradeValue": round(trade_value / 1e8, 3),  # in 億元
+            "tradeValue": round(trade_value / 1e8, 3),
             "pe": val.get("pe", 0.0),
             "pb": val.get("pb", 0.0),
             "yield": round(div_yield, 2),
@@ -643,11 +1039,21 @@ def main():
             "revYoY": rev.get("revYoY", 0.0),
             "revMoM": rev.get("revMoM", 0.0),
             "cumRevYoY": rev.get("cumRevYoY", 0.0),
+            # Smart Money chip metrics
+            "major400Pct": tdcc.get("major400Pct", 0.0),
+            "major1000Pct": tdcc.get("major1000Pct", 0.0),
+            "shareholders": tdcc.get("shareholders", 0),
+            "instNetLots": inst_net,
+            "foreignNetLots": inst.get("foreignNetLots", 0),
+            "trustNetLots": inst.get("trustNetLots", 0),
+            "instVolRatio": inst_vol_ratio,
+            "marginDiff": mrg.get("marginDiff", 0),
+            "shortDiff": mrg.get("shortDiff", 0),
+            "chipSignals": [],
         }
 
         scored = score_security(base_item, sox_pct)
         base_item.update(scored)
-        # Drop internal helper 'dps' from final compact output
         base_item.pop("dps", None)
         all_stocks.append(base_item)
 
@@ -681,10 +1087,13 @@ def main():
 
     print(f"[OK] Total merged Taiwan securities: {len(all_stocks)}")
 
-    # 5. Market Breadth Statistics
     normal_stocks = [s for s in all_stocks if s["market"] != "ETF"]
     etf_stocks = [s for s in all_stocks if s["market"] == "ETF"]
 
+    # 6. Smart Money Radar (TDCC + 3-Inst + Margin + verified 20d low-base)
+    smart_money_picks, smart_money_stats = build_smart_money_radar(normal_stocks, tdcc_date)
+
+    # 7. Market Breadth
     up_cnt = sum(1 for s in all_stocks if s["change"] > 0)
     down_cnt = sum(1 for s in all_stocks if s["change"] < 0)
     flat_cnt = len(all_stocks) - up_cnt - down_cnt
@@ -706,7 +1115,7 @@ def main():
         "totalTradeValueBillion": total_tv_billion,
     }
 
-    # 6. Sector Heatmap (Normal stocks grouped by industry)
+    # 8. Sector Heatmap
     sector_groups = defaultdict(list)
     for s in normal_stocks:
         sector_groups[s["sector"]].append(s)
@@ -738,8 +1147,7 @@ def main():
     sector_heatmap.sort(key=lambda x: x["tradeValueBillion"], reverse=True)
     sector_heatmap = sector_heatmap[:24]
 
-    # 7. Four Curated Institutional Lists (25~30 items each)
-    # (A) AI Alpha Strong Buy List
+    # 9. Four Curated Lists
     alpha_candidates = [
         s for s in normal_stocks
         if s["volLots"] >= 500 and s["price"] >= 15 and s["revYoY"] > 0
@@ -752,7 +1160,6 @@ def main():
         reverse=True,
     )[:30]
 
-    # (B) Hidden Gems (Value + High Growth Dark Horses)
     gem_candidates = [
         s for s in normal_stocks
         if s["revYoY"] > 15 and 8 <= s["pe"] <= 22 and (s["pb"] <= 0 or s["pb"] <= 4.5) and s["volLots"] >= 100
@@ -777,7 +1184,6 @@ def main():
         item_copy["tags"] = gem_tags[:4]
         hidden_gems.append(item_copy)
 
-    # (C) Dividend Vault (High-Yield Cash Cows: Quality Stocks + High-Dividend ETFs)
     div_stock_candidates = [
         s for s in normal_stocks
         if 5.0 <= s["yield"] <= 14.5 and 5.0 <= s["pe"] < 20 and s["revYoY"] >= -15 and s["volLots"] >= 150
@@ -797,7 +1203,6 @@ def main():
     )[:8]
     dividend_vault = sorted(div_pool, key=lambda x: (x["dividendScore"], x["yield"]), reverse=True)[:30]
 
-    # (D) Hot Taiwan ETFs (Balanced across Market Cap, High Dividend, Tech/Semi, Bonds)
     etf_by_cat = defaultdict(list)
     for e in etf_stocks:
         etf_by_cat[e.get("etfCategory", "主題型")].append(e)
@@ -808,19 +1213,14 @@ def main():
     for cat, quota in (("市值型", 7), ("高股息", 9), ("科技半導體", 7), ("債券型", 7)):
         for e in etf_by_cat.get(cat, [])[:quota]:
             hot_etfs_map[e["code"]] = e
-    # Fill up to 30 by highest tradeValue if needed
     for e in sorted(etf_stocks, key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True):
         if len(hot_etfs_map) >= 30:
             break
         hot_etfs_map.setdefault(e["code"], e)
     hot_etfs = sorted(hot_etfs_map.values(), key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True)[:30]
 
-    # Sort all_stocks by totalScore desc, then tradeValue desc
     all_stocks.sort(key=lambda x: (x["totalScore"], x["tradeValue"]), reverse=True)
-
     updated_at = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S (台灣時間)")
-
-    # Build sector list for screener dropdown
     all_sectors = sorted({s["sector"] for s in all_stocks if s["sector"]})
 
     market_summary = {
@@ -831,6 +1231,8 @@ def main():
         "breadth": breadth,
         "sectorHeatmap": sector_heatmap,
         "sectors": all_sectors,
+        "smartMoneyStats": smart_money_stats,
+        "smartMoneyPicks": smart_money_picks,
         "picks": {
             "alphaBuy": alpha_buy,
             "hiddenGems": hidden_gems,
@@ -839,7 +1241,6 @@ def main():
         },
     }
 
-    # Compact array for all_stocks.json (keeps all required fields while minimizing payload)
     compact_stocks = [
         {
             "code": s["code"],
@@ -865,6 +1266,16 @@ def main():
             "momentumScore": s["momentumScore"],
             "rating": s["rating"],
             "tags": s["tags"],
+            "major400Pct": s["major400Pct"],
+            "major1000Pct": s["major1000Pct"],
+            "shareholders": s["shareholders"],
+            "instNetLots": s["instNetLots"],
+            "foreignNetLots": s["foreignNetLots"],
+            "trustNetLots": s["trustNetLots"],
+            "instVolRatio": s["instVolRatio"],
+            "marginDiff": s["marginDiff"],
+            "shortDiff": s["shortDiff"],
+            "chipSignals": s["chipSignals"],
         }
         for s in all_stocks
     ]
@@ -885,14 +1296,6 @@ def main():
     all_kb = os.path.getsize("data/all_stocks.json") / 1024
     print(f"[DONE] data/market_summary.json ({summary_kb:.1f} KB)")
     print(f"[DONE] data/all_stocks.json ({all_kb:.1f} KB, {len(compact_stocks)} stocks)")
-    print(
-        f"  Listed={breadth['listedCount']}, OTC={breadth['otcCount']}, ETF={breadth['etfCount']} | "
-        f"Up={breadth['up']}, Down={breadth['down']}, LimitUp={breadth['limitUp']}, LimitDown={breadth['limitDown']}"
-    )
-    print(
-        f"  Lists -> alphaBuy:{len(alpha_buy)}, hiddenGems:{len(hidden_gems)}, "
-        f"dividendVault:{len(dividend_vault)}, hotEtfs:{len(hot_etfs)}, sectors:{len(sector_heatmap)}"
-    )
 
 
 if __name__ == "__main__":
