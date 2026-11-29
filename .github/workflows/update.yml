@@ -25,13 +25,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run market data script
+      - name: Run full-market Taiwan & Global stock pipeline
         run: python scripts/update_stocks.py
 
-      - name: Commit and push updated JSON
+      - name: Commit and push updated JSON files
         run: |
           git config user.name "AlphaTW Bot"
           git config user.email "bot@alphatw.local"
-          git add data/market_data.json
-          git diff --staged --quiet || git commit -m "chore: update market data [skip ci]"
+          git add data/*.json
+          git diff --staged --quiet || git commit -m "chore: update full Taiwan & global market data"
           git push

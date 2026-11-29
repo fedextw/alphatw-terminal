@@ -1,249 +1,846 @@
 <!DOCTYPE html>
-<html lang="zh-Hant" class="dark">
+<html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AlphaTW 智選台股終端 | 雲端即時版</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <style>
-    body { background-color: #0b0f19; color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; }
-    .tw-up { color: #ef4444; }
-    .tw-down { color: #22c55e; }
-    .card { background: #111827; border: 1px solid #1f2937; border-radius: 12px; }
-  </style>
+  <title>AlphaTW 機構級台股量化終端 2.0 | 全台 2,300+ 上市櫃與 ETF 即時診斷</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
 </head>
-<body class="min-h-screen p-4 md:p-6">
-  <div class="max-w-7xl mx-auto space-y-6">
-    <header class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-gray-800 pb-4">
-      <div>
-        <h1 class="text-2xl font-bold tracking-tight text-white">AlphaTW 智選台股終端</h1>
-        <p id="updatedAt" class="text-xs text-gray-400 mt-1">載入最新雲端數據中...</p>
+<body>
+  <!-- Global Market Ticker Marquee -->
+  <div class="ticker-strip">
+    <div class="ticker-label">
+      <span class="live-dot"></span>
+      <span>LIVE MARKET</span>
+    </div>
+    <div class="ticker-track-wrap">
+      <div id="tickerTrack" class="ticker-track">
+        <span class="ticker-item text-muted">載入全球與台股即時行情中...</span>
       </div>
-      <div class="flex items-center gap-3">
-        <span id="taiexBadge" class="px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-sm font-semibold">加權指數 --</span>
-        <button onclick="loadData()" class="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg">重新整理</button>
-      </div>
-    </header>
-
-    <section>
-      <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">全球市場即時脈動</h2>
-      <div id="globalGrid" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3"></div>
-    </section>
-
-    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <div class="card p-4 lg:col-span-1">
-        <h2 class="text-base font-semibold text-white mb-3">加權指數近期走勢 (MA5 / MA20)</h2>
-        <canvas id="taiexChart" height="220"></canvas>
-      </div>
-
-      <div class="card p-4 lg:col-span-2 overflow-x-auto">
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h2 class="text-base font-semibold text-white">全方位評分買進名單（點擊個股查看 360° 分析）</h2>
-          <select id="ratingFilter" onchange="renderTable()" class="bg-gray-900 border border-gray-700 text-sm rounded-lg px-3 py-1">
-            <option value="ALL">全部評級</option>
-            <option value="強力買進">強力買進</option>
-            <option value="逢低買進">逢低買進</option>
-            <option value="區間持有">區間持有</option>
-          </select>
-        </div>
-        <table class="w-full text-sm text-left">
-          <thead class="text-xs text-gray-400 border-b border-gray-800">
-            <tr>
-              <th class="py-2">標的</th>
-              <th class="py-2 text-right">現價</th>
-              <th class="py-2 text-right">漲跌幅</th>
-              <th class="py-2 text-right">本益比 / 殖利率</th>
-              <th class="py-2 text-center">量化總分</th>
-              <th class="py-2 text-center">建議評級</th>
-              <th class="py-2 text-right">建議買進區間</th>
-            </tr>
-          </thead>
-          <tbody id="stockTableBody" class="divide-y divide-gray-800"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section id="detailSection" class="card p-5 hidden">
-      <div class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-800 pb-4 mb-4">
-        <div>
-          <span id="detailSector" class="text-xs px-2 py-0.5 rounded bg-blue-900/50 text-blue-300"></span>
-          <h2 id="detailTitle" class="text-xl font-bold text-white mt-1"></h2>
-          <p id="detailTheme" class="text-sm text-gray-400"></p>
-        </div>
-        <div class="grid grid-cols-3 gap-4 text-right text-sm">
-          <div><div class="text-gray-400 text-xs">目標價</div><div id="detailTarget" class="font-bold tw-up"></div></div>
-          <div><div class="text-gray-400 text-xs">停損點</div><div id="detailStop" class="font-bold tw-down"></div></div>
-          <div><div class="text-gray-400 text-xs">風報比</div><div id="detailRR" class="font-bold text-amber-400"></div></div>
-        </div>
-      </div>
-      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div class="lg:col-span-2">
-          <h3 class="text-sm font-medium text-gray-300 mb-2">近 20 日股價與均線趨勢</h3>
-          <canvas id="stockChart" height="140"></canvas>
-        </div>
-        <div>
-          <h3 class="text-sm font-medium text-gray-300 mb-2">五維度量化評分雷達</h3>
-          <canvas id="radarChart" height="200"></canvas>
-        </div>
-      </div>
-    </section>
-
-    <section class="card p-5">
-      <h2 class="text-base font-semibold text-white mb-2">Gemini AI 即時股市分析師</h2>
-      <p class="text-xs text-gray-400 mb-3">系統會自動帶入上方最新抓取的全球與台股數據供 AI 深度研判。</p>
-      <div class="flex gap-2">
-        <input id="aiInput" type="text" placeholder="例如：根據今天費半與台積電的技術面，現在適合分批進場嗎？"
-          class="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500" />
-        <button onclick="askAI()" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium rounded-lg">送出分析</button>
-      </div>
-      <div id="aiOutput" class="mt-4 text-sm text-gray-200 whitespace-pre-wrap leading-relaxed hidden bg-gray-900/70 p-4 rounded-lg border border-gray-800"></div>
-    </section>
+    </div>
   </div>
 
-  <script>
-    let marketData = null;
-    let taiexChartInst = null, stockChartInst = null, radarChartInst = null;
-
-    const colorCls = (v) => (v > 0 ? "tw-up" : v < 0 ? "tw-down" : "text-gray-300");
-    const sign = (v) => (v > 0 ? "+" : "");
-
-    async function loadData() {
-      try {
-        const res = await fetch(`./data/market_data.json?t=${Date.now()}`);
-        if (!res.ok) throw new Error("無法讀取 data/market_data.json");
-        marketData = await res.json();
-        document.getElementById("updatedAt").textContent = `最後更新：${marketData.updatedAt}`;
-
-        const t = marketData.taiex;
-        document.getElementById("taiexBadge").innerHTML =
-          `加權指數 ${t.price.toLocaleString()} <span class="${colorCls(t.change)} ml-1">${sign(t.change)}${t.change} (${sign(t.changePct)}${t.changePct}%)</span>`;
-
-        renderGlobal();
-        renderTaiexChart();
-        renderTable();
-        if (marketData.stocks.length > 0) selectStock(marketData.stocks[0].code);
-      } catch (e) {
-        document.getElementById("updatedAt").textContent = `載入提示：${e.message}`;
-      }
-    }
-
-    function renderGlobal() {
-      const el = document.getElementById("globalGrid");
-      el.innerHTML = marketData.globalMarkets.map(g => `
-        <div class="card p-3">
-          <div class="text-xs text-gray-400 truncate">${g.name}</div>
-          <div class="text-base font-bold text-white mt-1">${g.price.toLocaleString()}</div>
-          <div class="text-xs font-medium ${colorCls(g.changePct)}">${sign(g.changePct)}${g.changePct}%</div>
+  <!-- Top Command Bar -->
+  <header class="topbar">
+    <div class="brand-block">
+      <div class="brand-logo">αT</div>
+      <div>
+        <div class="brand-title">
+          AlphaTW 終端 <span class="pro-badge">PRO 2.0</span>
         </div>
-      `).join("");
-    }
+        <div class="brand-sub" id="topbarSubtitle">全台上市櫃與 ETF 量化引擎</div>
+      </div>
+    </div>
 
-    function renderTaiexChart() {
-      const ctx = document.getElementById("taiexChart").getContext("2d");
-      if (taiexChartInst) taiexChartInst.destroy();
-      const h = marketData.taiex.history;
-      taiexChartInst = new Chart(ctx, {
-        type: "line",
-        data: {
-          labels: h.map(x => x.date),
-          datasets: [
-            { label: "加權指數", data: h.map(x => x.close), borderColor: "#60a5fa", tension: 0.2, pointRadius: 2 },
-            { label: "MA5", data: h.map(x => x.ma5), borderColor: "#f59e0b", borderDash: [4, 4], pointRadius: 0 },
-            { label: "MA20", data: h.map(x => x.ma20), borderColor: "#a855f7", pointRadius: 0 }
-          ]
-        },
-        options: { plugins: { legend: { labels: { color: "#9ca3af" } } }, scales: { x: { ticks: { color: "#9ca3af" } }, y: { ticks: { color: "#9ca3af" } } } }
-      });
-    }
+    <div class="omni-search-wrap">
+      <button id="openSearchBtn" class="omni-search-btn" type="button">
+        <i data-lucide="search" style="width:15px;height:15px;color:#38bdf8;"></i>
+        <span>搜尋全台 2,300+ 檔台股代號、股名或產業（如 2330、台積電、00878）...</span>
+        <span class="kbd-badge">Ctrl K</span>
+      </button>
+    </div>
 
-    function renderTable() {
-      const filter = document.getElementById("ratingFilter").value;
-      const list = marketData.stocks.filter(s => filter === "ALL" || s.rating === filter);
-      document.getElementById("stockTableBody").innerHTML = list.map(s => `
-        <tr onclick="selectStock('${s.code}')" class="hover:bg-gray-800/60 cursor-pointer transition">
-          <td class="py-3 font-medium text-white">${s.code} ${s.name}<div class="text-xs text-gray-400">${s.sector}</div></td>
-          <td class="py-3 text-right font-semibold text-white">${s.price}</td>
-          <td class="py-3 text-right font-medium ${colorCls(s.changePct)}">${sign(s.changePct)}${s.changePct}%</td>
-          <td class="py-3 text-right text-gray-300">${s.pe || "--"}x / ${s.yield || "--"}%</td>
-          <td class="py-3 text-center font-bold text-blue-400">${s.totalScore}</td>
-          <td class="py-3 text-center"><span class="px-2 py-0.5 text-xs rounded ${s.rating.includes('買進') ? 'bg-red-900/50 text-red-300' : 'bg-gray-800 text-gray-300'}">${s.rating}</span></td>
-          <td class="py-3 text-right text-gray-300">${s.strategy.buyZone}</td>
-        </tr>
-      `).join("");
-    }
+    <div class="topbar-actions">
+      <div class="status-pill">
+        <i data-lucide="clock" style="width:13px;height:13px;color:#38bdf8;"></i>
+        <span id="updatedAtText" class="mono">同步中...</span>
+      </div>
+      <button id="openGlobalAiBtn" class="btn btn-ai" type="button">
+        <i data-lucide="sparkles" style="width:15px;height:15px;"></i>
+        <span>AI 策略師</span>
+      </button>
+    </div>
+  </header>
 
-    function selectStock(code) {
-      const s = marketData.stocks.find(x => x.code === code);
-      if (!s) return;
-      document.getElementById("detailSection").classList.remove("hidden");
-      document.getElementById("detailSector").textContent = s.sector;
-      document.getElementById("detailTitle").textContent = `${s.code} ${s.name} — ${s.price} (${sign(s.changePct)}${s.changePct}%)`;
-      document.getElementById("detailTheme").textContent = `${s.theme} ｜ RSI(14): ${s.rsi} ｜ 量比: ${s.volRatio}x`;
-      document.getElementById("detailTarget").textContent = s.strategy.targetPrice;
-      document.getElementById("detailStop").textContent = s.strategy.stopLoss;
-      document.getElementById("detailRR").textContent = `${s.strategy.rrRatio} : 1`;
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar (Bottom Nav on Mobile) -->
+    <nav class="sidebar" aria-label="主導覽">
+      <div class="nav-section-label">市場戰情與選股</div>
+      <button class="nav-item active" data-view="dashboard" type="button">
+        <i data-lucide="layout-dashboard" style="width:17px;height:17px;"></i>
+        <span>戰情總覽</span>
+      </button>
+      <button class="nav-item" data-view="alpha" type="button">
+        <i data-lucide="flame" style="width:17px;height:17px;"></i>
+        <span>資優與強勢選股</span>
+        <span class="nav-badge" id="navAlphaCount">60</span>
+      </button>
+      <button class="nav-item" data-view="dividend" type="button">
+        <i data-lucide="piggy-bank" style="width:17px;height:17px;"></i>
+        <span>存股領息與 ETF</span>
+      </button>
+      <button class="nav-item" data-view="screener" type="button">
+        <i data-lucide="sliders-horizontal" style="width:17px;height:17px;"></i>
+        <span>全台選股器</span>
+        <span class="nav-badge" id="navTotalCount">2.3K</span>
+      </button>
 
-      const ctx1 = document.getElementById("stockChart").getContext("2d");
-      if (stockChartInst) stockChartInst.destroy();
-      stockChartInst = new Chart(ctx1, {
-        type: "line",
-        data: {
-          labels: s.history.map(x => x.date),
-          datasets: [
-            { label: "收盤價", data: s.history.map(x => x.close), borderColor: "#ef4444", tension: 0.2 },
-            { label: "MA5", data: s.history.map(x => x.ma5), borderColor: "#f59e0b", pointRadius: 0 },
-            { label: "MA20", data: s.history.map(x => x.ma20), borderColor: "#38bdf8", pointRadius: 0 }
-          ]
-        },
-        options: { plugins: { legend: { labels: { color: "#9ca3af" } } }, scales: { x: { ticks: { color: "#9ca3af" } }, y: { ticks: { color: "#9ca3af" } } } }
-      });
+      <div class="nav-section-label">個股與投組</div>
+      <button class="nav-item" data-view="deepdive" type="button">
+        <i data-lucide="candlestick-chart" style="width:17px;height:17px;"></i>
+        <span>個股 360° 診斷</span>
+      </button>
+      <button class="nav-item" data-view="portfolio" type="button">
+        <i data-lucide="briefcase" style="width:17px;height:17px;"></i>
+        <span>自選與資金配置</span>
+        <span class="nav-badge" id="navWatchCount">0</span>
+      </button>
 
-      const ctx2 = document.getElementById("radarChart").getContext("2d");
-      if (radarChartInst) radarChartInst.destroy();
-      radarChartInst = new Chart(ctx2, {
-        type: "radar",
-        data: {
-          labels: ["基本面", "技術面", "量價動能", "全球聯動", "防禦穩定"],
-          datasets: [{
-            label: "五維評分",
-            data: [s.scores.fundamental, s.scores.technical, s.scores.momentum, s.scores.global, s.scores.risk],
-            backgroundColor: "rgba(59,130,246,0.25)",
-            borderColor: "#3b82f6"
-          }]
-        },
-        options: { scales: { r: { min: 0, max: 100, ticks: { display: false }, pointLabels: { color: "#cbd5e1" }, grid: { color: "#334155" } } }, plugins: { legend: { display: false } } }
-      });
-    }
+      <div class="sidebar-footer">
+        <div style="color:#cbd5e1;font-weight:600;margin-bottom:4px;">資料來源與排程</div>
+        TWSE 證交所 + TPEx 櫃買中心官方 OpenAPI，盤中每 15 分鐘自動更新。投資有風險，數據僅供研究參考。
+      </div>
+    </nav>
 
-    async function askAI() {
-      const prompt = document.getElementById("aiInput").value.trim();
-      if (!prompt) return;
-      const out = document.getElementById("aiOutput");
-      out.classList.remove("hidden");
-      out.textContent = "AI 正在結合最新全球與台股數據分析中...";
-      try {
-        const res = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt,
-            marketContext: marketData ? {
-              updatedAt: marketData.updatedAt,
-              taiex: marketData.taiex.price,
-              global: marketData.globalMarkets,
-              topStocks: marketData.stocks.map(s => ({ code: s.code, name: s.name, price: s.price, score: s.totalScore, rating: s.rating, rsi: s.rsi }))
-            } : {}
-          })
-        });
-        const data = await res.json();
-        out.textContent = data.reply || data.error || "分析失敗";
-      } catch (e) {
-        out.textContent = `連線錯誤：${e.message}`;
-      }
-    }
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- ==================== VIEW 1: DASHBOARD ==================== -->
+      <section id="view-dashboard" class="view-panel active">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="activity" style="width:22px;height:22px;color:#38bdf8;"></i>
+              全市場戰情總覽
+            </h1>
+            <p class="page-desc">整合全球 8 大總經指標、台股加權指數 K 線、上市櫃騰落溫度計與 24 大產業資金熱力圖</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-ghost btn-sm" onclick="switchView('alpha')">
+              <i data-lucide="zap" style="width:14px;height:14px;color:#f59e0b;"></i> 查看今日強勢買進榜
+            </button>
+            <button class="btn btn-primary btn-sm" onclick="switchView('screener')">
+              <i data-lucide="filter" style="width:14px;height:14px;"></i> 全台 2,300+ 選股器
+            </button>
+          </div>
+        </div>
 
-    loadData();
-  </script>
+        <!-- 8 Global Macro Cards -->
+        <div id="globalMacroGrid" class="macro-grid"></div>
+
+        <!-- TAIEX Chart + Market Breadth -->
+        <div class="grid grid-dash" style="margin-bottom:16px;">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">
+                  <span>台灣加權指數 TAIEX (^TWII)</span>
+                  <span id="taiexPriceBadge" class="mono" style="font-size:18px;font-weight:800;">--</span>
+                  <span id="taiexChgBadge" class="badge badge-muted mono">--</span>
+                </div>
+                <div class="card-subtitle">近 6 個月互動日 K 線 · 支援滾輪縮放、拖曳與十字線查價</div>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span class="badge badge-gold mono">MA5</span>
+                <span class="badge badge-accent mono">MA20</span>
+                <span class="badge" style="background:rgba(168,85,247,0.16);color:#d8b4fe;border:1px solid rgba(168,85,247,0.35);">MA60</span>
+                <button class="btn btn-ghost btn-sm" id="taiexFitBtn" type="button">重設縮放</button>
+              </div>
+            </div>
+            <div class="tv-chart-box" id="taiexChartBox">
+              <div class="chart-legend-bar mono" id="taiexLegend">載入加權指數 K 線...</div>
+            </div>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;">
+            <div>
+              <div class="card-header">
+                <div>
+                  <div class="card-title">
+                    <i data-lucide="gauge" style="width:17px;height:17px;color:#f43f5e;"></i>
+                    多空騰落溫度計
+                  </div>
+                  <div class="card-subtitle" id="breadthSub">全市場上市、上櫃與 ETF 統計</div>
+                </div>
+                <span id="sentimentBadge" class="badge badge-accent">--</span>
+              </div>
+
+              <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:4px;">
+                <span class="text-up mono" id="breadthUpLabel">上漲 --</span>
+                <span class="text-muted mono" id="breadthFlatLabel">平盤 --</span>
+                <span class="text-down mono" id="breadthDownLabel">下跌 --</span>
+              </div>
+              <div class="breadth-bar">
+                <div id="breadthBarUp" class="breadth-up" style="width:33%"></div>
+                <div id="breadthBarFlat" class="breadth-flat" style="width:34%"></div>
+                <div id="breadthBarDown" class="breadth-down" style="width:33%"></div>
+              </div>
+
+              <div class="breadth-stats">
+                <div class="stat-box">
+                  <div class="stat-label">漲停家數</div>
+                  <div class="stat-val mono text-up" id="statLimitUp">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">跌停家數</div>
+                  <div class="stat-val mono text-down" id="statLimitDown">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">總成交金額</div>
+                  <div class="stat-val mono text-accent" id="statTurnover">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">上市個股</div>
+                  <div class="stat-val mono" id="statListed">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">上櫃個股</div>
+                  <div class="stat-val mono" id="statOtc">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">台股 ETF</div>
+                  <div class="stat-val mono text-gold" id="statEtf">--</div>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+              <div style="font-size:12px;font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;">
+                <span>今日 AI 強勢買進 Top 5</span>
+                <a href="javascript:void(0)" onclick="switchView('alpha')" style="color:var(--accent);text-decoration:none;font-size:11.5px;">全部 30 檔 →</a>
+              </div>
+              <div id="dashTop5List" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sector Heatmap -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">
+                <i data-lucide="grid-2x2" style="width:17px;height:17px;color:#38bdf8;"></i>
+                台股 24 大產業資金流向熱力圖（Sector Heatmap）
+              </div>
+              <div class="card-subtitle">依產業總成交比重排序，顏色深淺代表類股平均漲跌幅（紅漲綠跌）· 點擊任一產業立即篩選該類股全部標的</div>
+            </div>
+            <div style="display:flex;gap:8px;font-size:11.5px;align-items:center;">
+              <span class="badge badge-up">紅：多方強勢</span>
+              <span class="badge badge-down">綠：空方弱勢</span>
+            </div>
+          </div>
+          <div id="sectorHeatmapGrid" class="heatmap-grid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: ALPHA PICKS ==================== -->
+      <section id="view-alpha" class="view-panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="flame" style="width:22px;height:22px;color:#f43f5e;"></i>
+              潛在資優與 AI 強勢選股
+            </h1>
+            <p class="page-desc">從全台 2,300+ 檔上市櫃個股中，透過量化模型每日自動汰弱留強篩出核心多頭與低估價值黑馬</p>
+          </div>
+          <div class="seg-tabs" id="alphaTabs">
+            <button class="seg-tab active" data-alpha-tab="alphaBuy" type="button">
+              <i data-lucide="rocket" style="width:14px;height:14px;"></i> AI 強勢買進榜 (30)
+            </button>
+            <button class="seg-tab" data-alpha-tab="hiddenGems" type="button">
+              <i data-lucide="gem" style="width:14px;height:14px;"></i> 潛在資優黑馬 (30)
+            </button>
+            <button class="seg-tab" data-alpha-tab="hotEtfs" type="button">
+              <i data-lucide="layers" style="width:14px;height:14px;"></i> 熱門 ETF 排行 (30)
+            </button>
+          </div>
+        </div>
+
+        <div id="alphaBannerInfo" class="card" style="margin-bottom:16px;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div id="alphaDescText" style="font-size:13px;color:var(--text-secondary);"></div>
+          <span class="badge badge-accent">點擊任一卡片或列表可立即開啟 360° K 線診斷</span>
+        </div>
+
+        <!-- Top 6 Spotlight Cards -->
+        <div id="alphaCardsGrid" class="grid grid-3" style="margin-bottom:18px;"></div>
+
+        <!-- Complete 30-Stock Institutional Table -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title" id="alphaTableTitle">完整精選清單 (Top 30)</div>
+            <div class="card-subtitle">建議區間與目標價為基準量化推算，點擊個股後將即時以 6 個月日 K 與 ATR 重新精算</div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="center" style="width:40px;">自選</th>
+                  <th class="left">代號 / 名稱</th>
+                  <th class="left">市場 / 產業</th>
+                  <th>現價</th>
+                  <th>漲跌幅</th>
+                  <th>成交張數</th>
+                  <th>本益比 PE</th>
+                  <th>殖利率</th>
+                  <th>營收 YoY</th>
+                  <th>量化總分</th>
+                  <th>建議買進區間</th>
+                  <th>波段目標 / 風報比</th>
+                </tr>
+              </thead>
+              <tbody id="alphaTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: DIVIDEND VAULT & ETF ==================== -->
+      <section id="view-dividend" class="view-panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="piggy-bank" style="width:22px;height:22px;color:#f59e0b;"></i>
+              優質存股推薦與領息試算
+            </h1>
+            <p class="page-desc">嚴選高現金殖利率績優股（殖利率 ≥ 5%、本益比 &lt; 20）與熱門高息／債券 ETF，內建存股現金流模擬器</p>
+          </div>
+          <div class="seg-tabs" id="divModeTabs">
+            <button class="seg-tab active" data-div-mode="target" type="button">目標月領息試算</button>
+            <button class="seg-tab" data-div-mode="capital" type="button">投入本金試算</button>
+          </div>
+        </div>
+
+        <!-- Cashflow Simulator Card -->
+        <div class="card" style="margin-bottom:18px;border-color:rgba(245,158,11,0.32);">
+          <div class="card-header">
+            <div>
+              <div class="card-title">
+                <i data-lucide="calculator" style="width:17px;height:17px;color:#f59e0b;"></i>
+                互動式存股現金流模擬器
+              </div>
+              <div class="card-subtitle">勾選下方清單中的任意高息股或 ETF（已預設精選 3 檔），即時試算所需本金、張數與每月被動收入</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="badge badge-gold mono" id="simSelectedCount">已勾選 0 檔</span>
+              <button class="btn btn-ghost btn-sm" id="simResetBtn" type="button">恢復預設組合</button>
+            </div>
+          </div>
+
+          <div class="grid grid-2" style="align-items:start;">
+            <div>
+              <!-- Mode 1: Target Monthly Income -->
+              <div id="simTargetInputs" class="filter-bar">
+                <div class="field" style="flex:1;min-width:180px;">
+                  <label>目標每月領息金額（新台幣）</label>
+                  <input id="simTargetMonthly" type="number" class="input mono" value="30000" min="1000" step="5000" />
+                </div>
+                <div class="field">
+                  <label>快速設定</label>
+                  <div style="display:flex;gap:6px;">
+                    <button class="chip" type="button" onclick="setSimMonthly(10000)">1萬/月</button>
+                    <button class="chip" type="button" onclick="setSimMonthly(30000)">3萬/月</button>
+                    <button class="chip" type="button" onclick="setSimMonthly(50000)">5萬/月</button>
+                    <button class="chip" type="button" onclick="setSimMonthly(100000)">10萬/月</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mode 2: Lump Sum + Monthly DCA -->
+              <div id="simCapitalInputs" class="filter-bar" style="display:none;">
+                <div class="field" style="flex:1;min-width:140px;">
+                  <label>單筆初始投入本金（元）</label>
+                  <input id="simLumpSum" type="number" class="input mono" value="1000000" min="0" step="100000" />
+                </div>
+                <div class="field" style="flex:1;min-width:140px;">
+                  <label>每月定期定額（元）</label>
+                  <input id="simMonthlyDca" type="number" class="input mono" value="15000" min="0" step="5000" />
+                </div>
+                <div class="field" style="width:110px;">
+                  <label>存股年數</label>
+                  <select id="simYears" class="select mono">
+                    <option value="1">1 年（現領）</option>
+                    <option value="3">3 年複利</option>
+                    <option value="5" selected>5 年複利</option>
+                    <option value="10">10 年複利</option>
+                    <option value="15">15 年複利</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Simulator Output KPIs -->
+              <div class="grid grid-2" style="gap:10px;margin-top:8px;">
+                <div class="stat-box">
+                  <div class="stat-label" id="simKpi1Label">預估所需總投入本金</div>
+                  <div class="stat-val mono text-accent" id="simKpi1Val">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">組合平均現金殖利率</div>
+                  <div class="stat-val mono text-gold" id="simAvgYield">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">預估年領總股息</div>
+                  <div class="stat-val mono text-up" id="simAnnualDiv">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">平均每月領息現金流</div>
+                  <div class="stat-val mono text-up" id="simMonthlyDiv">--</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Selected Basket Breakdown -->
+            <div style="background:rgba(7,11,20,0.65);border:1px solid var(--border-subtle);border-radius:10px;padding:12px;">
+              <div style="font-size:12.5px;font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;">
+                <span>已選存股標的分配明細（等權配置）</span>
+                <span class="text-muted mono" style="font-size:11px;">預估張數 / 年領股息</span>
+              </div>
+              <div id="simBasketList" style="display:flex;flex-direction:column;gap:7px;max-height:210px;overflow-y:auto;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dividend Vault & Hot ETF Tables -->
+        <div class="card">
+          <div class="card-header">
+            <div class="seg-tabs" id="divListTabs">
+              <button class="seg-tab active" data-div-list="dividendVault" type="button">高息金牛存股榜 (30)</button>
+              <button class="seg-tab" data-div-list="hotEtfs" type="button">熱門台股 ETF 專區 (30)</button>
+            </div>
+            <div id="etfCatChips" class="chip-row" style="margin-bottom:0;display:none;">
+              <button class="chip active" data-etf-cat="ALL" type="button">全部 ETF</button>
+              <button class="chip" data-etf-cat="市值型" type="button">市值型</button>
+              <button class="chip" data-etf-cat="高股息" type="button">高股息</button>
+              <button class="chip" data-etf-cat="科技半導體" type="button">科技半導體</button>
+              <button class="chip" data-etf-cat="債券型" type="button">債券型</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="center" style="width:44px;">試算</th>
+                  <th class="center" style="width:40px;">自選</th>
+                  <th class="left">代號 / 名稱</th>
+                  <th class="left">市場 / 分類</th>
+                  <th>現價</th>
+                  <th>漲跌幅</th>
+                  <th>現金殖利率</th>
+                  <th>預估每股配息</th>
+                  <th>本益比 PE</th>
+                  <th>營收 YoY</th>
+                  <th>存股防禦分</th>
+                </tr>
+              </thead>
+              <tbody id="dividendTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: FULL MARKET SCREENER ==================== -->
+      <section id="view-screener" class="view-panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="sliders-horizontal" style="width:22px;height:22px;color:#38bdf8;"></i>
+              全台 2,300+ 上市櫃與 ETF 量化選股器
+            </h1>
+            <p class="page-desc">即時篩選全台灣上市、上櫃普通股與 ETF，支援多條件過濾、欄位排序與一鍵進入深度 K 線診斷</p>
+          </div>
+          <span class="badge badge-accent mono" id="screenerResultCount">符合條件：-- 檔</span>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <!-- Preset Quick Filters -->
+          <div class="chip-row">
+            <button class="chip" type="button" onclick="applyScreenerPreset('smallcap')">小資銅板成長 (&lt;50元 &amp; YoY&gt;0)</button>
+            <button class="chip" type="button" onclick="applyScreenerPreset('highyield')">高息穩健 (殖利率≥5% &amp; PE≤18)</button>
+            <button class="chip" type="button" onclick="applyScreenerPreset('growth')">營收大爆發 (YoY≥30%)</button>
+            <button class="chip" type="button" onclick="applyScreenerPreset('value')">低估黑馬 (PE≤15 &amp; PB≤1.5)</button>
+            <button class="chip" type="button" onclick="applyScreenerPreset('etf')">熱門台股 ETF</button>
+            <button class="chip" type="button" onclick="applyScreenerPreset('reset')" style="border-color:rgba(244,63,94,0.4);color:#fda4af;">重設全部條件</button>
+          </div>
+
+          <div class="filter-bar">
+            <div class="field" style="flex:1;min-width:170px;">
+              <label>代號 / 股名關鍵字</label>
+              <input id="scrQuery" type="text" class="input" placeholder="如 2330、緯穎、半導體..." />
+            </div>
+            <div class="field" style="width:120px;">
+              <label>市場別</label>
+              <select id="scrMarket" class="select">
+                <option value="ALL">全市場</option>
+                <option value="上市">上市</option>
+                <option value="上櫃">上櫃</option>
+                <option value="ETF">ETF</option>
+              </select>
+            </div>
+            <div class="field" style="width:165px;">
+              <label>產業別</label>
+              <select id="scrSector" class="select">
+                <option value="ALL">全部產業</option>
+              </select>
+            </div>
+            <div class="field" style="width:125px;">
+              <label>股價上限</label>
+              <select id="scrMaxPrice" class="select">
+                <option value="0">不限</option>
+                <option value="30">≤ 30 元</option>
+                <option value="50">≤ 50 元 (小資)</option>
+                <option value="100">≤ 100 元</option>
+                <option value="300">≤ 300 元</option>
+              </select>
+            </div>
+            <div class="field" style="width:120px;">
+              <label>最低殖利率</label>
+              <select id="scrMinYield" class="select">
+                <option value="0">不限</option>
+                <option value="3">≥ 3%</option>
+                <option value="5">≥ 5%</option>
+                <option value="7">≥ 7%</option>
+              </select>
+            </div>
+            <div class="field" style="width:120px;">
+              <label>本益比 PE 上限</label>
+              <select id="scrMaxPe" class="select">
+                <option value="0">不限</option>
+                <option value="15">≤ 15 倍</option>
+                <option value="22">≤ 22 倍</option>
+                <option value="30">≤ 30 倍</option>
+              </select>
+            </div>
+            <div class="field" style="width:130px;">
+              <label>月營收 YoY</label>
+              <select id="scrMinRev" class="select">
+                <option value="-9999">不限</option>
+                <option value="0">正成長 (&gt;0%)</option>
+                <option value="15">高成長 (≥15%)</option>
+                <option value="30">大爆發 (≥30%)</option>
+              </select>
+            </div>
+            <div class="field" style="width:155px;">
+              <label>最低量化總分：<span id="scrMinScoreVal" class="mono text-accent">0</span></label>
+              <input id="scrMinScore" type="range" min="0" max="90" step="5" value="0" style="accent-color:#38bdf8;height:36px;" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="table-wrap" style="max-height:66vh;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="center" style="width:40px;">自選</th>
+                  <th class="left sortable" data-sort="code">代號 / 名稱</th>
+                  <th class="left">市場 / 產業</th>
+                  <th class="sortable" data-sort="price">現價</th>
+                  <th class="sortable" data-sort="changePct">漲跌幅</th>
+                  <th class="sortable" data-sort="volLots">成交張數</th>
+                  <th class="sortable" data-sort="pe">PE</th>
+                  <th class="sortable" data-sort="pb">PB</th>
+                  <th class="sortable" data-sort="yield">殖利率</th>
+                  <th class="sortable" data-sort="revYoY">營收 YoY</th>
+                  <th class="sortable sort-active" data-sort="totalScore">量化總分 ▼</th>
+                  <th class="left">策略標籤</th>
+                </tr>
+              </thead>
+              <tbody id="screenerTableBody"></tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <div id="scrPageInfo">顯示第 0 - 0 筆</div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button class="btn btn-ghost btn-sm" id="scrPrevBtn" type="button">上一頁</button>
+              <span id="scrPageNum" class="mono">1 / 1</span>
+              <button class="btn btn-ghost btn-sm" id="scrNextBtn" type="button">下一頁</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: STOCK 360 DEEP DIVE ==================== -->
+      <section id="view-deepdive" class="view-panel">
+        <div class="page-header">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <button id="ddStarBtn" class="btn btn-ghost btn-sm" type="button" title="加入或移除自選股">
+              <i data-lucide="star" style="width:15px;height:15px;"></i>
+              <span id="ddStarText">加入自選</span>
+            </button>
+            <div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h1 class="page-title" id="ddTitle">2330 台積電</h1>
+                <span id="ddMarketBadge" class="badge badge-accent">上市</span>
+                <span id="ddSectorBadge" class="badge badge-muted">半導體業</span>
+                <span id="ddRatingBadge" class="rating-pill rating-strong">--</span>
+              </div>
+              <div style="display:flex;align-items:baseline;gap:12px;margin-top:4px;flex-wrap:wrap;">
+                <span id="ddPrice" class="mono" style="font-size:26px;font-weight:800;">--</span>
+                <span id="ddChange" class="mono" style="font-size:15px;font-weight:700;">--</span>
+                <span id="ddTagsWrap" style="display:inline-flex;gap:5px;flex-wrap:wrap;"></span>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input id="ddQuickInput" type="text" class="input mono" placeholder="輸入代號切換 (如 2454)" style="width:180px;" />
+            <button id="ddQuickGoBtn" class="btn btn-ghost btn-sm" type="button">切換</button>
+            <button id="ddAskAiBtn" class="btn btn-ai" type="button">
+              <i data-lucide="sparkles" style="width:15px;height:15px;"></i>
+              <span>一鍵 Gemini AI 深度診斷</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Loading / Error Banner -->
+        <div id="ddStatusBanner" class="card" style="display:none;margin-bottom:16px;text-align:center;padding:24px;"></div>
+
+        <!-- Main Deep Dive Grid -->
+        <div class="grid grid-deep" style="margin-bottom:16px;">
+          <!-- Left: TradingView Candlestick Chart + Technical Strip -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">近 6 個月互動蠟燭 K 線圖 &amp; 均線系統</div>
+                <div class="card-subtitle" id="ddSymbolMeta">資料即時串接 Yahoo Finance 日線</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <label class="chip active" style="display:inline-flex;align-items:center;gap:4px;">
+                  <input type="checkbox" id="toggleMa5" checked style="accent-color:#f59e0b;" /> MA5
+                </label>
+                <label class="chip active" style="display:inline-flex;align-items:center;gap:4px;">
+                  <input type="checkbox" id="toggleMa20" checked style="accent-color:#38bdf8;" /> MA20
+                </label>
+                <label class="chip active" style="display:inline-flex;align-items:center;gap:4px;">
+                  <input type="checkbox" id="toggleMa60" checked style="accent-color:#a855f7;" /> MA60
+                </label>
+                <button class="btn btn-ghost btn-sm" id="ddFitBtn" type="button">重設縮放</button>
+              </div>
+            </div>
+            <div class="tv-chart-box" id="ddChartBox" style="height:390px;">
+              <div class="chart-legend-bar mono" id="ddLegend">載入 K 線資料中...</div>
+            </div>
+
+            <!-- Technical Telemetry Strip -->
+            <div class="grid grid-4" style="margin-top:14px;gap:10px;">
+              <div class="stat-box">
+                <div class="stat-label">RSI(14) 強弱指標</div>
+                <div class="stat-val mono" id="ddRsi">--</div>
+                <div class="meter-track"><div id="ddRsiBar" class="meter-fill" style="width:50%;background:#38bdf8;"></div></div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">MACD(12,26,9)</div>
+                <div class="stat-val mono" id="ddMacdHist" style="font-size:14px;">--</div>
+                <div id="ddMacdSignal" style="font-size:11px;color:var(--accent);margin-top:3px;">--</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">近 20 日高低位階</div>
+                <div class="stat-val mono" id="ddPos20">--</div>
+                <div class="meter-track"><div id="ddPos20Bar" class="meter-fill" style="width:50%;background:#f59e0b;"></div></div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">當日量比 / 20日漲跌</div>
+                <div class="stat-val mono" id="ddVolRatio">--</div>
+                <div id="ddRet20" class="mono" style="font-size:11px;margin-top:3px;">--</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: 5-D Radar + Fundamentals -->
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="card">
+              <div class="card-header" style="margin-bottom:8px;">
+                <div class="card-title">五維度量化評分雷達</div>
+                <span id="ddTotalScoreBadge" class="mono" style="font-size:20px;font-weight:800;color:#38bdf8;">--</span>
+              </div>
+              <div style="height:230px;position:relative;">
+                <canvas id="ddRadarCanvas"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header" style="margin-bottom:10px;">
+                <div class="card-title">基本估值與營收體質</div>
+              </div>
+              <div class="grid grid-2" style="gap:8px;">
+                <div class="stat-box">
+                  <div class="stat-label">本益比 (PE)</div>
+                  <div class="stat-val mono" id="ddPe">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">股價淨值比 (PB)</div>
+                  <div class="stat-val mono" id="ddPb">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">現金殖利率 / 預估息</div>
+                  <div class="stat-val mono text-gold" id="ddYield">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">最新月營收 YoY</div>
+                  <div class="stat-val mono" id="ddRevYoy">--</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Execution Plan & AI Deep Dive -->
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">
+                <i data-lucide="crosshair" style="width:17px;height:17px;color:#f59e0b;"></i>
+                機構級操作策略與風控區間
+              </div>
+              <span class="badge badge-gold mono" id="ddRrBadge">風報比 --</span>
+            </div>
+            <div class="grid grid-3" style="gap:10px;margin-bottom:14px;">
+              <div class="stat-box" style="border-color:rgba(56,189,248,0.35);">
+                <div class="stat-label">建議分批買進區間</div>
+                <div class="stat-val mono text-accent" id="ddBuyZone" style="font-size:14.5px;">--</div>
+              </div>
+              <div class="stat-box" style="border-color:rgba(244,63,94,0.35);">
+                <div class="stat-label">波段目標價</div>
+                <div class="stat-val mono text-up" id="ddTargetPrice" style="font-size:15px;">--</div>
+              </div>
+              <div class="stat-box" style="border-color:rgba(16,185,129,0.35);">
+                <div class="stat-label">嚴格紀律停損價</div>
+                <div class="stat-val mono text-down" id="ddStopLoss" style="font-size:15px;">--</div>
+              </div>
+            </div>
+            <div id="ddDiagnosisList" style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:#cbd5e1;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">
+                <i data-lucide="sparkles" style="width:17px;height:17px;color:#818cf8;"></i>
+                Gemini AI 單一個股深度診斷報告
+              </div>
+              <button class="btn btn-ai btn-sm" id="ddAskAiBtn2" type="button">立即產生 AI 診斷</button>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <input id="ddAiPromptInput" type="text" class="input" style="flex:1;" placeholder="可自訂問題，如：這檔適合波段還是存股？支撐壓力在哪？" />
+            </div>
+            <div id="ddAiOutput" class="ai-response-box">點擊上方「立即產生 AI 診斷」，Gemini 將結合此股即時 6 個月 K 線均線、RSI/MACD、估值與營收 YoY 撰寫機構級多空分析報告。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 6: PORTFOLIO & WATCHLIST ==================== -->
+      <section id="view-portfolio" class="view-panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="briefcase" style="width:22px;height:22px;color:#818cf8;"></i>
+              我的自選股與資金配置
+            </h1>
+            <p class="page-desc">資料自動保存在瀏覽器本機（localStorage），即時計算投組殖利率、預估股息與產業分散風險</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-ghost btn-sm" id="portEqualBtn" type="button">一鍵平均權重</button>
+            <button class="btn btn-ghost btn-sm" id="portScoreWeightBtn" type="button">依量化分數加權</button>
+            <button class="btn btn-primary btn-sm" onclick="openSearchModal()">
+              <i data-lucide="plus" style="width:14px;height:14px;"></i> 搜尋加入自選股
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-dash" style="margin-bottom:16px;">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">自選追蹤與權重配置表</div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <label style="font-size:12px;color:var(--text-secondary);">總投資本金 (NT$)</label>
+                <input id="portCapitalInput" type="number" class="input mono" value="1000000" step="100000" min="10000" style="width:140px;" />
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="left">代號 / 名稱</th>
+                    <th>現價</th>
+                    <th>漲跌幅</th>
+                    <th>殖利率</th>
+                    <th>量化分</th>
+                    <th style="width:95px;">配置權重 %</th>
+                    <th>投入金額</th>
+                    <th>預估股數 / 年領息</th>
+                    <th class="center">移除</th>
+                  </tr>
+                </thead>
+                <tbody id="portfolioTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">資產配置與風險體檢</div>
+              <div class="seg-tabs" id="portChartTabs">
+                <button class="seg-tab active" data-pchart="stock" type="button">依個股</button>
+                <button class="seg-tab" data-pchart="sector" type="button">依產業</button>
+              </div>
+            </div>
+            <div style="height:220px;position:relative;margin-bottom:14px;">
+              <canvas id="portPieCanvas"></canvas>
+            </div>
+            <div class="grid grid-2" style="gap:8px;margin-bottom:10px;">
+              <div class="stat-box">
+                <div class="stat-label">投組加權量化分</div>
+                <div class="stat-val mono text-accent" id="portAvgScore">--</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">加權平均殖利率</div>
+                <div class="stat-val mono text-gold" id="portAvgYield">--</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">預估年領總股息</div>
+                <div class="stat-val mono text-up" id="portAnnualDiv">--</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">權重合計</div>
+                <div class="stat-val mono" id="portWeightSum">--</div>
+              </div>
+            </div>
+            <div id="portRiskAlert" style="font-size:12px;padding:10px 12px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid var(--border-subtle);color:#cbd5e1;"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== OMNI SEARCH MODAL (Ctrl+K) ==================== -->
+  <div id="searchModal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="search-modal-input-wrap">
+        <i data-lucide="search" style="width:18px;height:18px;color:#38bdf8;"></i>
+        <input id="omniSearchInput" class="search-modal-input" type="text" placeholder="輸入台股代號、名稱或產業（如 2330、緯穎、00878、半導體）..." autocomplete="off" />
+        <span class="kbd-badge">ESC</span>
+      </div>
+      <div id="omniSearchResults" class="search-results"></div>
+    </div>
+  </div>
+
+  <!-- ==================== GLOBAL AI STRATEGIST MODAL ==================== -->
+  <div id="globalAiModal" class="modal-backdrop">
+    <div class="modal-box" style="width:min(700px,94vw);padding:18px;">
+      <div class="card-header">
+        <div class="card-title">
+          <i data-lucide="sparkles" style="width:18px;height:18px;color:#818cf8;"></i>
+          AlphaTW 全球與台股 AI 總經策略師
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeGlobalAiBtn" type="button">關閉</button>
+      </div>
+      <div class="chip-row">
+        <button class="chip" type="button" onclick="askGlobalAi('請結合今天全球指數、台股騰落與產業資金熱力圖，解析大盤多空趨勢與主流族群')">今日盤勢與主流族群</button>
+        <button class="chip" type="button" onclick="askGlobalAi('請從今日 AI 強勢買進榜與潛在資優黑馬中，挑選 3 檔最具爆發潛力的標的並說明進出策略')">精選 3 檔潛力黑馬</button>
+        <button class="chip" type="button" onclick="askGlobalAi('我手上有 100 萬資金，請結合目前高殖利率存股與熱門 ETF 建議一份攻守兼備的配置')">100 萬攻守配置建議</button>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <input id="globalAiInput" type="text" class="input" style="flex:1;" placeholder="詢問任何大盤趨勢、產業輪動或選股配置問題..." />
+        <button id="globalAiSendBtn" class="btn btn-primary" type="button">送出分析</button>
+      </div>
+      <div id="globalAiOutput" class="ai-response-box">請點選上方快速問題，或輸入您想分析的台股策略問題。</div>
+    </div>
+  </div>
+
+  <script src="/assets/app.js"></script>
 </body>
 </html>

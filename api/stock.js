@@ -1,0 +1,439 @@
+const YF_HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  Accept: "application/json",
+};
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function roundPrice(n) {
+  const v = Number(n) || 0;
+  if (v >= 500) return Math.round(v * 10) / 10;
+  return Math.round(v * 100) / 100;
+}
+
+function toTaipeiDate(unixSec) {
+  const d = new Date((unixSec + 8 * 3600) * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function calcSMA(values, period) {
+  const out = new Array(values.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    sum += values[i];
+    if (i >= period) sum -= values[i - period];
+    if (i >= period - 1) out[i] = round2(sum / period);
+  }
+  return out;
+}
+
+function calcEMA(values, period) {
+  if (!values.length) return [];
+  const k = 2 / (period + 1);
+  const out = [values[0]];
+  for (let i = 1; i < values.length; i++) {
+    out.push(values[i] * k + out[i - 1] * (1 - k));
+  }
+  return out;
+}
+
+function calcRSI(closes, period = 14) {
+  if (closes.length <= period) return 50;
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff >= 0) gainSum += diff;
+    else lossSum += -diff;
+  }
+  let avgGain = gainSum / period;
+  let avgLoss = lossSum / period;
+  for (let i = period + 1; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    const g = diff > 0 ? diff : 0;
+    const l = diff < 0 ? -diff : 0;
+    avgGain = (avgGain * (period - 1) + g) / period;
+    avgLoss = (avgLoss * (period - 1) + l) / period;
+  }
+  if (avgLoss === 0) return 100;
+  const rs = avgGain / avgLoss;
+  return round2(100 - 100 / (1 + rs));
+}
+
+function calcMACD(closes) {
+  if (closes.length < 30) {
+    return { dif: 0, dea: 0, hist: 0, prevHist: 0, signal: "資料不足" };
+  }
+  const ema12 = calcEMA(closes, 12);
+  const ema26 = calcEMA(closes, 26);
+  const difSeries = closes.map((_, i) => ema12[i] - ema26[i]);
+  const deaSeries = calcEMA(difSeries, 9);
+  const last = closes.length - 1;
+  const dif = round2(difSeries[last]);
+  const dea = round2(deaSeries[last]);
+  const hist = round2(difSeries[last] - deaSeries[last]);
+  const prevHist = round2(difSeries[last - 1] - deaSeries[last - 1]);
+
+  let signal = "中性整理";
+  if (hist > 0 && prevHist <= 0) signal = "多頭黃金交叉";
+  else if (hist < 0 && prevHist >= 0) signal = "空頭死亡交叉";
+  else if (hist > 0 && dif > 0) signal = "零軸上多頭續強";
+  else if (hist > 0) signal = "空方收斂轉強";
+  else if (hist < 0 && dif < 0) signal = "零軸下空頭弱勢";
+  else signal = "高檔動能趨緩";
+
+  return { dif, dea, hist, prevHist, signal };
+}
+
+function calcATR(candles, period = 14) {
+  if (candles.length < 2) return 0;
+  const trs = [];
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i];
+    const prevClose = candles[i - 1].close;
+    const tr = Math.max(
+      c.high - c.low,
+      Math.abs(c.high - prevClose),
+      Math.abs(c.low - prevClose)
+    );
+    trs.push(tr);
+  }
+  const slice = trs.slice(-period);
+  return slice.reduce((a, b) => a + b, 0) / Math.max(slice.length, 1);
+}
+
+async function fetchYahooChart(symbol) {
+  const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
+  for (const host of hosts) {
+    try {
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(
+        symbol
+      )}?range=6mo&interval=1d`;
+      const resp = await fetch(url, { headers: YF_HEADERS });
+      if (!resp.ok) continue;
+      const json = await resp.json();
+      const result = json?.chart?.result?.[0];
+      const timestamps = result?.timestamp;
+      const quote = result?.indicators?.quote?.[0];
+      if (!timestamps || !quote || timestamps.length < 5) continue;
+
+      const byDate = new Map();
+      for (let i = 0; i < timestamps.length; i++) {
+        const close = quote.close?.[i];
+        if (close == null || Number.isNaN(close) || close <= 0) continue;
+        const open = quote.open?.[i] ?? close;
+        const high = quote.high?.[i] ?? Math.max(open, close);
+        const low = quote.low?.[i] ?? Math.min(open, close);
+        const volume = quote.volume?.[i] ?? 0;
+        const time = toTaipeiDate(timestamps[i]);
+        byDate.set(time, {
+          time,
+          open: round2(open),
+          high: round2(high),
+          low: round2(low),
+          close: round2(close),
+          volume: Math.max(0, Math.round(volume)),
+        });
+      }
+      const candles = Array.from(byDate.values()).sort((a, b) =>
+        a.time.localeCompare(b.time)
+      );
+      if (candles.length >= 5) {
+        return { symbol, meta: result.meta || {}, candles };
+      }
+    } catch (_) {
+      // Try next host
+    }
+  }
+  return null;
+}
+
+module.exports = async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
+
+  const code = String(req.query.code || "").trim().toUpperCase();
+  const market = String(req.query.market || "上市").trim();
+  const exchange = String(req.query.exchange || market).trim();
+
+  if (!code || !/^[0-9A-Z]{4,6}$/.test(code)) {
+    return res.status(400).json({ error: "請提供有效的台股代號（例如 2330 或 0050）" });
+  }
+
+  // Optional fundamental context passed from frontend all_stocks.json
+  const pe = Number(req.query.pe || 0);
+  const pb = Number(req.query.pb || 0);
+  const divYield = Number(req.query.yield || 0);
+  const revYoY = Number(req.query.revYoY || 0);
+  const isEtf = market === "ETF" || code.startsWith("00");
+
+  const candidates =
+    exchange === "上櫃" || market === "上櫃"
+      ? [`${code}.TWO`, `${code}.TW`]
+      : [`${code}.TW`, `${code}.TWO`];
+
+  let chartData = null;
+  for (const sym of candidates) {
+    chartData = await fetchYahooChart(sym);
+    if (chartData) break;
+  }
+
+  if (!chartData) {
+    return res.status(404).json({
+      error: `查無 ${code} 的 Yahoo Finance 歷史行情（已嘗試 ${candidates.join(", ")}）`,
+    });
+  }
+
+  const { candles, symbol, meta } = chartData;
+  const closes = candles.map((c) => c.close);
+  const ma5Arr = calcSMA(closes, 5);
+  const ma20Arr = calcSMA(closes, 20);
+  const ma60Arr = calcSMA(closes, 60);
+
+  const enrichedCandles = candles.map((c, i) => ({
+    ...c,
+    ma5: ma5Arr[i],
+    ma20: ma20Arr[i],
+    ma60: ma60Arr[i],
+  }));
+
+  const last = enrichedCandles[enrichedCandles.length - 1];
+  const prev = enrichedCandles[enrichedCandles.length - 2] || last;
+  const price = last.close;
+  const change = round2(price - prev.close);
+  const changePct = prev.close ? round2((change / prev.close) * 100) : 0;
+
+  const ma5 = last.ma5 ?? price;
+  const ma20 = last.ma20 ?? price;
+  const ma60 = last.ma60 ?? ma20;
+  const rsi14 = calcRSI(closes, 14);
+  const macd = calcMACD(closes);
+  const atr14 = calcATR(candles, 14);
+
+  // 20-day range & percentile
+  const last20 = candles.slice(-20);
+  const high20 = round2(Math.max(...last20.map((c) => c.high)));
+  const low20 = round2(Math.min(...last20.map((c) => c.low)));
+  const pos20Pct =
+    high20 > low20 ? round2(((price - low20) / (high20 - low20)) * 100) : 50;
+
+  // 60-day high/low
+  const last60 = candles.slice(-60);
+  const high60 = round2(Math.max(...last60.map((c) => c.high)));
+  const low60 = round2(Math.min(...last60.map((c) => c.low)));
+
+  // Volume ratio (today / 5-day avg)
+  const vol5Slice = candles.slice(-5).map((c) => c.volume).filter((v) => v > 0);
+  const avgVol5 =
+    vol5Slice.length > 0
+      ? vol5Slice.reduce((a, b) => a + b, 0) / vol5Slice.length
+      : 1;
+  const volRatio = round2(last.volume / Math.max(avgVol5, 1));
+
+  // 5-day and 20-day returns
+  const close5Ago = closes[Math.max(0, closes.length - 6)];
+  const close20Ago = closes[Math.max(0, closes.length - 21)];
+  const ret5d = close5Ago ? round2(((price - close5Ago) / close5Ago) * 100) : 0;
+  const ret20d = close20Ago ? round2(((price - close20Ago) / close20Ago) * 100) : 0;
+
+  // 20-day daily volatility (%)
+  const dailyRets = [];
+  for (let i = Math.max(1, closes.length - 20); i < closes.length; i++) {
+    dailyRets.push(((closes[i] - closes[i - 1]) / closes[i - 1]) * 100);
+  }
+  const meanRet =
+    dailyRets.reduce((a, b) => a + b, 0) / Math.max(dailyRets.length, 1);
+  const variance =
+    dailyRets.reduce((a, r) => a + (r - meanRet) ** 2, 0) /
+    Math.max(dailyRets.length, 1);
+  const dailyVolPct = round2(Math.sqrt(variance));
+
+  // 5-Dimensional Quant Scores (0~100)
+  // 1. Valuation
+  let scoreValuation = 62;
+  if (!isEtf) {
+    if (pe >= 6 && pe <= 16) scoreValuation += 22;
+    else if (pe > 16 && pe <= 24) scoreValuation += 14;
+    else if (pe > 24 && pe <= 35) scoreValuation += 6;
+    else if (pe > 50 || pe <= 0) scoreValuation -= 12;
+
+    if (pb > 0 && pb <= 2.2) scoreValuation += 10;
+    else if (pb > 2.2 && pb <= 4.0) scoreValuation += 4;
+    else if (pb > 7) scoreValuation -= 6;
+
+    if (divYield >= 5) scoreValuation += 8;
+    else if (divYield >= 3) scoreValuation += 4;
+  } else {
+    scoreValuation = divYield >= 5 ? 80 : 72;
+  }
+  scoreValuation = Math.max(20, Math.min(98, Math.round(scoreValuation)));
+
+  // 2. Growth
+  let scoreGrowth = 58;
+  if (!isEtf && revYoY !== 0) {
+    if (revYoY >= 35) scoreGrowth += 32;
+    else if (revYoY >= 15) scoreGrowth += 24;
+    else if (revYoY >= 5) scoreGrowth += 14;
+    else if (revYoY >= 0) scoreGrowth += 6;
+    else if (revYoY <= -20) scoreGrowth -= 18;
+    else scoreGrowth -= 8;
+  } else {
+    // Proxy from 20d/60d trend when revenue YoY not applicable (ETFs)
+    const close60Ago = closes[Math.max(0, closes.length - 61)];
+    const ret60d = close60Ago ? ((price - close60Ago) / close60Ago) * 100 : 0;
+    scoreGrowth = Math.round(62 + Math.max(-20, Math.min(28, ret60d * 1.1)));
+  }
+  scoreGrowth = Math.max(20, Math.min(98, Math.round(scoreGrowth)));
+
+  // 3. Technical Trend
+  let scoreTech = 48;
+  if (price > ma5) scoreTech += 10;
+  if (price > ma20) scoreTech += 14;
+  if (price > ma60) scoreTech += 12;
+  if (ma5 > ma20) scoreTech += 8;
+  if (ma20 > ma60) scoreTech += 6;
+  if (macd.hist > 0) scoreTech += 6;
+  else scoreTech -= 4;
+  if (rsi14 >= 48 && rsi14 <= 68) scoreTech += 6;
+  else if (rsi14 > 78) scoreTech -= 10;
+  else if (rsi14 < 28) scoreTech += 4; // Oversold bounce potential
+  scoreTech = Math.max(20, Math.min(98, Math.round(scoreTech)));
+
+  // 4. Momentum (Price + Volume)
+  let scoreMomentum = 54;
+  if (ret5d > 3) scoreMomentum += 14;
+  else if (ret5d > 0) scoreMomentum += 8;
+  else if (ret5d < -5) scoreMomentum -= 12;
+  if (ret20d > 8) scoreMomentum += 12;
+  else if (ret20d > 0) scoreMomentum += 6;
+  else if (ret20d < -10) scoreMomentum -= 10;
+  if (volRatio >= 1.3 && changePct >= 0) scoreMomentum += 12;
+  else if (volRatio >= 1.0 && changePct >= 0) scoreMomentum += 6;
+  else if (volRatio >= 1.5 && changePct < -2) scoreMomentum -= 10;
+  scoreMomentum = Math.max(20, Math.min(98, Math.round(scoreMomentum)));
+
+  // 5. Defense / Risk Stability
+  let scoreDefense = Math.round(92 - dailyVolPct * 9);
+  if (divYield >= 5.0) scoreDefense += 10;
+  else if (divYield >= 3.0) scoreDefense += 5;
+  const drawdown60 = high60 > 0 ? ((price - high60) / high60) * 100 : 0;
+  if (drawdown60 < -20) scoreDefense -= 8;
+  scoreDefense = Math.max(25, Math.min(98, scoreDefense));
+
+  const totalScore = round2(
+    scoreValuation * 0.22 +
+      scoreGrowth * 0.22 +
+      scoreTech * 0.24 +
+      scoreMomentum * 0.17 +
+      scoreDefense * 0.15
+  );
+
+  let rating = "保守觀望";
+  if (totalScore >= 80) rating = "強力買進";
+  else if (totalScore >= 70) rating = "偏多買進";
+  else if (totalScore >= 58) rating = "區間持有";
+
+  // Concrete Institutional Action Plan
+  const supportAnchor = Math.min(price, ma20, ma5);
+  const buyLow = roundPrice(Math.max(low20 * 0.99, supportAnchor - atr14 * 0.65));
+  const buyHigh = roundPrice(Math.min(price * 1.01, Math.max(ma5, price * 0.995)));
+  const rawStop = Math.min(low20 * 0.975, ma60 * 0.96, price - atr14 * 2.0);
+  const stopLoss = roundPrice(
+    Math.max(price * 0.88, Math.min(price * 0.955, rawStop))
+  );
+  const riskUnit = Math.max(price - stopLoss, price * 0.03);
+  const targetMult = totalScore >= 78 ? 2.4 : totalScore >= 66 ? 2.0 : 1.7;
+  const targetPrice = roundPrice(
+    Math.max(high20 * 1.04, price + riskUnit * targetMult)
+  );
+  const rrRatio = round2((targetPrice - price) / Math.max(price - stopLoss, 0.01));
+
+  // Structured Diagnosis Summary
+  const maTrend =
+    price > ma5 && ma5 > ma20 && ma20 > ma60
+      ? "均線呈現標準多頭排列（股價 > MA5 > MA20 > MA60），中期趨勢強勁偏多。"
+      : price > ma20 && price > ma60
+      ? "股價穩站月線（MA20）與季線（MA60）之上，中期架構維持多方格局。"
+      : price < ma20 && price > ma60
+      ? "短線回測月線下方整理，但季線（MA60）仍具中期支撐，觀察縮量止穩訊號。"
+      : "股價位於月線與季線之下，技術面偏弱整理，建議等待站回 MA20 再行積極布局。";
+
+  const rsiNote =
+    rsi14 >= 75
+      ? `RSI(14) 達 ${rsi14} 進入短線超買區，切忌追高，宜待回檔靠近 MA5/MA20 分批承接。`
+      : rsi14 >= 50
+      ? `RSI(14) 為 ${rsi14}，位於健康多頭動能區，搭配 MACD（${macd.signal}）具續攻條件。`
+      : rsi14 <= 32
+      ? `RSI(14) 降至 ${rsi14} 接近超賣區，短線具技術性反彈契機，需留意量能是否放大確認。`
+      : `RSI(14) 為 ${rsi14}，短線動能中性偏弱，MACD 目前顯示「${macd.signal}」。`;
+
+  const volNote =
+    volRatio >= 1.5
+      ? `今日量比 ${volRatio}x 明顯放量（${changePct >= 0 ? "價漲量增，法人/主力進駐跡象明顯" : "帶量下殺，短線需防範籌碼鬆動"}）。`
+      : volRatio <= 0.7
+      ? `今日量比 ${volRatio}x 呈現量縮整理，市場觀望氣氛較濃，待出量表態。`
+      : `今日量比 ${volRatio}x 屬溫和健康量能，近 20 日區間位階位於 ${pos20Pct}%。`;
+
+  const actionNote =
+    totalScore >= 72
+      ? `綜合評分 ${totalScore} 分（${rating}），建議於 ${buyLow} ~ ${buyHigh} 區間分批布局，波段目標看 ${targetPrice}，嚴格跌破 ${stopLoss} 執行紀律停損（風報比 ${rrRatio}:1）。`
+      : `綜合評分 ${totalScore} 分（${rating}），目前建議控制部位並觀察 ${buyLow} ~ ${buyHigh} 支撐力道，若跌破 ${stopLoss} 應嚴守停損紀律。`;
+
+  return res.status(200).json({
+    code,
+    symbol,
+    currency: meta.currency || "TWD",
+    price,
+    change,
+    changePct,
+    indicators: {
+      ma5,
+      ma20,
+      ma60,
+      rsi14,
+      macd,
+      high20,
+      low20,
+      pos20Pct,
+      high60,
+      low60,
+      volRatio,
+      ret5d,
+      ret20d,
+      dailyVolPct,
+      atr14: round2(atr14),
+    },
+    scores: {
+      valuation: scoreValuation,
+      growth: scoreGrowth,
+      technical: scoreTech,
+      momentum: scoreMomentum,
+      defense: scoreDefense,
+      total: totalScore,
+      rating,
+    },
+    strategy: {
+      buyLow,
+      buyHigh,
+      buyZone: `${buyLow} ~ ${buyHigh}`,
+      targetPrice,
+      stopLoss,
+      rrRatio,
+      upsidePct: round2(((targetPrice - price) / Math.max(price, 0.01)) * 100),
+      downsidePct: round2(((stopLoss - price) / Math.max(price, 0.01)) * 100),
+    },
+    diagnosis: {
+      maTrend,
+      rsiNote,
+      volNote,
+      actionNote,
+    },
+    candles: enrichedCandles,
+  });
+};
