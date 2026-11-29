@@ -100,7 +100,7 @@ def build_daily_0800_report(summary):
     add_rec(alpha, "核心精選", max(0, 5 - len(selected)))
 
     lines.append("")
-    lines.append("🎯 二、今日精選推薦股票（Top 5）")
+    lines.append("🎯 二、今日精選推薦股票（Top 5｜建議分批布局）")
     for idx, (role, s) in enumerate(selected, 1):
         hl_parts = []
         if role == "大戶卡位":
@@ -127,6 +127,7 @@ def build_daily_0800_report(summary):
         )
 
     lines.append("━━━━━━━━━━━━━━━━━━")
+    lines.append("⚠️ 僅供研究參考、不構成投資建議，請分批進場並嚴守停損紀律。")
     lines.append(f"🔗 完整 K 線、回測與 AI 診斷：{SITE_URL}")
     return "\n".join(lines)
 
@@ -175,6 +176,12 @@ def main():
     summary = load_summary()
     if not summary:
         return 0
+
+    dh = summary.get("dataHealth") or {}
+    print(
+        f"[INFO] Loaded market_summary.json | updatedAt={summary.get('updatedAt')} | "
+        f"health={dh.get('status', 'unknown')} | total={dh.get('totalSecurities', 0)}"
+    )
 
     text = build_daily_0800_report(summary)
     if args.dry_run:

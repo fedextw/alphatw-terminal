@@ -1654,10 +1654,46 @@ function renderDeepDiveData(data, base) {
     )
     .join("");
 
-  // Render Candlestick Chart + 5-D Radar + 1-Year Strategy Backtest
+  // Render Candlestick Chart + 5-D Radar + 3-Tranche Scaling Ladder + 1-Year Strategy Backtest
   renderDeepDiveChart(data.candles);
   renderDeepDiveRadar(data.scores);
+  renderDeepDiveScalingLadder(data);
   renderDeepDiveBacktest(data.backtest);
+}
+
+function renderDeepDiveScalingLadder(data) {
+  const ladderEl = document.getElementById("ddScalingLadder");
+  const riskEl = document.getElementById("ddRiskReminder");
+  if (!ladderEl || !riskEl || !data) return;
+
+  const st = data.strategy || {};
+  const ind = data.indicators || {};
+  const p = Number(data.price) || 0;
+  const t1 = fmtPrice(st.buyHigh || p);
+  const t2 = fmtPrice(st.buyLow || p * 0.97);
+  const t3Raw = Math.max((st.stopLoss || p * 0.92) * 1.02, (st.buyLow || p * 0.97) * 0.985);
+  const t3 = fmtPrice(t3Raw);
+
+  ladderEl.innerHTML = `
+    <div class="stat-box" style="border-color:rgba(56,189,248,0.35);">
+      <div class="stat-label">第 1 批（30% 試單倉）</div>
+      <div class="stat-val mono text-accent" style="font-size:14.5px;">≈ ${t1}</div>
+      <div class="text-muted" style="font-size:11px;margin-top:2px;">靠近買進區間上緣建立底倉</div>
+    </div>
+    <div class="stat-box" style="border-color:rgba(245,158,11,0.38);">
+      <div class="stat-label">第 2 批（40% 核心加碼）</div>
+      <div class="stat-val mono text-gold" style="font-size:14.5px;">≈ ${t2}</div>
+      <div class="text-muted" style="font-size:11px;margin-top:2px;">回檔測試 MA20 (${fmtPrice(ind.ma20)}) 承接</div>
+    </div>
+    <div class="stat-box" style="border-color:rgba(16,185,129,0.35);">
+      <div class="stat-label">第 3 批（30% 確認補齊）</div>
+      <div class="stat-val mono text-down" style="font-size:14.5px;">≈ ${t3}</div>
+      <div class="text-muted" style="font-size:11px;margin-top:2px;">強支撐縮量止穩或突破 ${fmtPrice(ind.high20)} 補齊</div>
+    </div>
+  `;
+
+  const ddPct = Math.abs(Number(st.downsidePct || -7));
+  riskEl.innerHTML = `⚠️ <b>回檔與停損風控提醒：</b>此股近 20 日單日平均波動率 <b>${fmtNum(ind.dailyVolPct, 2)}%</b>（ATR ${fmtNum(ind.atr14, 2)}），距嚴格停損價 <b>${fmtPrice(st.stopLoss)}</b> 約 <b>-${ddPct.toFixed(1)}%</b>。切忌單筆一次重壓，單一個股部位建議不超過總資金 20%~30%，有效跌破停損價務必執行減碼紀律。`;
 }
 
 function renderDeepDiveBacktest(bt) {
@@ -2804,9 +2840,46 @@ function renderBuilderView() {
       .join("");
   }
 
-  // Dual Charts
+  // Dual Charts + Staged Scaling Plan
   renderBuilderCharts(res);
+  renderBuilderScalingPlan(res);
   refreshIcons();
+}
+
+function renderBuilderScalingPlan(res) {
+  const stepsEl = document.getElementById("bldScalingSteps");
+  const noteEl = document.getElementById("bldRiskControlNote");
+  if (!stepsEl || !noteEl || !res) return;
+
+  const total = res.investedTotal || 0;
+  const p1 = Math.round(total * 0.4);
+  const p2 = Math.round(total * 0.35);
+  const p3 = Math.max(0, Math.round(total - p1 - p2));
+
+  stepsEl.innerHTML = `
+    <div class="stat-box" style="border-color:rgba(56,189,248,0.35);">
+      <div class="stat-label">第 1 批（40% 首建底倉）</div>
+      <div class="stat-val mono text-accent" style="font-size:15px;">NT$ ${fmtInt(p1)}</div>
+      <div class="text-muted" style="font-size:11px;margin-top:2px;">於各檔買進區間內先建立基本配置</div>
+    </div>
+    <div class="stat-box" style="border-color:rgba(245,158,11,0.38);">
+      <div class="stat-label">第 2 批（35% 回檔支撐加碼）</div>
+      <div class="stat-val mono text-gold" style="font-size:15px;">NT$ ${fmtInt(p2)}</div>
+      <div class="text-muted" style="font-size:11px;margin-top:2px;">大盤震盪或回測月線 MA20 逢低布局</div>
+    </div>
+    <div class="stat-box" style="border-color:rgba(16,185,129,0.35);">
+      <div class="stat-label">第 3 批（25% 趨勢確認預留）</div>
+      <div class="stat-val mono text-down" style="font-size:15px;">NT$ ${fmtInt(p3)}</div>
+      <div class="text-muted" style="font-size:11px;margin-top:2px;">保留彈性銀彈，確認轉強或急跌超賣補齊</div>
+    </div>
+  `;
+
+  const flagged = (res.items || []).filter((it) => (it.stock.riskFlags || []).length > 0);
+  const flagTxt = flagged.length
+    ? `<span class="text-up"><b>🚨 注意：</b>組合中 ${flagged.map((f) => `${f.stock.code}${f.stock.name}(${f.stock.riskFlags[0]})`).join("、")} 具短線風險標記，建議改按「🔄 換一檔」或降低第 1 批比例。</span>`
+    : `<span style="color:#34d399;"><b>✓ 風險避雷檢查通過：</b></span>目前組合中所有標的均無處置／注意股警示。`;
+
+  noteEl.innerHTML = `${flagTxt} 建議同步匯入「實戰模擬交易帳本」追蹤停損價位，若單一持股跌破停損參考線（約 -7%~-8%）請嚴格執行部位控管。`;
 }
 
 function renderBuilderCharts(res) {
@@ -3378,15 +3451,19 @@ function clearAllPaperTrades() {
   renderNotificationBell();
 }
 
-function exportLocalBackup() {
-  const payload = {
-    version: "alphatw-promax-v1",
+function getLocalBackupPayload() {
+  return {
+    version: "alphatw-promax-v2",
     exportedAt: new Date().toISOString(),
     watchlist: STATE.watchlist,
     weights: STATE.weights,
     paperTrades: STATE.paperTrades,
     priceAlerts: STATE.priceAlerts,
   };
+}
+
+function exportLocalBackup() {
+  const payload = getLocalBackupPayload();
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -3395,24 +3472,49 @@ function exportLocalBackup() {
   URL.revokeObjectURL(a.href);
 }
 
+async function copyLocalBackupCode() {
+  const jsonStr = JSON.stringify(getLocalBackupPayload());
+  const code = "ALPHATW:" + btoa(unescape(encodeURIComponent(jsonStr)));
+  try {
+    await navigator.clipboard.writeText(code);
+    const txt = document.getElementById("copyBackupCodeText");
+    if (txt) {
+      txt.textContent = "已複製設定碼 ✓";
+      setTimeout(() => (txt.textContent = "複製設定碼"), 2200);
+    }
+  } catch {
+    prompt("請手動複製下方跨裝置設定碼：", code);
+  }
+}
+
+function restoreFromBackupText(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) throw new Error("內容不可為空");
+  let jsonStr = trimmed;
+  if (trimmed.startsWith("ALPHATW:")) {
+    jsonStr = decodeURIComponent(escape(atob(trimmed.slice(8).trim())));
+  }
+  const data = JSON.parse(jsonStr);
+  if (Array.isArray(data.watchlist)) STATE.watchlist = data.watchlist;
+  if (data.weights && typeof data.weights === "object") STATE.weights = data.weights;
+  if (Array.isArray(data.paperTrades)) STATE.paperTrades = data.paperTrades;
+  if (Array.isArray(data.priceAlerts)) STATE.priceAlerts = data.priceAlerts;
+  saveLocalWatchlist();
+  savePaperTrades();
+  savePriceAlerts();
+  renderPortfolioView();
+  renderPriceAlertsList();
+  renderNotificationBell();
+}
+
 function importLocalBackup(file) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const data = JSON.parse(String(reader.result || "{}"));
-      if (Array.isArray(data.watchlist)) STATE.watchlist = data.watchlist;
-      if (data.weights && typeof data.weights === "object") STATE.weights = data.weights;
-      if (Array.isArray(data.paperTrades)) STATE.paperTrades = data.paperTrades;
-      if (Array.isArray(data.priceAlerts)) STATE.priceAlerts = data.priceAlerts;
-      saveLocalWatchlist();
-      savePaperTrades();
-      savePriceAlerts();
-      renderPortfolioView();
-      renderPriceAlertsList();
-      renderNotificationBell();
-      alert("備份還原成功！");
+      restoreFromBackupText(String(reader.result || ""));
+      alert("✅ JSON 備份還原成功！您的自選股、權重與模擬部位已同步更新。");
     } catch (e) {
-      alert("備份檔案格式不正確：" + e.message);
+      alert("❌ 備份檔案格式不正確：" + e.message);
     }
   };
   reader.readAsText(file);
@@ -3975,6 +4077,7 @@ function bindGlobalEvents() {
   });
   document.getElementById("ptAddBtn").addEventListener("click", addPaperTradeFromForm);
   document.getElementById("exportBackupBtn").addEventListener("click", exportLocalBackup);
+  document.getElementById("copyBackupCodeBtn").addEventListener("click", copyLocalBackupCode);
   document.getElementById("importBackupBtn").addEventListener("click", () => {
     document.getElementById("importBackupFile").click();
   });
@@ -3982,6 +4085,29 @@ function bindGlobalEvents() {
     const file = e.target.files?.[0];
     if (file) importLocalBackup(file);
     e.target.value = "";
+  });
+
+  // Paste Backup Code Modal
+  const pasteModal = document.getElementById("pasteBackupModal");
+  const closePasteModal = () => pasteModal.classList.remove("open");
+  document.getElementById("openPasteBackupBtn").addEventListener("click", () => {
+    document.getElementById("pasteBackupTextarea").value = "";
+    pasteModal.classList.add("open");
+    document.getElementById("pasteBackupTextarea").focus();
+  });
+  document.getElementById("closePasteBackupBtn").addEventListener("click", closePasteModal);
+  document.getElementById("cancelPasteBackupBtn").addEventListener("click", closePasteModal);
+  pasteModal.addEventListener("click", (e) => {
+    if (e.target.id === "pasteBackupModal") closePasteModal();
+  });
+  document.getElementById("confirmPasteBackupBtn").addEventListener("click", () => {
+    try {
+      restoreFromBackupText(document.getElementById("pasteBackupTextarea").value);
+      closePasteModal();
+      alert("✅ 設定碼／JSON 還原成功！");
+    } catch (e) {
+      alert("❌ 設定碼解析失敗：" + e.message);
+    }
   });
 
   // Data Health Popover
@@ -4198,6 +4324,7 @@ function bindGlobalEvents() {
       closeSearchModal();
       document.getElementById("globalAiModal").classList.remove("open");
       document.getElementById("notifSettingsModal").classList.remove("open");
+      document.getElementById("pasteBackupModal").classList.remove("open");
       document.getElementById("notifPopover").classList.remove("open");
       document.getElementById("notifBellBtn").classList.remove("active");
       document.getElementById("dataHealthPopover").classList.remove("open");
