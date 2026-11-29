@@ -1,0 +1,216 @@
+{
+  "updatedAt": "初始預設資料（首次執行 GitHub Actions 後將自動更新為最新盤勢）",
+  "taiex": {
+    "price": 22850.0,
+    "change": 135.5,
+    "changePct": 0.6,
+    "history": [
+      {
+        "date": "11/20",
+        "close": 22550,
+        "ma5": 22580,
+        "ma20": 22700
+      },
+      {
+        "date": "11/23",
+        "close": 22640,
+        "ma5": 22600,
+        "ma20": 22710
+      },
+      {
+        "date": "11/25",
+        "close": 22715,
+        "ma5": 22650,
+        "ma20": 22730
+      },
+      {
+        "date": "11/27",
+        "close": 22850,
+        "ma5": 22720,
+        "ma20": 22760
+      }
+    ]
+  },
+  "globalMarkets": [
+    {
+      "symbol": "^GSPC",
+      "name": "S&P 500",
+      "group": "美股",
+      "price": 6010.2,
+      "change": 25.4,
+      "changePct": 0.42
+    },
+    {
+      "symbol": "^IXIC",
+      "name": "那斯達克",
+      "group": "美股",
+      "price": 19150.8,
+      "change": 110.2,
+      "changePct": 0.58
+    },
+    {
+      "symbol": "^SOX",
+      "name": "費城半導體",
+      "group": "美股",
+      "price": 5025.6,
+      "change": 62.1,
+      "changePct": 1.25
+    },
+    {
+      "symbol": "^DJI",
+      "name": "道瓊工業",
+      "group": "美股",
+      "price": 44720.0,
+      "change": 140.0,
+      "changePct": 0.31
+    },
+    {
+      "symbol": "^VIX",
+      "name": "VIX 恐慌指數",
+      "group": "風險",
+      "price": 14.2,
+      "change": -0.6,
+      "changePct": -4.05
+    },
+    {
+      "symbol": "DX-Y.NYB",
+      "name": "美元指數",
+      "group": "匯率",
+      "price": 106.1,
+      "change": -0.2,
+      "changePct": -0.19
+    },
+    {
+      "symbol": "GC=F",
+      "name": "黃金期貨",
+      "group": "商品",
+      "price": 2655.0,
+      "change": 12.0,
+      "changePct": 0.45
+    },
+    {
+      "symbol": "CL=F",
+      "name": "WTI 原油",
+      "group": "商品",
+      "price": 68.9,
+      "change": -0.5,
+      "changePct": -0.72
+    }
+  ],
+  "stocks": [
+    {
+      "code": "2330",
+      "name": "台積電",
+      "sector": "半導體",
+      "theme": "AI 晶圓代工龍頭",
+      "price": 1040,
+      "change": 15,
+      "changePct": 1.46,
+      "pe": 24.5,
+      "yield": 1.75,
+      "pb": 6.2,
+      "ma5": 1030,
+      "ma20": 1035,
+      "rsi": 56.4,
+      "volRatio": 1.18,
+      "totalScore": 86.5,
+      "rating": "強力買進",
+      "scores": {
+        "fundamental": 88,
+        "technical": 86,
+        "momentum": 84,
+        "global": 90,
+        "risk": 82
+      },
+      "strategy": {
+        "buyZone": "1005 ~ 1045",
+        "targetPrice": 1196.0,
+        "stopLoss": 970.0,
+        "rrRatio": 2.23
+      },
+      "history": [
+        {
+          "date": "11/20",
+          "close": 1015,
+          "ma5": 1020,
+          "ma20": 1035
+        },
+        {
+          "date": "11/23",
+          "close": 1025,
+          "ma5": 1022,
+          "ma20": 1034
+        },
+        {
+          "date": "11/25",
+          "close": 1030,
+          "ma5": 1025,
+          "ma20": 1035
+        },
+        {
+          "date": "11/27",
+          "close": 1040,
+          "ma5": 1030,
+          "ma20": 1035
+        }
+      ]
+    },
+    {
+      "code": "2308",
+      "name": "台達電",
+      "sector": "電源散熱",
+      "theme": "AI 伺服器電源與液冷",
+      "price": 395,
+      "change": 6,
+      "changePct": 1.54,
+      "pe": 26.1,
+      "yield": 2.1,
+      "pb": 4.5,
+      "ma5": 390,
+      "ma20": 388,
+      "rsi": 58.2,
+      "volRatio": 1.15,
+      "totalScore": 83.0,
+      "rating": "強力買進",
+      "scores": {
+        "fundamental": 82,
+        "technical": 85,
+        "momentum": 82,
+        "global": 85,
+        "risk": 80
+      },
+      "strategy": {
+        "buyZone": "376 ~ 399",
+        "targetPrice": 454.0,
+        "stopLoss": 364.0,
+        "rrRatio": 1.9
+      },
+      "history": [
+        {
+          "date": "11/20",
+          "close": 384,
+          "ma5": 386,
+          "ma20": 388
+        },
+        {
+          "date": "11/23",
+          "close": 388,
+          "ma5": 387,
+          "ma20": 388
+        },
+        {
+          "date": "11/25",
+          "close": 391,
+          "ma5": 388,
+          "ma20": 388
+        },
+        {
+          "date": "11/27",
+          "close": 395,
+          "ma5": 390,
+          "ma20": 388
+        }
+      ]
+    }
+  ]
+}

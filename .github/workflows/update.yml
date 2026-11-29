@@ -1,0 +1,37 @@
+name: Auto Update Taiwan & Global Stock Data
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/15 1-5 * * 1-5'
+    - cron: '30 7,8 * * 1-5'
+    - cron: '30 21 * * 1-5'
+
+permissions:
+  contents: write
+
+jobs:
+  update-market-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run market data script
+        run: python scripts/update_stocks.py
+
+      - name: Commit and push updated JSON
+        run: |
+          git config user.name "AlphaTW Bot"
+          git config user.email "bot@alphatw.local"
+          git add data/market_data.json
+          git diff --staged --quiet || git commit -m "chore: update market data [skip ci]"
+          git push
