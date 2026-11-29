@@ -3,7 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AlphaTW 機構級台股量化終端 2.0 | 全台 2,300+ 上市櫃與 ETF 即時診斷</title>
+  <meta name="theme-color" content="#070b14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AlphaTW Pro" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+  <link rel="apple-touch-icon" href="/assets/icon.svg" />
+  <title>AlphaTW Pro Max 終極機構版 | 全台 2,300+ 上市櫃、大戶雷達、策略回測與模擬交易</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -32,7 +39,7 @@
       <div class="brand-logo">αT</div>
       <div>
         <div class="brand-title">
-          AlphaTW 終端 <span class="pro-badge">PRO 2.0</span>
+          AlphaTW 終端 <span class="pro-badge">PRO MAX</span>
         </div>
         <div class="brand-sub" id="topbarSubtitle">全台上市櫃與 ETF 量化引擎</div>
       </div>
@@ -75,6 +82,17 @@
           </div>
         </div>
       </div>
+
+      <!-- PWA Install Button (auto-shown when installable) -->
+      <button id="pwaInstallBtn" class="btn btn-ghost btn-sm" type="button" style="display:none;border-color:rgba(56,189,248,0.45);color:#7dd3fc;">
+        <i data-lucide="smartphone" style="width:14px;height:14px;"></i>
+        <span>安裝 App</span>
+      </button>
+
+      <!-- Notification Settings Button -->
+      <button id="openNotifSettingsBtn" class="bell-btn" type="button" title="通知中心與手機推播設定">
+        <i data-lucide="settings" style="width:16px;height:16px;"></i>
+      </button>
 
       <button id="openGlobalAiBtn" class="btn btn-ai" type="button">
         <i data-lucide="sparkles" style="width:15px;height:15px;"></i>
@@ -237,6 +255,24 @@
               <div id="dashTop5List" style="display:flex;flex-direction:column;gap:6px;"></div>
             </div>
           </div>
+        </div>
+
+        <!-- US-TW Supply Chain & TSM ADR Leading Indicator -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-header">
+            <div>
+              <div class="card-title">
+                <i data-lucide="globe" style="width:17px;height:17px;color:#38bdf8;"></i>
+                台美股供應鏈連動與台積電 ADR 先行指標
+              </div>
+              <div class="card-subtitle">結合 USD/TWD 即時匯率精算台積電 ADR 折溢價，並依 7 大美股科技巨頭自動推演今日台股 6 大主流題材風向</div>
+            </div>
+            <span id="adrPremiumPill" class="badge badge-accent mono">ADR 溢價計算中...</span>
+          </div>
+
+          <div id="tsmAdrHero" class="adr-hero"></div>
+          <div id="usChainStrip" class="us-chain-strip"></div>
+          <div id="supplyThemesGrid" class="grid grid-3"></div>
         </div>
 
         <!-- Sector Heatmap -->
@@ -519,6 +555,9 @@
             <div class="seg-tabs" id="divListTabs">
               <button class="seg-tab active" data-div-list="dividendVault" type="button">高息金牛存股榜 (30)</button>
               <button class="seg-tab" data-div-list="hotEtfs" type="button">熱門台股 ETF 專區 (30)</button>
+              <button class="seg-tab" data-div-list="exCalendar" type="button">
+                <i data-lucide="calendar-days" style="width:14px;height:14px;"></i> 近期除權息行事曆 <span id="exCalCount" class="mono">(0)</span>
+              </button>
             </div>
             <div id="etfCatChips" class="chip-row" style="margin-bottom:0;display:none;">
               <button class="chip active" data-etf-cat="ALL" type="button">全部 ETF</button>
@@ -529,7 +568,7 @@
             </div>
           </div>
 
-          <div class="table-wrap">
+          <div class="table-wrap" id="dividendMainTableWrap">
             <table class="data-table">
               <thead>
                 <tr>
@@ -547,6 +586,26 @@
                 </tr>
               </thead>
               <tbody id="dividendTableBody"></tbody>
+            </table>
+          </div>
+
+          <!-- Ex-Dividend Calendar Table (TWT48U_ALL) -->
+          <div class="table-wrap" id="exCalendarTableWrap" style="display:none;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="center" style="width:40px;">自選</th>
+                  <th class="left">除權息日期</th>
+                  <th class="left">代號 / 名稱</th>
+                  <th class="left">市場 / 分類</th>
+                  <th class="center">類型</th>
+                  <th>現價</th>
+                  <th>本次現金股利</th>
+                  <th>單次殖利率</th>
+                  <th>年化參考殖利率</th>
+                </tr>
+              </thead>
+              <tbody id="exCalendarTableBody"></tbody>
             </table>
           </div>
         </div>
@@ -699,6 +758,9 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <input id="ddQuickInput" type="text" class="input mono" placeholder="輸入代號切換 (如 2454)" style="width:180px;" />
             <button id="ddQuickGoBtn" class="btn btn-ghost btn-sm" type="button">切換</button>
+            <button id="ddQuickPaperBuyBtn" class="btn btn-ghost btn-sm" type="button" style="border-color:rgba(245,158,11,0.45);color:#fcd34d;">
+              <i data-lucide="shopping-cart" style="width:14px;height:14px;"></i> 模擬買進
+            </button>
             <button id="ddAskAiBtn" class="btn btn-ai" type="button">
               <i data-lucide="sparkles" style="width:15px;height:15px;"></i>
               <span>一鍵 Gemini AI 深度診斷</span>
@@ -831,6 +893,39 @@
               </div>
             </div>
             <div id="ddDiagnosisList" style="display:flex;flex-direction:column;gap:8px;font-size:13px;color:#cbd5e1;"></div>
+
+            <!-- 1-Year Strategy Backtest Engine Panel -->
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+                <div style="font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:6px;">
+                  <i data-lucide="history" style="width:15px;height:15px;color:#38bdf8;"></i>
+                  近 1 年策略歷史回測驗證（MA20 + RSI 50~70）
+                </div>
+                <span id="ddBtTotalRetBadge" class="badge badge-accent mono">累計報酬 --</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px;">
+                策略規則：站上 MA20 且 RSI(14) 介於 50~70 進場；跌破 MA20 停損或持有滿 20 交易日出場
+              </div>
+              <div class="grid grid-4" style="gap:8px;margin-bottom:10px;">
+                <div class="stat-box">
+                  <div class="stat-label">歷史勝率</div>
+                  <div class="stat-val mono text-up" id="ddBtWinRate" style="font-size:15px;">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">平均單筆報酬</div>
+                  <div class="stat-val mono" id="ddBtAvgRet" style="font-size:15px;">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">交易次數 (勝/總)</div>
+                  <div class="stat-val mono text-accent" id="ddBtTrades" style="font-size:15px;">--</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">最大回撤 MDD</div>
+                  <div class="stat-val mono text-down" id="ddBtMdd" style="font-size:15px;">--</div>
+                </div>
+              </div>
+              <div id="ddBtRecentList" style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;"></div>
+            </div>
           </div>
 
           <div class="card">
@@ -849,22 +944,107 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 6: PORTFOLIO & WATCHLIST ==================== -->
+      <!-- ==================== VIEW 6: PORTFOLIO, PAPER TRADING & WATCHLIST ==================== -->
       <section id="view-portfolio" class="view-panel">
         <div class="page-header">
           <div>
             <h1 class="page-title">
               <i data-lucide="briefcase" style="width:22px;height:22px;color:#818cf8;"></i>
-              我的自選股與資金配置
+              模擬交易帳本、自選股與資金配置
             </h1>
-            <p class="page-desc">資料自動保存在瀏覽器本機（localStorage），即時計算投組殖利率、預估股息與產業分散風險</p>
+            <p class="page-desc">支援實戰模擬買進與停損停利自動監控、自選股資產分散試算，所有資料保存於本機並可一鍵匯出/匯入備份</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <button class="btn btn-ghost btn-sm" id="portEqualBtn" type="button">一鍵平均權重</button>
-            <button class="btn btn-ghost btn-sm" id="portScoreWeightBtn" type="button">依量化分數加權</button>
-            <button class="btn btn-primary btn-sm" onclick="openSearchModal()">
-              <i data-lucide="plus" style="width:14px;height:14px;"></i> 搜尋加入自選股
+            <button class="btn btn-ghost btn-sm" id="exportBackupBtn" type="button">
+              <i data-lucide="download" style="width:14px;height:14px;"></i> 匯出備份
             </button>
+            <button class="btn btn-ghost btn-sm" id="importBackupBtn" type="button">
+              <i data-lucide="upload" style="width:14px;height:14px;"></i> 匯入還原
+            </button>
+            <input type="file" id="importBackupFile" accept=".json" style="display:none;" />
+            <button class="btn btn-ghost btn-sm" id="portEqualBtn" type="button">平均權重</button>
+            <button class="btn btn-ghost btn-sm" id="portScoreWeightBtn" type="button">量化加權</button>
+            <button class="btn btn-primary btn-sm" onclick="openSearchModal()">
+              <i data-lucide="plus" style="width:14px;height:14px;"></i> 搜尋加入自選
+            </button>
+          </div>
+        </div>
+
+        <!-- PAPER TRADING LEDGER & STOP-LOSS / TAKE-PROFIT MONITOR -->
+        <div class="card" style="margin-bottom:18px;border-color:rgba(245,158,11,0.34);">
+          <div class="card-header">
+            <div>
+              <div class="card-title">
+                <i data-lucide="shield-alert" style="width:18px;height:18px;color:#f59e0b;"></i>
+                實戰模擬交易帳本（Paper Trading &amp; 停損停利即時監控）
+              </div>
+              <div class="card-subtitle">記錄模擬買進部位、設定停利/停損價，系統自動比對最新收盤價並在觸價時以醒目色塊＋桌面通知警示</div>
+            </div>
+            <span id="ptAlertCountBadge" class="badge badge-muted mono">停損停利監控中</span>
+          </div>
+
+          <div class="grid grid-4" style="gap:10px;margin-bottom:14px;">
+            <div class="stat-box">
+              <div class="stat-label">模擬總投入成本</div>
+              <div class="stat-val mono" id="ptTotalCost">NT$ 0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">最新總市值</div>
+              <div class="stat-val mono text-accent" id="ptTotalValue">NT$ 0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">未實現總損益</div>
+              <div class="stat-val mono" id="ptTotalPnl">NT$ 0</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-label">整體報酬率</div>
+              <div class="stat-val mono" id="ptTotalRet">0.00%</div>
+            </div>
+          </div>
+
+          <div class="filter-bar" style="background:rgba(7,11,20,0.65);padding:12px;border-radius:10px;border:1px solid var(--border-subtle);">
+            <div class="field" style="width:125px;">
+              <label>股票代號</label>
+              <input id="ptCodeInput" type="text" class="input mono" placeholder="如 2330" />
+            </div>
+            <div class="field" style="width:115px;">
+              <label>買進價 (元)</label>
+              <input id="ptBuyPriceInput" type="number" step="0.05" class="input mono" placeholder="自動帶入" />
+            </div>
+            <div class="field" style="width:110px;">
+              <label>買進股數</label>
+              <input id="ptSharesInput" type="number" step="100" value="1000" min="1" class="input mono" />
+            </div>
+            <div class="field" style="width:115px;">
+              <label>設定停利價</label>
+              <input id="ptTpInput" type="number" step="0.05" class="input mono" placeholder="+15%" />
+            </div>
+            <div class="field" style="width:115px;">
+              <label>設定停損價</label>
+              <input id="ptSlInput" type="number" step="0.05" class="input mono" placeholder="-7%" />
+            </div>
+            <button id="ptAddBtn" class="btn btn-primary" type="button" style="height:36px;">
+              <i data-lucide="plus-circle" style="width:15px;height:15px;"></i> 記錄模擬買進
+            </button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="left">代號 / 名稱</th>
+                  <th>買進均價</th>
+                  <th>股數</th>
+                  <th>最新現價</th>
+                  <th>總市值</th>
+                  <th>未實現損益 / 報酬率</th>
+                  <th>停利價 / 停損價</th>
+                  <th class="center">即時風控狀態</th>
+                  <th class="center">平倉</th>
+                </tr>
+              </thead>
+              <tbody id="paperTradesTableBody"></tbody>
+            </table>
           </div>
         </div>
 
@@ -942,6 +1122,94 @@
         <span class="kbd-badge">ESC</span>
       </div>
       <div id="omniSearchResults" class="search-results"></div>
+    </div>
+  </div>
+
+  <!-- ==================== SMART NOTIFICATION CENTER SETTINGS MODAL ==================== -->
+  <div id="notifSettingsModal" class="modal-backdrop">
+    <div class="modal-box" style="width:min(740px,94vw);padding:18px;max-height:86vh;overflow-y:auto;">
+      <div class="card-header">
+        <div class="card-title">
+          <i data-lucide="bell-ring" style="width:18px;height:18px;color:#f59e0b;"></i>
+          AlphaTW 智慧通知中心與多管道推播設定
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeNotifSettingsBtn" type="button">關閉</button>
+      </div>
+
+      <div class="seg-tabs" id="notifSettingsTabs" style="margin-bottom:14px;">
+        <button class="seg-tab active" data-nstab="browser" type="button">🖥️ 桌面通知與到價提醒</button>
+        <button class="seg-tab" data-nstab="mobile" type="button">📱 Telegram / Discord 三段式戰報教學</button>
+      </div>
+
+      <!-- Tab 1: Browser Web Notification + Price Alerts -->
+      <div id="nsTabBrowser">
+        <div class="guide-step" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <b>瀏覽器原生桌面推播（Web Notification API）</b>
+            <div class="text-secondary" style="font-size:12px;" id="webNotifPermStatus">目前權限狀態：檢查中...</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="notifSoundToggle" checked style="accent-color:#38bdf8;" /> 提示音效
+            </label>
+            <button id="enableWebNotifBtn" class="btn btn-primary btn-sm" type="button">開啟桌面通知授權</button>
+            <button id="testWebNotifBtn" class="btn btn-ghost btn-sm" type="button">發送測試通知</button>
+          </div>
+        </div>
+
+        <div style="font-size:13px;font-weight:700;margin-bottom:8px;">自選股到價提醒規則（突破目標價或跌破防守價立即提醒）</div>
+        <div class="filter-bar" style="margin-bottom:12px;">
+          <div class="field" style="width:120px;">
+            <label>股票代號</label>
+            <input id="paCodeInput" type="text" class="input mono" placeholder="如 2330" />
+          </div>
+          <div class="field" style="width:130px;">
+            <label>條件</label>
+            <select id="paCondSelect" class="select">
+              <option value="above">突破以上 (≥)</option>
+              <option value="below">跌破以下 (≤)</option>
+            </select>
+          </div>
+          <div class="field" style="width:125px;">
+            <label>目標價 (元)</label>
+            <input id="paPriceInput" type="number" step="0.05" class="input mono" placeholder="價格" />
+          </div>
+          <button id="paAddBtn" class="btn btn-primary btn-sm" type="button" style="height:36px;">新增到價提醒</button>
+        </div>
+        <div id="priceAlertsList" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;"></div>
+      </div>
+
+      <!-- Tab 2: Telegram / Discord 3-Phase VIP Setup Guide -->
+      <div id="nsTabMobile" style="display:none;">
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div class="guide-step" style="border-color:rgba(56,189,248,0.35);">
+            <b>🕒 雲端自動三段式 VIP 戰報排程（週一至週五台灣時間）</b><br/>
+            • <b>☀️ 08:30 晨間開盤戰報</b>：美股三大指數、台積電 ADR 溢價率、今日最強連動題材。<br/>
+            • <b>⚡ 09:00~13:30 盤中主力點火</b>：僅在偵測到量比 &gt; 2.5 倍且大漲突破時即時快訊提醒。<br/>
+            • <b>🌙 16:30 盤後大戶與資優日報</b>：Top 5 大戶低檔吃貨股 + Top 5 潛在資優黑馬與買進/停利/停損價。
+          </div>
+
+          <div class="guide-step">
+            <b>方式一：設定 Telegram 手機推播（免費且最推薦）</b><br/>
+            1. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@BotFather</code>，輸入 <code class="mono">/newbot</code> 建立機器人並取得 <b>Bot Token</b>。<br/>
+            2. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@userinfobot</code> 並按 Start，取得您的數字 <b>Chat ID</b>。<br/>
+            3. 前往 GitHub Secrets 頁面新增兩個密鑰：<code class="mono" style="color:#fcd34d;">TELEGRAM_BOT_TOKEN</code> 與 <code class="mono" style="color:#fcd34d;">TELEGRAM_CHAT_ID</code>。
+          </div>
+
+          <div class="guide-step">
+            <b>方式二：設定 Discord 頻道自動推播（1 分鐘完成）</b><br/>
+            1. 在您的 Discord 伺服器頻道 → <b>編輯頻道 → 整合 → Webhook → 新建 Webhook</b> → 複製 Webhook URL。<br/>
+            2. 前往 GitHub Secrets 頁面新增密鑰：<code class="mono" style="color:#fcd34d;">DISCORD_WEBHOOK_URL</code> 並貼上網址即可。
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;flex-wrap:wrap;gap:8px;">
+            <span class="text-muted" style="font-size:12px;">未設定任何 Secret 時系統會自動安靜略過，不影響排程更新。</span>
+            <a href="https://github.com/fedextw/alphatw-terminal/settings/secrets/actions" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="text-decoration:none;">
+              前往 GitHub Secrets 設定頁 ↗
+            </a>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 

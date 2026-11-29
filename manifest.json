@@ -1,0 +1,21 @@
+{
+  "name": "AlphaTW Pro Max 機構級台股終端",
+  "short_name": "AlphaTW Pro",
+  "description": "全台 2,300+ 上市櫃與 ETF 量化選股、大戶主力雷達、台美股供應鏈、1年期策略回測與模擬交易終端",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "lang": "zh-Hant-TW",
+  "categories": ["finance", "business"],
+  "icons": [
+    {
+      "src": "/assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

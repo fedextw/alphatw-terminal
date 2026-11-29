@@ -3,8 +3,13 @@ name: Auto Update Taiwan & Global Stock Data
 on:
   workflow_dispatch:
   schedule:
+    # 08:30 Taiwan time (Mon-Fri): Morning US/ADR Briefing
+    - cron: '30 0 * * 1-5'
+    # 09:00-13:45 Taiwan time (Mon-Fri): Intraday 15m updates & ignition alerts
     - cron: '*/15 1-5 * * 1-5'
+    # 15:30 & 16:30 Taiwan time (Mon-Fri): Post-close institutional/chip updates & VIP Daily Report
     - cron: '30 7,8 * * 1-5'
+    # 05:30 Taiwan time (Tue-Sat / Mon-Fri UTC 21:30): US Market close sync
     - cron: '30 21 * * 1-5'
 
 permissions:
@@ -25,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run full-market & Smart Money Radar pipeline
+      - name: Run AlphaTW Pro Max full-market pipeline
         run: python scripts/update_stocks.py
 
       - name: Commit and push updated JSON files
@@ -33,10 +38,10 @@ jobs:
           git config user.name "AlphaTW Bot"
           git config user.email "bot@alphatw.local"
           git add data/*.json
-          git diff --staged --quiet || git commit -m "chore: update full Taiwan market & Smart Money Radar data"
+          git diff --staged --quiet || git commit -m "chore: update AlphaTW Pro Max full market data"
           git push
 
-      - name: Send Smart Money Radar mobile push notifications (if Secrets configured)
+      - name: Send 3-Phase VIP Briefing push notifications (if Secrets configured)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

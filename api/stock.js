@@ -43,8 +43,9 @@ function calcEMA(values, period) {
   return out;
 }
 
-function calcRSI(closes, period = 14) {
-  if (closes.length <= period) return 50;
+function calcRSISeries(closes, period = 14) {
+  const out = new Array(closes.length).fill(null);
+  if (closes.length <= period) return out;
   let gainSum = 0;
   let lossSum = 0;
   for (let i = 1; i <= period; i++) {
@@ -54,16 +55,16 @@ function calcRSI(closes, period = 14) {
   }
   let avgGain = gainSum / period;
   let avgLoss = lossSum / period;
+  out[period] = avgLoss === 0 ? 100 : round2(100 - 100 / (1 + avgGain / avgLoss));
   for (let i = period + 1; i < closes.length; i++) {
     const diff = closes[i] - closes[i - 1];
     const g = diff > 0 ? diff : 0;
     const l = diff < 0 ? -diff : 0;
     avgGain = (avgGain * (period - 1) + g) / period;
     avgLoss = (avgLoss * (period - 1) + l) / period;
+    out[i] = avgLoss === 0 ? 100 : round2(100 - 100 / (1 + avgGain / avgLoss));
   }
-  if (avgLoss === 0) return 100;
-  const rs = avgGain / avgLoss;
-  return round2(100 - 100 / (1 + rs));
+  return out;
 }
 
 function calcMACD(closes) {
@@ -108,13 +109,99 @@ function calcATR(candles, period = 14) {
   return slice.reduce((a, b) => a + b, 0) / Math.max(slice.length, 1);
 }
 
+/**
+ * 1-Year Strategy Backtest:
+ * Buy when Close > MA20 AND 50 <= RSI(14) <= 70 (when not holding).
+ * Exit when Close < MA20 (stop-loss/trend-break) OR held >= 20 trading days.
+ */
+function runStrategyBacktest(candles, ma20Arr, rsiArr) {
+  const trades = [];
+  let inPosition = false;
+  let entryIdx = -1;
+  let entryPrice = 0;
+
+  let equity = 1.0;
+  let peakEquity = 1.0;
+  let maxDrawdown = 0.0;
+
+  for (let i = 20; i < candles.length; i++) {
+    const c = candles[i];
+    const ma20 = ma20Arr[i];
+    const rsi = rsiArr[i];
+    if (ma20 == null || rsi == null) continue;
+
+    if (!inPosition) {
+      if (c.close > ma20 && rsi >= 50 && rsi <= 70) {
+        inPosition = true;
+        entryIdx = i;
+        entryPrice = c.close;
+      }
+    } else {
+      const holdDays = i - entryIdx;
+      const unrealized = c.close / entryPrice;
+      const curEquity = equity * unrealized;
+      if (curEquity > peakEquity) peakEquity = curEquity;
+      const dd = ((curEquity - peakEquity) / peakEquity) * 100;
+      if (dd < maxDrawdown) maxDrawdown = dd;
+
+      let exitReason = "";
+      if (c.close < ma20) exitReason = "跌破MA20停損";
+      else if (holdDays >= 20) exitReason = "持有滿20日出場";
+      else if (i === candles.length - 1) exitReason = "期末結算";
+
+      if (exitReason) {
+        const retPct = ((c.close - entryPrice) / entryPrice) * 100;
+        equity *= c.close / entryPrice;
+        if (equity > peakEquity) peakEquity = equity;
+        const ddAfter = ((equity - peakEquity) / peakEquity) * 100;
+        if (ddAfter < maxDrawdown) maxDrawdown = ddAfter;
+
+        trades.push({
+          entryDate: candles[entryIdx].time,
+          exitDate: c.time,
+          entryPrice: round2(entryPrice),
+          exitPrice: round2(c.close),
+          holdDays,
+          returnPct: round2(retPct),
+          exitReason,
+        });
+        inPosition = false;
+        entryIdx = -1;
+      }
+    }
+  }
+
+  const totalTrades = trades.length;
+  const winCount = trades.filter((t) => t.returnPct > 0).length;
+  const winRate = totalTrades ? round2((winCount / totalTrades) * 100) : 0;
+  const avgReturnPct = totalTrades
+    ? round2(trades.reduce((a, t) => a + t.returnPct, 0) / totalTrades)
+    : 0;
+  const totalReturnPct = round2((equity - 1.0) * 100);
+  const bestTradePct = totalTrades ? Math.max(...trades.map((t) => t.returnPct)) : 0;
+  const worstTradePct = totalTrades ? Math.min(...trades.map((t) => t.returnPct)) : 0;
+
+  return {
+    ruleSummary: "站上 MA20 且 RSI 50~70 買進；跌破 MA20 停損或滿 20 日出場（近 1 年日線）",
+    trades: totalTrades,
+    winCount,
+    winRate,
+    avgReturnPct,
+    totalReturnPct,
+    maxDrawdownPct: round2(maxDrawdown),
+    bestTradePct: round2(bestTradePct),
+    worstTradePct: round2(worstTradePct),
+    recentTrades: trades.slice(-5).reverse(),
+  };
+}
+
 async function fetchYahooChart(symbol) {
   const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
   for (const host of hosts) {
     try {
       const url = `https://${host}/v8/finance/chart/${encodeURIComponent(
         symbol
-      )}?range=6mo&interval=1d`;
+      )}?range=1y&interval=1d`;
       const resp = await fetch(url, { headers: YF_HEADERS });
       if (!resp.ok) continue;
       const json = await resp.json();
@@ -166,7 +253,6 @@ module.exports = async (req, res) => {
     return res.status(400).json({ error: "請提供有效的台股代號（例如 2330 或 0050）" });
   }
 
-  // Optional fundamental context passed from frontend all_stocks.json
   const pe = Number(req.query.pe || 0);
   const pb = Number(req.query.pb || 0);
   const divYield = Number(req.query.yield || 0);
@@ -195,6 +281,7 @@ module.exports = async (req, res) => {
   const ma5Arr = calcSMA(closes, 5);
   const ma20Arr = calcSMA(closes, 20);
   const ma60Arr = calcSMA(closes, 60);
+  const rsiArr = calcRSISeries(closes, 14);
 
   const enrichedCandles = candles.map((c, i) => ({
     ...c,
@@ -202,6 +289,9 @@ module.exports = async (req, res) => {
     ma20: ma20Arr[i],
     ma60: ma60Arr[i],
   }));
+
+  // 1-Year Strategy Backtest
+  const backtest = runStrategyBacktest(candles, ma20Arr, rsiArr);
 
   const last = enrichedCandles[enrichedCandles.length - 1];
   const prev = enrichedCandles[enrichedCandles.length - 2] || last;
@@ -212,23 +302,20 @@ module.exports = async (req, res) => {
   const ma5 = last.ma5 ?? price;
   const ma20 = last.ma20 ?? price;
   const ma60 = last.ma60 ?? ma20;
-  const rsi14 = calcRSI(closes, 14);
+  const rsi14 = rsiArr[rsiArr.length - 1] ?? 50;
   const macd = calcMACD(closes);
   const atr14 = calcATR(candles, 14);
 
-  // 20-day range & percentile
   const last20 = candles.slice(-20);
   const high20 = round2(Math.max(...last20.map((c) => c.high)));
   const low20 = round2(Math.min(...last20.map((c) => c.low)));
   const pos20Pct =
     high20 > low20 ? round2(((price - low20) / (high20 - low20)) * 100) : 50;
 
-  // 60-day high/low
   const last60 = candles.slice(-60);
   const high60 = round2(Math.max(...last60.map((c) => c.high)));
   const low60 = round2(Math.min(...last60.map((c) => c.low)));
 
-  // Volume ratio (today / 5-day avg)
   const vol5Slice = candles.slice(-5).map((c) => c.volume).filter((v) => v > 0);
   const avgVol5 =
     vol5Slice.length > 0
@@ -236,13 +323,11 @@ module.exports = async (req, res) => {
       : 1;
   const volRatio = round2(last.volume / Math.max(avgVol5, 1));
 
-  // 5-day and 20-day returns
   const close5Ago = closes[Math.max(0, closes.length - 6)];
   const close20Ago = closes[Math.max(0, closes.length - 21)];
   const ret5d = close5Ago ? round2(((price - close5Ago) / close5Ago) * 100) : 0;
   const ret20d = close20Ago ? round2(((price - close20Ago) / close20Ago) * 100) : 0;
 
-  // 20-day daily volatility (%)
   const dailyRets = [];
   for (let i = Math.max(1, closes.length - 20); i < closes.length; i++) {
     dailyRets.push(((closes[i] - closes[i - 1]) / closes[i - 1]) * 100);
@@ -254,19 +339,15 @@ module.exports = async (req, res) => {
     Math.max(dailyRets.length, 1);
   const dailyVolPct = round2(Math.sqrt(variance));
 
-  // 5-Dimensional Quant Scores (0~100)
-  // 1. Valuation
   let scoreValuation = 62;
   if (!isEtf) {
     if (pe >= 6 && pe <= 16) scoreValuation += 22;
     else if (pe > 16 && pe <= 24) scoreValuation += 14;
     else if (pe > 24 && pe <= 35) scoreValuation += 6;
     else if (pe > 50 || pe <= 0) scoreValuation -= 12;
-
     if (pb > 0 && pb <= 2.2) scoreValuation += 10;
     else if (pb > 2.2 && pb <= 4.0) scoreValuation += 4;
     else if (pb > 7) scoreValuation -= 6;
-
     if (divYield >= 5) scoreValuation += 8;
     else if (divYield >= 3) scoreValuation += 4;
   } else {
@@ -274,7 +355,6 @@ module.exports = async (req, res) => {
   }
   scoreValuation = Math.max(20, Math.min(98, Math.round(scoreValuation)));
 
-  // 2. Growth
   let scoreGrowth = 58;
   if (!isEtf && revYoY !== 0) {
     if (revYoY >= 35) scoreGrowth += 32;
@@ -284,14 +364,12 @@ module.exports = async (req, res) => {
     else if (revYoY <= -20) scoreGrowth -= 18;
     else scoreGrowth -= 8;
   } else {
-    // Proxy from 20d/60d trend when revenue YoY not applicable (ETFs)
     const close60Ago = closes[Math.max(0, closes.length - 61)];
     const ret60d = close60Ago ? ((price - close60Ago) / close60Ago) * 100 : 0;
     scoreGrowth = Math.round(62 + Math.max(-20, Math.min(28, ret60d * 1.1)));
   }
   scoreGrowth = Math.max(20, Math.min(98, Math.round(scoreGrowth)));
 
-  // 3. Technical Trend
   let scoreTech = 48;
   if (price > ma5) scoreTech += 10;
   if (price > ma20) scoreTech += 14;
@@ -302,10 +380,9 @@ module.exports = async (req, res) => {
   else scoreTech -= 4;
   if (rsi14 >= 48 && rsi14 <= 68) scoreTech += 6;
   else if (rsi14 > 78) scoreTech -= 10;
-  else if (rsi14 < 28) scoreTech += 4; // Oversold bounce potential
+  else if (rsi14 < 28) scoreTech += 4;
   scoreTech = Math.max(20, Math.min(98, Math.round(scoreTech)));
 
-  // 4. Momentum (Price + Volume)
   let scoreMomentum = 54;
   if (ret5d > 3) scoreMomentum += 14;
   else if (ret5d > 0) scoreMomentum += 8;
@@ -318,7 +395,6 @@ module.exports = async (req, res) => {
   else if (volRatio >= 1.5 && changePct < -2) scoreMomentum -= 10;
   scoreMomentum = Math.max(20, Math.min(98, Math.round(scoreMomentum)));
 
-  // 5. Defense / Risk Stability
   let scoreDefense = Math.round(92 - dailyVolPct * 9);
   if (divYield >= 5.0) scoreDefense += 10;
   else if (divYield >= 3.0) scoreDefense += 5;
@@ -339,7 +415,6 @@ module.exports = async (req, res) => {
   else if (totalScore >= 70) rating = "偏多買進";
   else if (totalScore >= 58) rating = "區間持有";
 
-  // Concrete Institutional Action Plan
   const supportAnchor = Math.min(price, ma20, ma5);
   const buyLow = roundPrice(Math.max(low20 * 0.99, supportAnchor - atr14 * 0.65));
   const buyHigh = roundPrice(Math.min(price * 1.01, Math.max(ma5, price * 0.995)));
@@ -354,7 +429,6 @@ module.exports = async (req, res) => {
   );
   const rrRatio = round2((targetPrice - price) / Math.max(price - stopLoss, 0.01));
 
-  // Structured Diagnosis Summary
   const maTrend =
     price > ma5 && ma5 > ma20 && ma20 > ma60
       ? "均線呈現標準多頭排列（股價 > MA5 > MA20 > MA60），中期趨勢強勁偏多。"
@@ -428,6 +502,7 @@ module.exports = async (req, res) => {
       upsidePct: round2(((targetPrice - price) / Math.max(price, 0.01)) * 100),
       downsidePct: round2(((stopLoss - price) / Math.max(price, 0.01)) * 100),
     },
+    backtest,
     diagnosis: {
       maTrend,
       rsiNote,
