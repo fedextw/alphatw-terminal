@@ -47,6 +47,14 @@ const STATE = {
   portChartMode: "stock",
   portPieChart: null,
 
+  // AI Portfolio Builder
+  bldStrategy: "balanced",
+  bldUnit: "odd", // 'odd' | 'lot'
+  bldExcluded: new Set(),
+  bldResult: null,
+  bldRolePieChart: null,
+  bldSectorBarChart: null,
+
   // Omni Search
   searchResults: [],
   searchIndex: 0,
@@ -253,6 +261,7 @@ async function loadAllStocks() {
     populateScreenerSectors();
     renderScreenerTable();
     renderPortfolioView();
+    renderBuilderView();
     renderNotificationBell();
     renderPriceAlertsList();
     evaluateBrowserNotifications();
@@ -295,6 +304,8 @@ function switchView(viewName) {
     } else if (STATE.ddChart) {
       setTimeout(() => STATE.ddChart.timeScale().fitContent(), 60);
     }
+  } else if (viewName === "builder") {
+    renderBuilderView();
   } else if (viewName === "portfolio") {
     renderPortfolioView();
   }
@@ -1759,6 +1770,706 @@ async function askStockAi() {
   }
 }
 
+/* ---------- VIEW 5.5: AI PORTFOLIO BUILDER ---------- */
+const BUILDER_STRATEGIES = {
+  dividend: {
+    name: "🛡️ 穩健領息存股組",
+    roles: [
+      { key: "core", label: "存股核心", badgeClass: "role-core", weight: 70 },
+      { key: "defense", label: "防禦權值", badgeClass: "role-defense", weight: 30 },
+    ],
+  },
+  balanced: {
+    name: "⚖️ 核心衛星・攻守兼備組",
+    roles: [
+      { key: "core", label: "核心存股", badgeClass: "role-core", weight: 40 },
+      { key: "growth", label: "資優成長", badgeClass: "role-growth", weight: 35 },
+      { key: "smart", label: "大戶吃貨", badgeClass: "role-smart", weight: 25 },
+    ],
+  },
+  growth: {
+    name: "🚀 潛在資優成長組",
+    roles: [
+      { key: "growth", label: "資優黑馬", badgeClass: "role-growth", weight: 60 },
+      { key: "alpha", label: "AI強勢龍頭", badgeClass: "role-alpha", weight: 40 },
+    ],
+  },
+  smartmoney: {
+    name: "🐋 主力大戶順風車組",
+    roles: [
+      { key: "smart", label: "大戶佈局", badgeClass: "role-smart", weight: 75 },
+      { key: "etf", label: "動能ETF", badgeClass: "role-etf", weight: 25 },
+    ],
+  },
+};
+
+function setBuilderCapital(val) {
+  document.getElementById("bldCapitalInput").value = val;
+  document.querySelectorAll("#view-builder .chip-row .chip").forEach((c) => {
+    const m = c.getAttribute("onclick") || "";
+    c.classList.toggle("active", m.includes(`(${val})`));
+  });
+  renderBuilderView();
+}
+
+function getBuilderRolePool(roleKey, minYield) {
+  const picks = STATE.summary?.picks || {};
+  const smartPicks = STATE.summary?.smartMoneyPicks || [];
+  const fullPool = STATE.allLoaded ? STATE.allStocks : Array.from(STATE.stockMap.values());
+
+  const merged = [];
+  const seen = new Set();
+  const pushList = (arr) => {
+    (arr || []).forEach((s) => {
+      if (!s || !s.code || s.price <= 0 || seen.has(s.code)) return;
+      seen.add(s.code);
+      merged.push(s);
+    });
+  };
+
+  if (roleKey === "core") {
+    // Interleave top High-Dividend / Market-Cap ETFs with top Dividend Vault stocks for true core stability
+    const coreEtfs = (picks.hotEtfs || []).filter(
+      (e) => (e.etfCategory === "高股息" || e.etfCategory === "市值型") && (e.yield || 0) <= 15
+    );
+    const coreStocks = (picks.dividendVault || []).filter(
+      (s) => s.market !== "ETF" && (s.yield || 0) <= 14.5 && !s.name.includes("*")
+    );
+    const maxLen = Math.max(coreEtfs.length, coreStocks.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (coreEtfs[i]) pushList([coreEtfs[i]]);
+      if (coreStocks[i]) pushList([coreStocks[i]]);
+    }
+    pushList(
+      fullPool
+        .filter((s) => ((s.yield >= 4.2 && s.yield <= 14.5) || s.market === "ETF") && s.volLots >= 150 && s.etfCategory !== "槓桿反向" && !s.name.includes("*"))
+        .sort((a, b) => (b.dividendScore || 0) + Math.min(12, b.yield || 0) * 2.5 - ((a.dividendScore || 0) + Math.min(12, a.yield || 0) * 2.5))
+    );
+  } else if (roleKey === "defense") {
+    pushList(
+      (picks.dividendVault || []).filter(
+        (s) => (s.market !== "ETF" || s.etfCategory === "市值型" || s.etfCategory === "債券型") && (s.yield || 0) <= 14.5 && !s.name.includes("*")
+      )
+    );
+    pushList(
+      fullPool
+        .filter((s) => s.volLots >= 250 && s.yield >= 3.2 && s.yield <= 14.5 && (s.market === "ETF" || (s.pe >= 5 && s.pe <= 22)) && !s.name.includes("*"))
+        .sort((a, b) => (b.dividendScore || 0) * 0.6 + (b.totalScore || 0) * 0.4 - ((a.dividendScore || 0) * 0.6 + (a.totalScore || 0) * 0.4))
+    );
+  } else if (roleKey === "growth") {
+    pushList((picks.hiddenGems || []).filter((s) => !s.name.includes("*")));
+    pushList(
+      fullPool
+        .filter((s) => s.market !== "ETF" && s.volLots >= 100 && s.revYoY >= 10 && s.pe >= 5 && s.pe <= 26 && (s.yield || 0) <= 15 && !s.name.includes("*"))
+        .sort((a, b) => (b.valueGrowthScore || 0) * 0.65 + (b.totalScore || 0) * 0.35 - ((a.valueGrowthScore || 0) * 0.65 + (a.totalScore || 0) * 0.35))
+    );
+  } else if (roleKey === "alpha") {
+    pushList((picks.alphaBuy || []).filter((s) => !s.name.includes("*")));
+    pushList(
+      fullPool
+        .filter((s) => s.market !== "ETF" && s.volLots >= 300 && (s.yield || 0) <= 15 && !s.name.includes("*"))
+        .sort((a, b) => (b.totalScore || 0) * 0.7 + (b.momentumScore || 0) * 0.3 - ((a.totalScore || 0) * 0.7 + (a.momentumScore || 0) * 0.3))
+    );
+  } else if (roleKey === "smart") {
+    pushList(smartPicks.filter((s) => !s.name.includes("*")));
+    pushList(
+      fullPool
+        .filter((s) => s.market !== "ETF" && s.volLots >= 150 && ((s.instNetLots || 0) > 0 || (s.major400Pct || 0) >= 55) && !s.name.includes("*"))
+        .sort((a, b) => ((b.major400Pct || 0) * 0.5 + (b.instVolRatio || 0) * 1.2 + (b.totalScore || 0) * 0.4) - ((a.major400Pct || 0) * 0.5 + (a.instVolRatio || 0) * 1.2 + (a.totalScore || 0) * 0.4))
+    );
+  } else if (roleKey === "etf") {
+    pushList((picks.hotEtfs || []).filter((e) => e.etfCategory !== "槓桿反向"));
+    pushList(
+      fullPool
+        .filter((s) => s.market === "ETF" && s.volLots >= 200 && s.etfCategory !== "槓桿反向")
+        .sort((a, b) => (b.totalScore || 0) * 0.6 + Math.min(30, (b.tradeValue || 0)) - ((a.totalScore || 0) * 0.6 + Math.min(30, (a.tradeValue || 0))))
+    );
+  }
+
+  pushList(fullPool.filter((s) => s.volLots >= 100 && s.etfCategory !== "槓桿反向" && (s.yield || 0) <= 15 && !s.name.includes("*")));
+
+  if (minYield > 0) {
+    merged.sort((a, b) => {
+      const aY = Math.min(14, a.yield || 0);
+      const bY = Math.min(14, b.yield || 0);
+      const aHit = aY >= minYield ? 1 : 0;
+      const bHit = bY >= minYield ? 1 : 0;
+      if (aHit !== bHit) return bHit - aHit;
+      return (b.totalScore || 50) + bY * 2.2 - ((a.totalScore || 50) + aY * 2.2);
+    });
+  }
+  return merged;
+}
+
+function allocateBuilderSlots(roles, totalCount) {
+  const counts = roles.map(() => 1);
+  let rem = Math.max(0, totalCount - roles.length);
+  const rawExtras = roles.map((r) => (r.weight / 100) * rem);
+  const floors = rawExtras.map((x) => Math.floor(x));
+  floors.forEach((f, i) => (counts[i] += f));
+  let left = rem - floors.reduce((a, b) => a + b, 0);
+  const fracs = rawExtras.map((x, i) => ({ i, frac: x - floors[i] })).sort((a, b) => b.frac - a.frac);
+  for (let k = 0; k < left; k++) {
+    counts[fracs[k % fracs.length].i]++;
+  }
+
+  const slots = [];
+  roles.forEach((r, idx) => {
+    const n = counts[idx];
+    const perW = r.weight / n;
+    for (let j = 0; j < n; j++) {
+      slots.push({
+        roleKey: r.key,
+        roleLabel: r.label,
+        badgeClass: r.badgeClass,
+        targetWeight: perW,
+      });
+    }
+  });
+  return slots;
+}
+
+function buildOneLineReason(s, roleKey) {
+  if (roleKey === "smart") {
+    const m400 = s.major400Pct ? `400張大戶 ${fmtNum(s.major400Pct, 1)}%` : "籌碼集中";
+    const inst = s.instNetLots > 0 ? `・法人買超 +${fmtInt(s.instNetLots)}張` : "";
+    const mrg = s.marginDiff < 0 ? `・融資減 ${fmtInt(Math.abs(s.marginDiff))}張` : "";
+    return `${m400}${inst}${mrg}`;
+  }
+  if (roleKey === "core" || roleKey === "defense") {
+    const yld = s.yield > 0 ? `殖利率 ${fmtNum(s.yield, 2)}%` : "穩健核心";
+    const pe = s.pe > 0 ? `・PE ${fmtNum(s.pe, 1)}x` : s.etfCategory ? `・${s.etfCategory}ETF` : "";
+    return `${yld}${pe}・存股防禦 ${s.dividendScore || s.totalScore} 分`;
+  }
+  if (roleKey === "growth") {
+    const yoy = s.revYoY ? `月營收 YoY ${fmtSignedPct(s.revYoY)}` : "基本面成長";
+    const pe = s.pe > 0 ? `・本益比 ${fmtNum(s.pe, 1)}x` : "";
+    return `${yoy}${pe}，價值成長黑馬`;
+  }
+  if (roleKey === "etf") {
+    const cat = s.etfCategory ? `${s.etfCategory}ETF` : "熱門ETF";
+    const yld = s.yield > 0 ? `・殖利率 ${fmtNum(s.yield, 2)}%` : "";
+    return `${cat}${yld}・日均量 ${fmtInt(s.volLots)} 張`;
+  }
+  return `量化總分 ${s.totalScore}・營收 YoY ${fmtSignedPct(s.revYoY)}・強勢核心龍頭`;
+}
+
+function formatQtyLabel(shares) {
+  const lots = Math.floor(shares / 1000);
+  const odd = shares % 1000;
+  if (lots > 0 && odd > 0) return `${lots} 張 + ${fmtInt(odd)} 股`;
+  if (lots > 0) return `${fmtInt(shares)} 股 (${lots} 張)`;
+  return `${fmtInt(odd)} 股 (零股)`;
+}
+
+function computeSmartPortfolio() {
+  const capital = Math.max(10000, Number(document.getElementById("bldCapitalInput").value) || 300000);
+  const unitMode = STATE.bldUnit; // 'odd' | 'lot'
+  const feeDiscount = Number(document.getElementById("bldFeeDiscount").value) || 0.6;
+  const feeRate = 0.001425 * feeDiscount;
+  const targetCount = Math.max(3, Math.min(10, Number(document.getElementById("bldCountSlider").value) || 5));
+  const minYield = Number(document.getElementById("bldMinYieldSlider").value) || 0;
+  const strat = BUILDER_STRATEGIES[STATE.bldStrategy] || BUILDER_STRATEGIES.balanced;
+
+  const slots = allocateBuilderSlots(strat.roles, targetCount);
+  const chosenCodes = new Set();
+  const sectorCount = {};
+  const sectorWeight = {};
+  const items = [];
+  let remainingCash = capital;
+
+  const calcFee = (amt) => (amt > 0 ? Math.max(1, Math.floor(amt * feeRate)) : 0);
+
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    const pool = getBuilderRolePool(slot.roleKey, minYield);
+    const idealBudget = capital * (slot.targetWeight / 100);
+    // In lot mode allow borrowing up to remainingCash / remainingSlots * 1.6 so a quality affordable lot still fits
+    const remSlots = slots.length - i;
+    const maxSlotBudget =
+      unitMode === "lot"
+        ? Math.min(remainingCash, Math.max(idealBudget * 1.45, (remainingCash / remSlots) * 1.35))
+        : Math.min(remainingCash, idealBudget);
+
+    let picked = null;
+    for (const s of pool) {
+      if (chosenCodes.has(s.code) || STATE.bldExcluded.has(s.code)) continue;
+      const isEtf = s.market === "ETF";
+      const sec = s.sector || "其他";
+      if (!isEtf) {
+        if ((sectorCount[sec] || 0) >= 2) continue;
+        if ((sectorWeight[sec] || 0) + slot.targetWeight > 40.5) continue;
+      }
+
+      if (unitMode === "lot") {
+        const oneLotCost = s.price * 1000 + calcFee(s.price * 1000);
+        if (oneLotCost > maxSlotBudget || oneLotCost > remainingCash) continue;
+      } else {
+        const oneShareCost = s.price + calcFee(s.price);
+        if (oneShareCost > remainingCash) continue;
+      }
+      picked = s;
+      break;
+    }
+
+    if (!picked) continue;
+
+    let shares = 0;
+    if (unitMode === "lot") {
+      const budgetForLots = Math.min(remainingCash, Math.max(idealBudget, picked.price * 1000 + calcFee(picked.price * 1000)));
+      const lots = Math.floor(budgetForLots / (picked.price * 1000 * (1 + feeRate)));
+      shares = Math.max(1, lots) * 1000;
+      while (shares > 0 && shares * picked.price + calcFee(shares * picked.price) > remainingCash) {
+        shares -= 1000;
+      }
+    } else {
+      shares = Math.floor(idealBudget / (picked.price * (1 + feeRate)));
+      while (shares > 0 && shares * picked.price + calcFee(shares * picked.price) > remainingCash) {
+        shares -= 1;
+      }
+    }
+
+    if (shares <= 0) continue;
+
+    const stockCost = shares * picked.price;
+    const fee = calcFee(stockCost);
+    const totalCost = stockCost + fee;
+    remainingCash -= totalCost;
+
+    chosenCodes.add(picked.code);
+    if (picked.market !== "ETF") {
+      const sec = picked.sector || "其他";
+      sectorCount[sec] = (sectorCount[sec] || 0) + 1;
+      sectorWeight[sec] = (sectorWeight[sec] || 0) + slot.targetWeight;
+    }
+
+    const buyZone =
+      picked.entryZone ||
+      picked.buyZone ||
+      `${fmtPrice(picked.price * 0.97)}~${fmtPrice(picked.price * 1.01)}`;
+    const stopLoss = picked.stopLoss || Number((picked.price * 0.92).toFixed(2));
+    const targetPrice = picked.targetPrice || Number((picked.price * 1.15).toFixed(2));
+
+    items.push({
+      stock: picked,
+      roleKey: slot.roleKey,
+      roleLabel: slot.roleLabel,
+      badgeClass: slot.badgeClass,
+      targetWeight: slot.targetWeight,
+      shares,
+      stockCost,
+      fee,
+      totalCost,
+      buyZone,
+      stopLoss,
+      targetPrice,
+      reason: buildOneLineReason(picked, slot.roleKey),
+    });
+  }
+
+  // Cash-sweep pass: deploy leftover cash smoothly without exceeding 40% non-ETF industry cap
+  if (items.length > 0 && remainingCash > 0) {
+    const stepUnit = unitMode === "lot" ? 1000 : 1;
+    let improved = true;
+    let guard = 0;
+    while (improved && guard < 25) {
+      improved = false;
+      guard++;
+      const curTotal = items.reduce((a, it) => a + it.totalCost, 0) || 1;
+      // Pick item most under its target weight that we can still afford
+      const ordered = [...items].sort((a, b) => {
+        const diffA = a.targetWeight - (a.totalCost / capital) * 100;
+        const diffB = b.targetWeight - (b.totalCost / capital) * 100;
+        return diffB - diffA;
+      });
+      for (const it of ordered) {
+        const addShares =
+          unitMode === "lot"
+            ? Math.floor(remainingCash / (it.stock.price * 1000 * (1 + feeRate))) * 1000
+            : Math.floor(Math.min(remainingCash, capital * 0.08) / (it.stock.price * (1 + feeRate)));
+        const actualAdd = unitMode === "lot" ? Math.min(addShares, 1000) : Math.max(stepUnit, addShares);
+        if (actualAdd < stepUnit) continue;
+
+        const newShares = it.shares + actualAdd;
+        const newStockCost = newShares * it.stock.price;
+        const newFee = calcFee(newStockCost);
+        const deltaCost = newStockCost + newFee - it.totalCost;
+        if (deltaCost <= 0 || deltaCost > remainingCash) continue;
+
+        // Check 40% non-ETF sector weight cap
+        if (it.stock.market !== "ETF") {
+          const sec = it.stock.sector || "其他";
+          const secCost =
+            items
+              .filter((x) => x.stock.market !== "ETF" && x.stock.sector === sec)
+              .reduce((a, x) => a + x.totalCost, 0) + deltaCost;
+          if ((secCost / (curTotal + deltaCost)) * 100 > 40.5) continue;
+        }
+
+        it.shares = newShares;
+        it.stockCost = newStockCost;
+        it.fee = newFee;
+        it.totalCost = newStockCost + newFee;
+        remainingCash -= deltaCost;
+        improved = true;
+        break;
+      }
+    }
+  }
+
+  // Final metrics
+  const investedTotal = items.reduce((a, it) => a + it.totalCost, 0);
+  const totalFees = items.reduce((a, it) => a + it.fee, 0);
+  const totalStockVal = items.reduce((a, it) => a + it.stockCost, 0) || 1;
+  const cashLeft = Math.max(0, capital - investedTotal);
+  const utilizationPct = (investedTotal / capital) * 100;
+
+  let weightedScore = 0;
+  let weightedYield = 0;
+  let totalAnnualDiv = 0;
+  let peWeightedSum = 0;
+  let peWeightBase = 0;
+  const finalSectorWeights = {};
+  const finalRoleWeights = {};
+
+  items.forEach((it) => {
+    it.actualWeight = (it.totalCost / Math.max(investedTotal, 1)) * 100;
+    it.annualDiv = it.stockCost * ((Number(it.stock.yield) || 0) / 100);
+    const ratio = it.stockCost / totalStockVal;
+    weightedScore += (Number(it.stock.totalScore) || 60) * ratio;
+    weightedYield += (Number(it.stock.yield) || 0) * ratio;
+    totalAnnualDiv += it.annualDiv;
+    if (it.stock.pe > 0 && it.stock.market !== "ETF") {
+      peWeightedSum += it.stock.pe * ratio;
+      peWeightBase += ratio;
+    }
+    const secKey = it.stock.market === "ETF" ? `ETF (${it.stock.etfCategory || "綜合"})` : it.stock.sector || "其他";
+    finalSectorWeights[secKey] = (finalSectorWeights[secKey] || 0) + it.actualWeight;
+    finalRoleWeights[it.roleLabel] = (finalRoleWeights[it.roleLabel] || 0) + it.actualWeight;
+  });
+
+  const avgPe = peWeightBase > 0 ? peWeightedSum / peWeightBase : 0;
+  const uniqueSectors = Object.keys(finalSectorWeights).length;
+  const maxNonEtfSec = Math.max(
+    0,
+    ...Object.entries(finalSectorWeights)
+      .filter(([k]) => !k.startsWith("ETF"))
+      .map(([, v]) => v)
+  );
+  let riskGrade = "S 級 · 極佳分散";
+  let riskGradeClass = "text-down";
+  if (items.length < 3 || maxNonEtfSec > 45) {
+    riskGrade = "B 級 · 適度集中";
+    riskGradeClass = "text-gold";
+  } else if (uniqueSectors >= 4 && maxNonEtfSec <= 38) {
+    riskGrade = "S 級 · 極佳分散";
+    riskGradeClass = "text-down";
+  } else {
+    riskGrade = "A 級 · 良好分散";
+    riskGradeClass = "text-accent";
+  }
+
+  return {
+    capital,
+    unitMode,
+    feeDiscount,
+    strategyKey: STATE.bldStrategy,
+    strategyName: strat.name,
+    items,
+    investedTotal,
+    totalFees,
+    cashLeft,
+    utilizationPct,
+    weightedScore,
+    weightedYield,
+    totalAnnualDiv,
+    monthlyDiv: totalAnnualDiv / 12,
+    avgPe,
+    riskGrade,
+    riskGradeClass,
+    sectorWeights: finalSectorWeights,
+    roleWeights: finalRoleWeights,
+  };
+}
+
+function swapBuilderStock(code, ev) {
+  if (ev) ev.stopPropagation();
+  STATE.bldExcluded.add(code);
+  renderBuilderView();
+}
+
+function renderBuilderView() {
+  if (!STATE.summary) return;
+  const res = computeSmartPortfolio();
+  STATE.bldResult = res;
+
+  // Excluded badge toggle
+  const exclBtn = document.getElementById("bldResetExclBtn");
+  document.getElementById("bldExclCount").textContent = String(STATE.bldExcluded.size);
+  exclBtn.style.display = STATE.bldExcluded.size > 0 ? "inline-flex" : "none";
+
+  // 4 Top KPIs
+  document.getElementById("bldKpiTotalCost").textContent = `NT$ ${fmtInt(res.investedTotal)}`;
+  document.getElementById("bldKpiCashLeft").textContent = `剩餘找零 NT$ ${fmtInt(res.cashLeft)} · 資金使用率 ${res.utilizationPct.toFixed(1)}%`;
+
+  document.getElementById("bldKpiScore").textContent = `${res.weightedScore.toFixed(1)} 分`;
+  const gradeEl = document.getElementById("bldKpiRiskGrade");
+  gradeEl.textContent = `${res.riskGrade}（涵蓋 ${Object.keys(res.sectorWeights).length} 大產業/類型）`;
+  gradeEl.className = res.riskGradeClass;
+
+  document.getElementById("bldKpiAnnualDiv").textContent = `NT$ ${fmtInt(res.totalAnnualDiv)}`;
+  document.getElementById("bldKpiMonthlyDiv").textContent = `平均每月加菜金 NT$ ${fmtInt(res.monthlyDiv)} / 月`;
+
+  document.getElementById("bldKpiYield").textContent = `${res.weightedYield.toFixed(2)}%`;
+  document.getElementById("bldKpiPe").textContent = res.avgPe > 0 ? `加權平均本益比 ${res.avgPe.toFixed(1)}x` : "以 ETF 為主（無個股 PE）";
+
+  document.getElementById("bldFeeSummaryBadge").textContent = `預估券商手續費：NT$ ${fmtInt(res.totalFees)}（${(res.feeDiscount * 10).toFixed(1).replace(".0", "")} 折）`;
+
+  const roleSummaryText = Object.entries(res.roleWeights)
+    .map(([k, v]) => `${k} ${v.toFixed(1)}%`)
+    .join("  ·  ");
+  document.getElementById("bldRoleSummaryBar").textContent = roleSummaryText || "尚未配置";
+
+  // Order hint if lot mode couldn't fill all requested slots due to budget
+  const requestedN = Number(document.getElementById("bldCountSlider").value) || 5;
+  const hintEl = document.getElementById("bldOrderHint");
+  if (res.unitMode === "lot" && res.items.length < requestedN) {
+    hintEl.innerHTML = `<span class="text-gold">💡 目前本金 NT$${fmtInt(res.capital)} 在「僅買整張」模式下成功配置 ${res.items.length} 檔平價績優股；若欲配置滿 ${requestedN} 檔或納入高價龍頭股，建議切換「整張 + 零股精準配置」。</span>`;
+  } else {
+    hintEl.textContent = "點擊任一股票列可查看 360° K 線與 1 年回測；點擊右側「🔄 換一檔」可即時遞補同策略池下一順位高分股";
+  }
+
+  // Order Cart Table
+  const tbody = document.getElementById("bldOrderTableBody");
+  if (!res.items.length) {
+    tbody.innerHTML = `<tr><td colspan="10" class="center" style="padding:32px;color:var(--text-muted);">預算不足以買進整張標的，請提高本金或切換為「整張 + 零股精準配置」模式。</td></tr>`;
+  } else {
+    tbody.innerHTML = res.items
+      .map(
+        (it) => `
+        <tr onclick="openStockDeepDive('${it.stock.code}')">
+          <td class="left"><span class="role-badge ${it.badgeClass}">${escapeHtml(it.roleLabel)}</span></td>
+          <td class="left">
+            <span class="mono" style="font-weight:800;color:#38bdf8;">${it.stock.code}</span>
+            <span style="font-weight:700;margin-left:5px;">${escapeHtml(it.stock.name)}</span>
+            <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(it.stock.market)} · ${escapeHtml(it.stock.etfCategory || it.stock.sector)}</div>
+          </td>
+          <td class="mono" style="font-weight:700;">${fmtPrice(it.stock.price)}</td>
+          <td class="mono text-accent" style="font-weight:700;">${it.actualWeight.toFixed(1)}%</td>
+          <td class="mono" style="font-weight:800;color:#f8fafc;">${formatQtyLabel(it.shares)}</td>
+          <td class="mono">$${fmtInt(it.totalCost)}<div style="font-size:10.5px;color:var(--text-muted);">費 $${fmtInt(it.fee)}</div></td>
+          <td class="mono text-up" style="font-weight:700;">+$${fmtInt(it.annualDiv)}<div style="font-size:10.5px;color:var(--gold);">${it.stock.yield > 0 ? fmtNum(it.stock.yield, 2) + "%" : "--"}</div></td>
+          <td class="mono" style="font-size:11.5px;">
+            <div class="text-accent">${escapeHtml(it.buyZone)}</div>
+            <div class="text-down">停損 ${fmtPrice(it.stopLoss)}</div>
+          </td>
+          <td class="left" style="white-space:normal;min-width:170px;max-width:240px;font-size:11.5px;color:#cbd5e1;line-height:1.4;">${escapeHtml(it.reason)}</td>
+          <td class="center" onclick="event.stopPropagation()">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="swapBuilderStock('${it.stock.code}', event)" title="排除此股並遞補同策略池下一順位高分股">🔄 換一檔</button>
+          </td>
+        </tr>`
+      )
+      .join("");
+  }
+
+  // Dual Charts
+  renderBuilderCharts(res);
+  refreshIcons();
+}
+
+function renderBuilderCharts(res) {
+  const palette = ["#38bdf8", "#f43f5e", "#f59e0b", "#10b981", "#818cf8", "#ec4899", "#14b8a6", "#a855f7", "#fb923c", "#64748b"];
+
+  // 1. Role & Stock Pie Chart
+  const pieCtx = document.getElementById("bldRolePieCanvas").getContext("2d");
+  if (STATE.bldRolePieChart) STATE.bldRolePieChart.destroy();
+  STATE.bldRolePieChart = new Chart(pieCtx, {
+    type: "doughnut",
+    data: {
+      labels: res.items.map((it) => `[${it.roleLabel}] ${it.stock.code} ${it.stock.name}`),
+      datasets: [
+        {
+          data: res.items.map((it) => Number(it.actualWeight.toFixed(1))),
+          backgroundColor: res.items.map((_, i) => palette[i % palette.length]),
+          borderColor: "#0c1322",
+          borderWidth: 2,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: "58%",
+      plugins: {
+        legend: {
+          position: "right",
+          labels: { color: "#cbd5e1", font: { size: 11.5 }, boxWidth: 11, padding: 8 },
+        },
+      },
+    },
+  });
+
+  // 2. Sector Dispersion Horizontal Bar Chart
+  const secEntries = Object.entries(res.sectorWeights).sort((a, b) => b[1] - a[1]);
+  const barCtx = document.getElementById("bldSectorBarCanvas").getContext("2d");
+  if (STATE.bldSectorBarChart) STATE.bldSectorBarChart.destroy();
+  STATE.bldSectorBarChart = new Chart(barCtx, {
+    type: "bar",
+    data: {
+      labels: secEntries.map(([k]) => k),
+      datasets: [
+        {
+          label: "產業佔比 %",
+          data: secEntries.map(([, v]) => Number(v.toFixed(1))),
+          backgroundColor: secEntries.map(([k, v]) =>
+            k.startsWith("ETF") ? "rgba(245, 158, 11, 0.78)" : v > 38 ? "rgba(244, 63, 94, 0.78)" : "rgba(56, 189, 248, 0.78)"
+          ),
+          borderRadius: 6,
+          barThickness: 20,
+        },
+      ],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          min: 0,
+          max: Math.max(45, Math.ceil(Math.max(...secEntries.map(([, v]) => v), 40) / 10) * 10),
+          ticks: { color: "#94a3b8", callback: (v) => v + "%" },
+          grid: { color: "rgba(30, 41, 59, 0.55)" },
+        },
+        y: {
+          ticks: { color: "#e2e8f0", font: { size: 11.5 } },
+          grid: { display: false },
+        },
+      },
+      plugins: { legend: { display: false } },
+    },
+  });
+}
+
+function importBuilderToPaperTrading() {
+  const res = STATE.bldResult;
+  if (!res || !res.items.length) return;
+  const today = new Date().toISOString().slice(0, 10);
+  res.items.forEach((it, idx) => {
+    STATE.paperTrades.unshift({
+      id: `${it.stock.code}_${Date.now()}_${idx}`,
+      code: it.stock.code,
+      name: it.stock.name,
+      buyPrice: it.stock.price,
+      shares: it.shares,
+      tp: it.targetPrice,
+      sl: it.stopLoss,
+      createdAt: today,
+    });
+  });
+  savePaperTrades();
+  renderPortfolioView();
+  renderNotificationBell();
+  if (confirm(`已成功將這組 ${res.items.length} 檔 AI 投組（共 NT$${fmtInt(res.investedTotal)}）匯入「實戰模擬交易帳本」並啟用停利停損監控！\n\n要立即前往帳本檢視嗎？`)) {
+    switchView("portfolio");
+  }
+}
+
+function syncBuilderToWatchlist() {
+  const res = STATE.bldResult;
+  if (!res || !res.items.length) return;
+  STATE.watchlist = res.items.map((it) => it.stock.code);
+  STATE.weights = {};
+  res.items.forEach((it) => {
+    STATE.weights[it.stock.code] = Number(it.actualWeight.toFixed(1));
+  });
+  saveLocalWatchlist();
+  document.getElementById("portCapitalInput").value = res.capital;
+  renderPortfolioView();
+  if (confirm(`已將 ${res.items.length} 檔標的與精算權重同步覆寫至「自選權重配置表」！\n\n要立即前往檢視嗎？`)) {
+    switchView("portfolio");
+  }
+}
+
+async function copyBuilderCartText() {
+  const res = STATE.bldResult;
+  if (!res || !res.items.length) return;
+  const lines = [
+    `【AlphaTW 智慧投組下單購物車】${res.strategyName}`,
+    `投入預算：NT$${fmtInt(res.capital)}｜實際投入：NT$${fmtInt(res.investedTotal)}（含費 NT$${fmtInt(res.totalFees)}）｜剩餘：NT$${fmtInt(res.cashLeft)}`,
+    `預估殖利率：${res.weightedYield.toFixed(2)}%｜年領股息：NT$${fmtInt(res.totalAnnualDiv)}（約 NT$${fmtInt(res.monthlyDiv)}/月）`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+  ];
+  res.items.forEach((it, i) => {
+    lines.push(
+      `${i + 1}. [${it.roleLabel}] ${it.stock.code} ${it.stock.name}｜現價 ${fmtPrice(it.stock.price)}｜權重 ${it.actualWeight.toFixed(1)}%\n` +
+        `   ▶ 買進數量：${formatQtyLabel(it.shares)}｜預估花費 NT$${fmtInt(it.totalCost)}\n` +
+        `   ▶ 買進區間：${it.buyZone}｜停損參考：${fmtPrice(it.stopLoss)}`
+    );
+  });
+  lines.push(`━━━━━━━━━━━━━━━━━━━━`);
+  lines.push(`AlphaTW Pro Max：https://alphatw-terminal.vercel.app/`);
+
+  try {
+    await navigator.clipboard.writeText(lines.join("\n"));
+    const txtEl = document.getElementById("bldCopyCartText");
+    txtEl.textContent = "已複製到剪貼簿 ✓";
+    setTimeout(() => (txtEl.textContent = "複製下單購物車清單"), 2200);
+  } catch {
+    alert(lines.join("\n"));
+  }
+}
+
+async function askAiReviewBuilderPortfolio() {
+  const res = STATE.bldResult;
+  if (!res || !res.items.length) return;
+  const box = document.getElementById("bldAiReviewBox");
+  box.style.display = "block";
+  box.textContent = "Gemini AI 投組顧問正在深度審核這組配置的殖利率、產業分散度、大戶籌碼與下檔風險...";
+
+  try {
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: `請以機構投資委員會（IC）視角，嚴格點評以下剛生成的台股投資組合優缺點，包含：1. 整體攻守平衡與資金效率評估 2. 各檔角色互補性與亮點 3. 潛在產業或景氣循環風險 4. 實際分批建倉與停損再平衡建議。`,
+        marketContext: {
+          portfolioBuilder: {
+            strategy: res.strategyName,
+            capital: res.capital,
+            unitMode: res.unitMode === "lot" ? "僅買整張" : "整張+零股",
+            investedTotal: res.investedTotal,
+            utilizationPct: Number(res.utilizationPct.toFixed(1)),
+            weightedScore: Number(res.weightedScore.toFixed(1)),
+            weightedYieldPct: Number(res.weightedYield.toFixed(2)),
+            avgPe: Number(res.avgPe.toFixed(1)),
+            annualDividend: Math.round(res.totalAnnualDiv),
+            sectorWeights: res.sectorWeights,
+            holdings: res.items.map((it) => ({
+              role: it.roleLabel,
+              code: it.stock.code,
+              name: it.stock.name,
+              sector: it.stock.etfCategory || it.stock.sector,
+              price: it.stock.price,
+              shares: it.shares,
+              weightPct: Number(it.actualWeight.toFixed(1)),
+              pe: it.stock.pe,
+              yieldPct: it.stock.yield,
+              revYoY: it.stock.revYoY,
+              major400Pct: it.stock.major400Pct || 0,
+              instNetLots: it.stock.instNetLots || 0,
+              score: it.stock.totalScore,
+            })),
+          },
+        },
+      }),
+    });
+    const json = await resp.json();
+    box.textContent = json.reply || json.error || "點評失敗";
+  } catch (err) {
+    box.textContent = `連線錯誤：${err.message}`;
+  }
+}
+
 /* ---------- VIEW 6: PORTFOLIO & WATCHLIST ---------- */
 function ensurePortfolioWeights() {
   const list = STATE.watchlist;
@@ -2364,6 +3075,45 @@ function bindGlobalEvents() {
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
+
+  // AI Portfolio Builder Controls
+  document.getElementById("bldCapitalInput").addEventListener("input", renderBuilderView);
+  document.getElementById("bldFeeDiscount").addEventListener("change", renderBuilderView);
+  document.getElementById("bldRecalcBtn").addEventListener("click", renderBuilderView);
+  document.getElementById("bldResetExclBtn").addEventListener("click", () => {
+    STATE.bldExcluded.clear();
+    renderBuilderView();
+  });
+  document.querySelectorAll("#bldUnitTabs .seg-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#bldUnitTabs .seg-tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      STATE.bldUnit = btn.dataset.unit;
+      renderBuilderView();
+    });
+  });
+  document.querySelectorAll("#bldStrategyGrid .strategy-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#bldStrategyGrid .strategy-card").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      STATE.bldStrategy = btn.dataset.strategy;
+      STATE.bldExcluded.clear();
+      renderBuilderView();
+    });
+  });
+  document.getElementById("bldCountSlider").addEventListener("input", (e) => {
+    document.getElementById("bldCountLabel").textContent = `${e.target.value} 檔`;
+    renderBuilderView();
+  });
+  document.getElementById("bldMinYieldSlider").addEventListener("input", (e) => {
+    const v = Number(e.target.value);
+    document.getElementById("bldMinYieldLabel").textContent = v > 0 ? `≥ ${v.toFixed(1)}%` : "不限 (0.0%)";
+    renderBuilderView();
+  });
+  document.getElementById("bldImportPaperBtn").addEventListener("click", importBuilderToPaperTrading);
+  document.getElementById("bldSyncWatchBtn").addEventListener("click", syncBuilderToWatchlist);
+  document.getElementById("bldCopyCartBtn").addEventListener("click", copyBuilderCartText);
+  document.getElementById("bldAskAiReviewBtn").addEventListener("click", askAiReviewBuilderPortfolio);
 
   // PWA Install Button
   const pwaBtn = document.getElementById("pwaInstallBtn");

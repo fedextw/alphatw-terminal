@@ -134,6 +134,11 @@
         <i data-lucide="candlestick-chart" style="width:17px;height:17px;"></i>
         <span>個股 360° 診斷</span>
       </button>
+      <button class="nav-item" data-view="builder" type="button">
+        <i data-lucide="brain-circuit" style="width:17px;height:17px;color:#38bdf8;"></i>
+        <span>智慧投組大師</span>
+        <span class="nav-badge" style="background:linear-gradient(135deg,#0284c7,#6366f1);color:#fff;font-weight:800;">AI</span>
+      </button>
       <button class="nav-item" data-view="portfolio" type="button">
         <i data-lucide="briefcase" style="width:17px;height:17px;"></i>
         <span>自選與資金配置</span>
@@ -941,6 +946,244 @@
             </div>
             <div id="ddAiOutput" class="ai-response-box">點擊上方「立即產生 AI 診斷」，Gemini 將結合此股即時 6 個月 K 線均線、RSI/MACD、估值與營收 YoY 撰寫機構級多空分析報告。</div>
           </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5.5: AI PORTFOLIO BUILDER ==================== -->
+      <section id="view-builder" class="view-panel">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">
+              <i data-lucide="brain-circuit" style="width:23px;height:23px;color:#38bdf8;"></i>
+              智慧投組配置大師（AI Portfolio Builder）
+              <span class="pro-badge">NEW</span>
+            </h1>
+            <p class="page-desc">輸入預算與投資偏好，系統自動串接全台 2,300+ 檔量化與大戶籌碼資料庫，嚴格執行產業分散風控並精算可直接下單的張數與零股購物車</p>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button id="bldResetExclBtn" class="btn btn-ghost btn-sm" type="button" style="display:none;">
+              <i data-lucide="rotate-ccw" style="width:14px;height:14px;"></i> 重設已排除個股 (<span id="bldExclCount">0</span>)
+            </button>
+            <button id="bldRecalcBtn" class="btn btn-primary btn-sm" type="button">
+              <i data-lucide="refresh-cw" style="width:14px;height:14px;"></i> 重新計算投組
+            </button>
+          </div>
+        </div>
+
+        <!-- STEP 1 & STEP 2: INTERACTIVE CONFIGURATOR CARD -->
+        <div class="card" style="margin-bottom:16px;border-color:rgba(56,189,248,0.32);">
+          <!-- Step 1 -->
+          <div style="margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--border-subtle);">
+            <div style="font-size:13.5px;font-weight:800;color:#7dd3fc;margin-bottom:10px;display:flex;align-items:center;gap:6px;">
+              <span class="badge badge-accent mono">STEP 1</span> 設定投入本金、買進單位與券商手續費
+            </div>
+
+            <div class="filter-bar" style="margin-bottom:10px;">
+              <div class="field" style="width:210px;">
+                <label>預計投入總本金（新台幣 NT$）</label>
+                <input id="bldCapitalInput" type="number" class="input mono" value="300000" min="10000" step="10000" style="font-size:15px;font-weight:700;" />
+              </div>
+
+              <div class="field">
+                <label>買進單位模式（台股實戰切換）</label>
+                <div class="seg-tabs" id="bldUnitTabs">
+                  <button class="seg-tab active" data-unit="odd" type="button">整張 + 零股精準配置</button>
+                  <button class="seg-tab" data-unit="lot" type="button">僅買整張 (1,000股倍數)</button>
+                </div>
+              </div>
+
+              <div class="field" style="width:165px;">
+                <label>券商電子下單手續費折數</label>
+                <select id="bldFeeDiscount" class="select mono">
+                  <option value="0.28">2.8 折 (0.0399%)</option>
+                  <option value="0.3">3 折 (0.0428%)</option>
+                  <option value="0.5">5 折 (0.0713%)</option>
+                  <option value="0.6" selected>6 折預設 (0.0855%)</option>
+                  <option value="1.0">無折扣 (0.1425%)</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Quick Capital Preset Buttons -->
+            <div class="chip-row" style="margin-bottom:0;">
+              <span style="font-size:11.5px;color:var(--text-muted);align-self:center;margin-right:2px;">快捷預算：</span>
+              <button class="chip" type="button" onclick="setBuilderCapital(50000)">5萬 (小資零股)</button>
+              <button class="chip" type="button" onclick="setBuilderCapital(150000)">15萬</button>
+              <button class="chip active" type="button" onclick="setBuilderCapital(300000)">30萬</button>
+              <button class="chip" type="button" onclick="setBuilderCapital(500000)">50萬</button>
+              <button class="chip" type="button" onclick="setBuilderCapital(1000000)">100萬</button>
+              <button class="chip" type="button" onclick="setBuilderCapital(3000000)">300萬</button>
+              <button class="chip" type="button" onclick="setBuilderCapital(5000000)">500萬</button>
+            </div>
+          </div>
+
+          <!-- Step 2: 4 Golden Strategy Cards -->
+          <div>
+            <div style="font-size:13.5px;font-weight:800;color:#7dd3fc;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="badge badge-accent mono">STEP 2</span> 選擇四大黃金配置策略與進階微調
+              </div>
+              <span class="text-muted" style="font-size:11.5px;font-weight:500;">強制風控：單一非 ETF 產業 ≤ 2 檔、權重合計 ≤ 40%</span>
+            </div>
+
+            <div class="strategy-grid" id="bldStrategyGrid" style="margin-bottom:14px;">
+              <button class="strategy-card" data-strategy="dividend" type="button">
+                <div class="strategy-title">
+                  <span>🛡️ 穩健領息存股組</span>
+                  <span class="badge badge-gold" style="font-size:10px;">高息抗跌</span>
+                </div>
+                <div class="strategy-ratio">70% 高殖利率績優股與高息 ETF + 30% 低波動防禦權值股</div>
+                <div class="strategy-goal">目標：最大化穩定現金殖利率與低波動防禦力</div>
+              </button>
+
+              <button class="strategy-card active" data-strategy="balanced" type="button">
+                <div class="strategy-title">
+                  <span>⚖️ 核心衛星・攻守兼備組</span>
+                  <span class="badge badge-accent" style="font-size:10px;">預設推薦</span>
+                </div>
+                <div class="strategy-ratio">40% 核心存股/市值 ETF + 35% 潛在資優黑馬 + 25% 大戶提前佈局</div>
+                <div class="strategy-goal">目標：兼具股息保護網與波段超額報酬</div>
+              </button>
+
+              <button class="strategy-card" data-strategy="growth" type="button">
+                <div class="strategy-title">
+                  <span>🚀 潛在資優成長組</span>
+                  <span class="badge badge-up" style="font-size:10px;">資本利得</span>
+                </div>
+                <div class="strategy-ratio">60% 營收 YoY 爆發低本益比資優股 + 40% AI 與產業龍頭強勢股</div>
+                <div class="strategy-goal">目標：聚焦高成長基本面與價差爆發力</div>
+              </button>
+
+              <button class="strategy-card" data-strategy="smartmoney" type="button">
+                <div class="strategy-title">
+                  <span>🐋 主力大戶順風車組</span>
+                  <span class="badge" style="font-size:10px;background:rgba(244,63,94,0.2);color:#fda4af;border:1px solid rgba(244,63,94,0.4);">籌碼卡位</span>
+                </div>
+                <div class="strategy-ratio">75% 大戶籌碼集中/法人連買低位階股 + 25% 強勢動能 ETF</div>
+                <div class="strategy-goal">目標：跟隨聰明錢提前卡位整理區起漲段</div>
+              </button>
+            </div>
+
+            <!-- Advanced Fine-Tuning Sliders -->
+            <div class="grid grid-2" style="gap:16px;background:rgba(7,11,20,0.62);padding:12px 14px;border-radius:10px;border:1px solid var(--border-subtle);">
+              <div class="field">
+                <label>配置檔數上限：<span id="bldCountLabel" class="mono text-accent" style="font-size:13px;">5 檔</span>（3 ~ 10 檔）</label>
+                <input id="bldCountSlider" type="range" min="3" max="10" step="1" value="5" style="accent-color:#38bdf8;" />
+              </div>
+              <div class="field">
+                <label>最低目標平均殖利率：<span id="bldMinYieldLabel" class="mono text-gold" style="font-size:13px;">不限 (0.0%)</span></label>
+                <input id="bldMinYieldSlider" type="range" min="0" max="7" step="0.5" value="0" style="accent-color:#f59e0b;" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 3: PORTFOLIO HEALTH KPI DASHBOARD -->
+        <div class="grid grid-4" style="margin-bottom:16px;">
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">實際投入總成本（含手續費）</div>
+            <div class="stat-val mono text-accent" id="bldKpiTotalCost" style="font-size:20px;">--</div>
+            <div class="mono text-muted" style="font-size:11.5px;margin-top:3px;" id="bldKpiCashLeft">剩餘現金 -- · 使用率 --%</div>
+          </div>
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">投組加權量化總分 &amp; 分散評級</div>
+            <div class="stat-val mono" id="bldKpiScore" style="font-size:20px;">--</div>
+            <div style="font-size:11.5px;margin-top:3px;" id="bldKpiRiskGrade">--</div>
+          </div>
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">預估全年可領現金股息</div>
+            <div class="stat-val mono text-up" id="bldKpiAnnualDiv" style="font-size:20px;">--</div>
+            <div class="mono text-gold" style="font-size:11.5px;margin-top:3px;" id="bldKpiMonthlyDiv">平均每月加菜金 --</div>
+          </div>
+          <div class="card" style="padding:14px 16px;">
+            <div class="stat-label">投組加權殖利率 &amp; 平均本益比</div>
+            <div class="stat-val mono text-gold" id="bldKpiYield" style="font-size:20px;">--</div>
+            <div class="mono text-secondary" style="font-size:11.5px;margin-top:3px;" id="bldKpiPe">加權平均本益比 --</div>
+          </div>
+        </div>
+
+        <!-- DUAL VISUALIZATION CHARTS -->
+        <div class="grid grid-2" style="margin-bottom:16px;">
+          <div class="card">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div>
+                <div class="card-title">標的與策略角色配置圓餅圖</div>
+                <div class="card-subtitle" id="bldRoleSummaryBar">核心 / 成長 / 籌碼佔比</div>
+              </div>
+            </div>
+            <div style="height:240px;position:relative;">
+              <canvas id="bldRolePieCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div>
+                <div class="card-title">產業風險分散分佈圖</div>
+                <div class="card-subtitle">單一非 ETF 產業上限 40%，確保抗單一族群波動風險</div>
+              </div>
+            </div>
+            <div style="height:240px;position:relative;">
+              <canvas id="bldSectorBarCanvas"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- ACTIONABLE ORDER CART TABLE -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">
+                <i data-lucide="shopping-bag" style="width:17px;height:17px;color:#38bdf8;"></i>
+                可直接照單買進的配置明細表（下單購物車）
+              </div>
+              <div class="card-subtitle" id="bldOrderHint">點擊任一股票列可查看 360° K 線與 1 年回測；點擊右側「🔄 換一檔」可即時遞補同策略池下一順位高分股</div>
+            </div>
+            <span id="bldFeeSummaryBadge" class="badge badge-muted mono">預估手續費：NT$ 0</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="left">策略角色</th>
+                  <th class="left">代號 / 名稱 &amp; 產業</th>
+                  <th>現價</th>
+                  <th>權重 %</th>
+                  <th>建議買進數量</th>
+                  <th>預估花費 (含費)</th>
+                  <th>預估年領股息</th>
+                  <th>買進區間 / 停損</th>
+                  <th class="left">入選一句話亮點</th>
+                  <th class="center" style="width:92px;">替換</th>
+                </tr>
+              </thead>
+              <tbody id="bldOrderTableBody"></tbody>
+            </table>
+          </div>
+
+          <!-- 4 ONE-CLICK ACTION BUTTONS -->
+          <div class="builder-actions-bar">
+            <button id="bldImportPaperBtn" class="btn btn-primary" type="button">
+              <i data-lucide="rocket" style="width:15px;height:15px;"></i>
+              <span>一鍵全部匯入「實戰模擬交易帳本」</span>
+            </button>
+            <button id="bldSyncWatchBtn" class="btn btn-ghost" type="button" style="border-color:rgba(245,158,11,0.45);color:#fcd34d;">
+              <i data-lucide="star" style="width:15px;height:15px;"></i>
+              <span>同步覆寫至「自選權重配置表」</span>
+            </button>
+            <button id="bldCopyCartBtn" class="btn btn-ghost" type="button">
+              <i data-lucide="clipboard-copy" style="width:15px;height:15px;"></i>
+              <span id="bldCopyCartText">複製下單購物車清單</span>
+            </button>
+            <button id="bldAskAiReviewBtn" class="btn btn-ai" type="button" style="margin-left:auto;">
+              <i data-lucide="sparkles" style="width:15px;height:15px;"></i>
+              <span>請 Gemini AI 點評此投組優缺點</span>
+            </button>
+          </div>
+
+          <!-- Gemini AI Portfolio Review Output -->
+          <div id="bldAiReviewBox" class="ai-response-box" style="display:none;"></div>
         </div>
       </section>
 
