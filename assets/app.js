@@ -29,12 +29,16 @@ const STATE = {
 
   // Deep Dive
   ddCode: "2330",
+  ddTf: "1d",
+  ddTfCache: {},
   ddData: null,
   ddChart: null,
   ddSeries: {},
   ddRadarChart: null,
 
   // Dashboard TAIEX Chart
+  taiexTf: "1d",
+  taiexTfCache: {},
   taiexChart: null,
   taiexCandleSeries: null,
   taiexShowLegend: null,
@@ -682,7 +686,7 @@ function applyLiveQuotesPayload(data) {
         lastC.high = Math.max(lastC.high || liveBar.high, liveBar.high);
         lastC.low = Math.min(lastC.low || liveBar.low, liveBar.low);
       }
-      if (STATE.taiexCandleSeries) {
+      if (STATE.taiexCandleSeries && STATE.taiexTf === "1d") {
         try {
           STATE.taiexCandleSeries.update({
             time: liveBar.time,
@@ -1429,10 +1433,115 @@ function renderMarketRegime() {
   }
 }
 
-function renderTaiexChart(candles) {
+const TF_LABEL_MAP = {
+  "15m": "15分K",
+  "60m": "60分K",
+  "1d": "日K",
+  "1w": "週K",
+  "1m": "月K",
+};
+
+function setTimeframeButtonsState(containerId, activeTf, disabled = false) {
+  document.querySelectorAll(`#${containerId} .tf-btn`).forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tf === activeTf);
+    btn.disabled = disabled;
+  });
+}
+
+async function switchTaiexTimeframe(tf) {
+  const statusEl = document.getElementById("taiexTfStatus");
+  const legendEl = document.getElementById("taiexLegend");
+  const tfLabel = TF_LABEL_MAP[tf] || tf;
+
+  STATE.taiexTf = tf;
+  setTimeframeButtonsState("taiexTfTabs", tf, true);
+
+  // Instant path for 1d using already-loaded summary candles
+  if (tf === "1d" && Array.isArray(STATE.summary?.taiex?.candles) && STATE.summary.taiex.candles.length) {
+    renderTaiexChart(STATE.summary.taiex.candles, { isIntraday: false, timeframeLabel: "日K" });
+    setTimeframeButtonsState("taiexTfTabs", "1d", false);
+    if (statusEl) {
+      statusEl.className = "tf-status-pill mono";
+      statusEl.textContent = `日K · 共 ${STATE.summary.taiex.candles.length} 根 · 均線依週期重算`;
+    }
+    return;
+  }
+
+  // 60s client-side cache for snappy timeframe switching
+  const cached = STATE.taiexTfCache[tf];
+  if (cached && Date.now() - cached.ts < 60000) {
+    const eff = cached.effectiveTimeframe || tf;
+    STATE.taiexTf = eff;
+    renderTaiexChart(cached.candles, {
+      isIntraday: cached.isIntraday,
+      timeframeLabel: cached.timeframeLabel || tfLabel,
+    });
+    setTimeframeButtonsState("taiexTfTabs", eff, false);
+    if (statusEl) {
+      statusEl.className = `tf-status-pill mono${cached.fallbackNotice ? " warn" : ""}`;
+      statusEl.textContent = cached.fallbackNotice
+        ? `⚠ ${cached.fallbackNotice}`
+        : `${cached.timeframeLabel} · 共 ${cached.candles.length} 根 · 均線依週期重算`;
+    }
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.className = "tf-status-pill mono";
+    statusEl.textContent = `⏳ 載入大盤 ${tfLabel} 資料與均線中...`;
+  }
+  if (legendEl) {
+    legendEl.innerHTML = `<span style="color:#7dd3fc;">正在載入台灣加權指數 ${escapeHtml(tfLabel)}...</span>`;
+  }
+
+  try {
+    const data = await MarketDataClient.fetchSingleStock({
+      code: "^TWII",
+      timeframe: tf,
+      chartOnly: "1",
+    });
+    const eff = data.effectiveTimeframe || tf;
+    STATE.taiexTf = eff;
+    STATE.taiexTfCache[tf] = {
+      candles: data.candles || [],
+      isIntraday: Boolean(data.isIntraday),
+      effectiveTimeframe: eff,
+      timeframeLabel: data.timeframeLabel || TF_LABEL_MAP[eff] || eff,
+      fallbackNotice: data.fallbackNotice || null,
+      ts: Date.now(),
+    };
+    renderTaiexChart(data.candles || [], {
+      isIntraday: Boolean(data.isIntraday),
+      timeframeLabel: data.timeframeLabel || TF_LABEL_MAP[eff] || eff,
+    });
+    setTimeframeButtonsState("taiexTfTabs", eff, false);
+    if (statusEl) {
+      statusEl.className = `tf-status-pill mono${data.fallbackNotice ? " warn" : ""}`;
+      statusEl.textContent = data.fallbackNotice
+        ? `⚠ ${data.fallbackNotice}`
+        : `${data.timeframeLabel || tfLabel} · 共 ${(data.candles || []).length} 根 · 均線依週期重算`;
+    }
+  } catch (err) {
+    console.warn("[TAIEX TF Switch] fallback to 1d:", err.message);
+    STATE.taiexTf = "1d";
+    setTimeframeButtonsState("taiexTfTabs", "1d", false);
+    if (STATE.summary?.taiex?.candles?.length) {
+      renderTaiexChart(STATE.summary.taiex.candles, { isIntraday: false, timeframeLabel: "日K" });
+    }
+    if (statusEl) {
+      statusEl.className = "tf-status-pill mono warn";
+      statusEl.textContent = `⚠ ${tfLabel} 暫時無法載入，已自動回退至日K`;
+    }
+  }
+}
+
+function renderTaiexChart(candles, opts = {}) {
   const box = document.getElementById("taiexChartBox");
   const legend = document.getElementById("taiexLegend");
   if (!box || !window.LightweightCharts || !candles.length) return;
+
+  const isIntraday = Boolean(opts.isIntraday);
+  const tfLabel = opts.timeframeLabel || TF_LABEL_MAP[STATE.taiexTf] || "日K";
 
   if (STATE.taiexChart) {
     STATE.taiexChart.remove();
@@ -1458,7 +1567,11 @@ function renderTaiexChart(candles) {
     },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     rightPriceScale: { borderColor: "rgba(30, 41, 59, 0.9)" },
-    timeScale: { borderColor: "rgba(30, 41, 59, 0.9)", timeVisible: false },
+    timeScale: {
+      borderColor: "rgba(30, 41, 59, 0.9)",
+      timeVisible: isIntraday,
+      secondsVisible: false,
+    },
   });
 
   const candleSeries = chart.addCandlestickSeries({
@@ -1509,20 +1622,23 @@ function renderTaiexChart(candles) {
   const candleByTime = new Map(candles.map((c) => [c.time, c]));
   const showLegend = (c) => {
     if (!c) return;
+    const tLabel = c.label || c.time;
     legend.innerHTML = `
-      <span style="color:#cbd5e1;">${c.time}</span>
+      <span class="badge badge-accent" style="font-size:10px;padding:1px 5px;">${escapeHtml(tfLabel)}</span>
+      <span style="color:#cbd5e1;">${escapeHtml(String(tLabel))}</span>
       <span>開 <b>${fmtNum(c.open, 1)}</b></span>
       <span>高 <b class="text-up">${fmtNum(c.high, 1)}</b></span>
       <span>低 <b class="text-down">${fmtNum(c.low, 1)}</b></span>
       <span>收 <b>${fmtNum(c.close, 1)}</b></span>
       <span style="color:#f59e0b;">MA5 ${c.ma5 ? fmtNum(c.ma5, 1) : "--"}</span>
       <span style="color:#38bdf8;">MA20 ${c.ma20 ? fmtNum(c.ma20, 1) : "--"}</span>
+      <span style="color:#d8b4fe;">MA60 ${c.ma60 ? fmtNum(c.ma60, 1) : "--"}</span>
     `;
   };
   showLegend(candles[candles.length - 1]);
 
   chart.subscribeCrosshairMove((param) => {
-    if (param && param.time && candleByTime.has(param.time)) {
+    if (param && param.time != null && candleByTime.has(param.time)) {
       showLegend(candleByTime.get(param.time));
     } else {
       showLegend(candles[candles.length - 1]);
@@ -2442,6 +2558,13 @@ async function openStockDeepDive(code) {
     patchLiveTickerDOM();
 
     STATE.ddData = { ...data, base };
+    STATE.ddTf = data.effectiveTimeframe || "1d";
+    setTimeframeButtonsState("ddTfTabs", STATE.ddTf, false);
+    const ddTfSt = document.getElementById("ddTfStatus");
+    if (ddTfSt) {
+      ddTfSt.className = "tf-status-pill mono";
+      ddTfSt.textContent = `日K · 共 ${(data.candles || []).length} 根 · 均線依週期重算`;
+    }
     banner.style.display = "none";
     renderDeepDiveData(data, base);
   } catch (err) {
@@ -2594,10 +2717,108 @@ function renderDeepDiveBacktest(bt) {
     .join("");
 }
 
-function renderDeepDiveChart(candles) {
+async function switchDeepDiveTimeframe(tf) {
+  if (!STATE.ddCode) return;
+  const code = STATE.ddCode;
+  const base = STATE.ddData?.base || STATE.stockMap.get(code) || { code, market: "上市", exchange: "上市" };
+  const statusEl = document.getElementById("ddTfStatus");
+  const legendEl = document.getElementById("ddLegend");
+  const tfLabel = TF_LABEL_MAP[tf] || tf;
+
+  STATE.ddTf = tf;
+  setTimeframeButtonsState("ddTfTabs", tf, true);
+
+  // Instant path for 1d using already-loaded Deep Dive daily candles
+  if (tf === "1d" && Array.isArray(STATE.ddData?.candles) && STATE.ddData.candles.length) {
+    renderDeepDiveChart(STATE.ddData.candles, { isIntraday: false, timeframeLabel: "日K" });
+    setTimeframeButtonsState("ddTfTabs", "1d", false);
+    if (statusEl) {
+      statusEl.className = "tf-status-pill mono";
+      statusEl.textContent = `日K · 共 ${STATE.ddData.candles.length} 根 · 均線依週期重算`;
+    }
+    return;
+  }
+
+  const cacheKey = `${code}_${tf}`;
+  const cached = STATE.ddTfCache[cacheKey];
+  if (cached && Date.now() - cached.ts < 60000) {
+    const eff = cached.effectiveTimeframe || tf;
+    STATE.ddTf = eff;
+    renderDeepDiveChart(cached.candles, {
+      isIntraday: cached.isIntraday,
+      timeframeLabel: cached.timeframeLabel || tfLabel,
+    });
+    setTimeframeButtonsState("ddTfTabs", eff, false);
+    if (statusEl) {
+      statusEl.className = `tf-status-pill mono${cached.fallbackNotice ? " warn" : ""}`;
+      statusEl.textContent = cached.fallbackNotice
+        ? `⚠ ${cached.fallbackNotice}`
+        : `${cached.timeframeLabel} · 共 ${cached.candles.length} 根 · 均線依週期重算`;
+    }
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.className = "tf-status-pill mono";
+    statusEl.textContent = `⏳ 載入 ${code} ${tfLabel} 資料與均線中...`;
+  }
+  if (legendEl) {
+    legendEl.innerHTML = `<span style="color:#7dd3fc;">正在載入 ${escapeHtml(code)} ${escapeHtml(tfLabel)}...</span>`;
+  }
+
+  try {
+    const data = await MarketDataClient.fetchSingleStock({
+      code,
+      market: base.market || "上市",
+      exchange: base.exchange || base.market || "上市",
+      timeframe: tf,
+      chartOnly: "1",
+    });
+    // Guard against user switching to another stock mid-request
+    if (STATE.ddCode !== code) return;
+
+    const eff = data.effectiveTimeframe || tf;
+    STATE.ddTf = eff;
+    STATE.ddTfCache[cacheKey] = {
+      candles: data.candles || [],
+      isIntraday: Boolean(data.isIntraday),
+      effectiveTimeframe: eff,
+      timeframeLabel: data.timeframeLabel || TF_LABEL_MAP[eff] || eff,
+      fallbackNotice: data.fallbackNotice || null,
+      ts: Date.now(),
+    };
+    renderDeepDiveChart(data.candles || [], {
+      isIntraday: Boolean(data.isIntraday),
+      timeframeLabel: data.timeframeLabel || TF_LABEL_MAP[eff] || eff,
+    });
+    setTimeframeButtonsState("ddTfTabs", eff, false);
+    if (statusEl) {
+      statusEl.className = `tf-status-pill mono${data.fallbackNotice ? " warn" : ""}`;
+      statusEl.textContent = data.fallbackNotice
+        ? `⚠ ${data.fallbackNotice}`
+        : `${data.timeframeLabel || tfLabel} · 共 ${(data.candles || []).length} 根 · 均線依週期重算`;
+    }
+  } catch (err) {
+    console.warn("[DeepDive TF Switch] fallback to 1d:", err.message);
+    STATE.ddTf = "1d";
+    setTimeframeButtonsState("ddTfTabs", "1d", false);
+    if (STATE.ddData?.candles?.length) {
+      renderDeepDiveChart(STATE.ddData.candles, { isIntraday: false, timeframeLabel: "日K" });
+    }
+    if (statusEl) {
+      statusEl.className = "tf-status-pill mono warn";
+      statusEl.textContent = `⚠ ${tfLabel} 暫時無法載入，已自動回退至日K`;
+    }
+  }
+}
+
+function renderDeepDiveChart(candles, opts = {}) {
   const box = document.getElementById("ddChartBox");
   const legend = document.getElementById("ddLegend");
   if (!box || !window.LightweightCharts || !candles.length) return;
+
+  const isIntraday = Boolean(opts.isIntraday);
+  const tfLabel = opts.timeframeLabel || TF_LABEL_MAP[STATE.ddTf] || "日K";
 
   if (STATE.ddChart) {
     STATE.ddChart.remove();
@@ -2622,7 +2843,11 @@ function renderDeepDiveChart(candles) {
     },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     rightPriceScale: { borderColor: "rgba(30, 41, 59, 0.9)" },
-    timeScale: { borderColor: "rgba(30, 41, 59, 0.9)", timeVisible: false },
+    timeScale: {
+      borderColor: "rgba(30, 41, 59, 0.9)",
+      timeVisible: isIntraday,
+      secondsVisible: false,
+    },
   });
 
   const candleSeries = chart.addCandlestickSeries({
@@ -2671,8 +2896,10 @@ function renderDeepDiveChart(candles) {
   const byTime = new Map(candles.map((c) => [c.time, c]));
   const showLegend = (c) => {
     if (!c) return;
+    const tLabel = c.label || c.time;
     legend.innerHTML = `
-      <span style="color:#cbd5e1;">${c.time}</span>
+      <span class="badge badge-accent" style="font-size:10px;padding:1px 5px;">${escapeHtml(tfLabel)}</span>
+      <span style="color:#cbd5e1;">${escapeHtml(String(tLabel))}</span>
       <span>開 <b>${fmtPrice(c.open)}</b></span>
       <span>高 <b class="text-up">${fmtPrice(c.high)}</b></span>
       <span>低 <b class="text-down">${fmtPrice(c.low)}</b></span>
@@ -2680,12 +2907,13 @@ function renderDeepDiveChart(candles) {
       <span>量 <b>${fmtInt(Math.round((c.volume || 0) / 1000))}張</b></span>
       <span style="color:#f59e0b;">MA5 ${c.ma5 ? fmtPrice(c.ma5) : "--"}</span>
       <span style="color:#38bdf8;">MA20 ${c.ma20 ? fmtPrice(c.ma20) : "--"}</span>
+      <span style="color:#d8b4fe;">MA60 ${c.ma60 ? fmtPrice(c.ma60) : "--"}</span>
     `;
   };
   showLegend(candles[candles.length - 1]);
 
   chart.subscribeCrosshairMove((param) => {
-    if (param && param.time && byTime.has(param.time)) {
+    if (param && param.time != null && byTime.has(param.time)) {
       showLegend(byTime.get(param.time));
     } else {
       showLegend(candles[candles.length - 1]);
@@ -5241,6 +5469,14 @@ function bindGlobalEvents() {
   });
   document.getElementById("scrNextBtn").addEventListener("click", () => {
     STATE.scrPage++; renderScreenerTable(); triggerViewLiveSync();
+  });
+
+  // Multi-Timeframe K-Line Switchers (TAIEX & Individual Stock Deep Dive)
+  document.querySelectorAll("#taiexTfTabs .tf-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTaiexTimeframe(btn.dataset.tf));
+  });
+  document.querySelectorAll("#ddTfTabs .tf-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchDeepDiveTimeframe(btn.dataset.tf));
   });
 
   // Deep Dive controls

@@ -195,14 +195,102 @@ function runStrategyBacktest(candles, ma20Arr, rsiArr) {
   };
 }
 
-async function fetchYahooChart(symbol) {
+const TIMEFRAME_CONFIG = {
+  "15m": { label: "15分K", range: "5d", interval: "15m", isIntraday: true },
+  "60m": { label: "60分K", range: "1mo", interval: "60m", isIntraday: true },
+  "1d": { label: "日K", range: "1y", interval: "1d", isIntraday: false },
+  "1w": { label: "週K", range: "5y", interval: "1d", isIntraday: false, aggregate: "week" },
+  "1m": { label: "月K", range: "15y", interval: "1mo", isIntraday: false, aggregate: "month" },
+};
+
+function toTaipeiDateTimeLabel(unixSec) {
+  const d = new Date((unixSec + 8 * 3600) * 1000);
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mi = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${m}-${day} ${hh}:${mi}`;
+}
+
+function getWeekMondayIso(isoDate) {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const day = dt.getUTCDay(); // 0=Sun..6=Sat
+  const diff = day === 0 ? -6 : 1 - day;
+  dt.setUTCDate(dt.getUTCDate() + diff);
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function aggregateWeeklyCandles(dailyCandles) {
+  const buckets = new Map();
+  for (const c of dailyCandles) {
+    const wkKey = getWeekMondayIso(c.time);
+    const cur = buckets.get(wkKey);
+    if (!cur) {
+      buckets.set(wkKey, {
+        time: c.time,
+        weekStart: wkKey,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume || 0,
+      });
+    } else {
+      cur.time = c.time; // Latest trading day in that week
+      cur.high = round2(Math.max(cur.high, c.high));
+      cur.low = round2(Math.min(cur.low, c.low));
+      cur.close = c.close;
+      cur.volume = Math.round((cur.volume || 0) + (c.volume || 0));
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.time.localeCompare(b.time));
+}
+
+function aggregateMonthlyCandles(rawCandles) {
+  const buckets = new Map();
+  for (const c of rawCandles) {
+    const ym = String(c.time).slice(0, 7); // YYYY-MM
+    const cur = buckets.get(ym);
+    if (!cur) {
+      buckets.set(ym, {
+        time: `${ym}-01`,
+        label: ym,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume || 0,
+      });
+    } else {
+      cur.high = round2(Math.max(cur.high, c.high));
+      cur.low = round2(Math.min(cur.low, c.low));
+      cur.close = c.close;
+      cur.volume = Math.round((cur.volume || 0) + (c.volume || 0));
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.time.localeCompare(b.time));
+}
+
+async function fetchYahooChart(symbol, timeframe = "1d") {
+  const cfg = TIMEFRAME_CONFIG[timeframe] || TIMEFRAME_CONFIG["1d"];
   const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
   for (const host of hosts) {
     try {
       const url = `https://${host}/v8/finance/chart/${encodeURIComponent(
         symbol
-      )}?range=1y&interval=1d`;
-      const resp = await fetch(url, { headers: YF_HEADERS });
+      )}?range=${cfg.range}&interval=${cfg.interval}`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      let resp;
+      try {
+        resp = await fetch(url, { headers: YF_HEADERS, signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+      }
       if (!resp.ok) continue;
       const json = await resp.json();
       const result = json?.chart?.result?.[0];
@@ -210,29 +298,57 @@ async function fetchYahooChart(symbol) {
       const quote = result?.indicators?.quote?.[0];
       if (!timestamps || !quote || timestamps.length < 5) continue;
 
-      const byDate = new Map();
-      for (let i = 0; i < timestamps.length; i++) {
-        const close = quote.close?.[i];
-        if (close == null || Number.isNaN(close) || close <= 0) continue;
-        const open = quote.open?.[i] ?? close;
-        const high = quote.high?.[i] ?? Math.max(open, close);
-        const low = quote.low?.[i] ?? Math.min(open, close);
-        const volume = quote.volume?.[i] ?? 0;
-        const time = toTaipeiDate(timestamps[i]);
-        byDate.set(time, {
-          time,
-          open: round2(open),
-          high: round2(high),
-          low: round2(low),
-          close: round2(close),
-          volume: Math.max(0, Math.round(volume)),
-        });
-      }
-      const candles = Array.from(byDate.values()).sort((a, b) =>
-        a.time.localeCompare(b.time)
-      );
-      if (candles.length >= 5) {
-        return { symbol, meta: result.meta || {}, candles };
+      if (cfg.isIntraday) {
+        const byTs = new Map();
+        for (let i = 0; i < timestamps.length; i++) {
+          const close = quote.close?.[i];
+          if (close == null || Number.isNaN(close) || close <= 0) continue;
+          const open = quote.open?.[i] ?? close;
+          const high = quote.high?.[i] ?? Math.max(open, close);
+          const low = quote.low?.[i] ?? Math.min(open, close);
+          const volume = quote.volume?.[i] ?? 0;
+          const rawTs = Math.floor(Number(timestamps[i]));
+          // Shift +8h so Lightweight Charts displays Taiwan local time on x-axis
+          const twChartTime = rawTs + 8 * 3600;
+          byTs.set(twChartTime, {
+            time: twChartTime,
+            label: toTaipeiDateTimeLabel(rawTs),
+            open: round2(open),
+            high: round2(high),
+            low: round2(low),
+            close: round2(close),
+            volume: Math.max(0, Math.round(volume)),
+          });
+        }
+        const candles = Array.from(byTs.values()).sort((a, b) => a.time - b.time);
+        if (candles.length >= 5) {
+          return { symbol, meta: result.meta || {}, candles, isIntraday: true };
+        }
+      } else {
+        const byDate = new Map();
+        for (let i = 0; i < timestamps.length; i++) {
+          const close = quote.close?.[i];
+          if (close == null || Number.isNaN(close) || close <= 0) continue;
+          const open = quote.open?.[i] ?? close;
+          const high = quote.high?.[i] ?? Math.max(open, close);
+          const low = quote.low?.[i] ?? Math.min(open, close);
+          const volume = quote.volume?.[i] ?? 0;
+          const time = toTaipeiDate(timestamps[i]);
+          byDate.set(time, {
+            time,
+            open: round2(open),
+            high: round2(high),
+            low: round2(low),
+            close: round2(close),
+            volume: Math.max(0, Math.round(volume)),
+          });
+        }
+        const candles = Array.from(byDate.values()).sort((a, b) =>
+          a.time.localeCompare(b.time)
+        );
+        if (candles.length >= 5) {
+          return { symbol, meta: result.meta || {}, candles, isIntraday: false };
+        }
       }
     } catch (_) {
       // Try next host
@@ -241,8 +357,8 @@ async function fetchYahooChart(symbol) {
   return null;
 }
 
-async function fetchLiveMisTick(code, isOtc) {
-  const ch = `${isOtc ? "otc" : "tse"}_${code}.tw`;
+async function fetchLiveMisTick(code, isOtc, isIndex = false) {
+  const ch = isIndex ? "tse_t00.tw" : `${isOtc ? "otc" : "tse"}_${code}.tw`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 3000);
   try {
@@ -290,32 +406,77 @@ async function fetchLiveMisTick(code, isOtc) {
   }
 }
 
+function mergeDailyLiveTick(candles, liveTick) {
+  if (!liveTick || !candles.length) return candles;
+  const lastCandle = candles[candles.length - 1];
+  if (liveTick.time > lastCandle.time) {
+    candles.push({
+      time: liveTick.time,
+      open: liveTick.open,
+      high: Math.max(liveTick.high, liveTick.close),
+      low: Math.min(liveTick.low, liveTick.close),
+      close: liveTick.close,
+      volume: liveTick.volume,
+    });
+  } else if (liveTick.time === lastCandle.time) {
+    lastCandle.close = liveTick.close;
+    lastCandle.high = Math.max(lastCandle.high, liveTick.high, liveTick.close);
+    lastCandle.low = Math.min(lastCandle.low, liveTick.low, liveTick.close);
+    if (liveTick.volume > lastCandle.volume) lastCandle.volume = liveTick.volume;
+  }
+  return candles;
+}
+
 module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
 
-  const code = String(req.query.code || "").trim().toUpperCase();
+  const rawCode = String(req.query.code || "").trim().toUpperCase();
+  const isIndex = rawCode === "^TWII" || rawCode === "TAIEX" || rawCode === "T00";
+  const code = isIndex ? "^TWII" : rawCode;
   const market = String(req.query.market || "上市").trim();
   const exchange = String(req.query.exchange || market).trim();
+  const requestedTf = String(req.query.timeframe || "1d").trim().toLowerCase();
+  const chartOnly = req.query.chartOnly === "1";
 
-  if (!code || !/^[0-9A-Z]{4,6}$/.test(code)) {
-    return res.status(400).json({ error: "請提供有效的台股代號（例如 2330 或 0050）" });
+  if (!isIndex && (!code || !/^[0-9A-Z]{4,6}$/.test(code))) {
+    return res.status(400).json({ error: "請提供有效的台股代號（例如 2330、0050 或 ^TWII）" });
   }
 
+  const normalizedTf = TIMEFRAME_CONFIG[requestedTf] ? requestedTf : "1d";
   const pe = Number(req.query.pe || 0);
   const pb = Number(req.query.pb || 0);
   const divYield = Number(req.query.yield || 0);
   const revYoY = Number(req.query.revYoY || 0);
-  const isEtf = market === "ETF" || code.startsWith("00");
-  const isOtc = exchange === "上櫃" || market === "上櫃";
+  const isEtf = !isIndex && (market === "ETF" || code.startsWith("00"));
+  const isOtc = !isIndex && (exchange === "上櫃" || market === "上櫃");
 
-  const candidates = isOtc ? [`${code}.TWO`, `${code}.TW`] : [`${code}.TW`, `${code}.TWO`];
+  const candidates = isIndex
+    ? ["^TWII"]
+    : isOtc
+    ? [`${code}.TWO`, `${code}.TW`]
+    : [`${code}.TW`, `${code}.TWO`];
 
-  const liveTickPromise = fetchLiveMisTick(code, isOtc);
+  const liveTickPromise = fetchLiveMisTick(code, isOtc, isIndex);
+
+  let effectiveTf = normalizedTf;
+  let fallbackNotice = null;
   let chartData = null;
+
   for (const sym of candidates) {
-    chartData = await fetchYahooChart(sym);
+    chartData = await fetchYahooChart(sym, effectiveTf);
     if (chartData) break;
+  }
+
+  // Graceful fallback to daily (1d) if a shorter or alternative timeframe has insufficient bars
+  if (!chartData && effectiveTf !== "1d") {
+    const missedLabel = TIMEFRAME_CONFIG[effectiveTf]?.label || effectiveTf;
+    effectiveTf = "1d";
+    fallbackNotice = `該標的暫無足夠 ${missedLabel} 歷史資料，已自動切換回日K顯示`;
+    for (const sym of candidates) {
+      chartData = await fetchYahooChart(sym, "1d");
+      if (chartData) break;
+    }
   }
 
   if (!chartData) {
@@ -324,26 +485,42 @@ module.exports = async (req, res) => {
     });
   }
 
-  const { candles, symbol, meta } = chartData;
+  const tfMeta = TIMEFRAME_CONFIG[effectiveTf] || TIMEFRAME_CONFIG["1d"];
+  const { symbol, meta } = chartData;
+  let candles = chartData.candles;
   const liveTick = await liveTickPromise;
-  if (liveTick && candles.length) {
-    const lastCandle = candles[candles.length - 1];
-    if (liveTick.time > lastCandle.time) {
-      candles.push({
-        time: liveTick.time,
-        open: liveTick.open,
-        high: Math.max(liveTick.high, liveTick.close),
-        low: Math.min(liveTick.low, liveTick.close),
-        close: liveTick.close,
-        volume: liveTick.volume,
-      });
-    } else if (liveTick.time === lastCandle.time) {
-      lastCandle.close = liveTick.close;
-      lastCandle.high = Math.max(lastCandle.high, liveTick.high, liveTick.close);
-      lastCandle.low = Math.min(lastCandle.low, liveTick.low, liveTick.close);
-      if (liveTick.volume > lastCandle.volume) lastCandle.volume = liveTick.volume;
+
+  if (!tfMeta.isIntraday) {
+    if (tfMeta.aggregate === "week") {
+      candles = mergeDailyLiveTick(candles, liveTick);
+      candles = aggregateWeeklyCandles(candles);
+    } else if (tfMeta.aggregate === "month") {
+      candles = aggregateMonthlyCandles(candles);
+      if (liveTick && candles.length) {
+        const curYm = `${liveTick.time.slice(0, 7)}-01`;
+        const lastC = candles[candles.length - 1];
+        if (curYm > lastC.time) {
+          candles.push({
+            time: curYm,
+            label: liveTick.time.slice(0, 7),
+            open: liveTick.open,
+            high: Math.max(liveTick.high, liveTick.close),
+            low: Math.min(liveTick.low, liveTick.close),
+            close: liveTick.close,
+            volume: liveTick.volume,
+          });
+        } else if (curYm === lastC.time) {
+          lastC.close = liveTick.close;
+          lastC.high = Math.max(lastC.high, liveTick.high, liveTick.close);
+          lastC.low = Math.min(lastC.low, liveTick.low, liveTick.close);
+        }
+      }
+    } else {
+      candles = mergeDailyLiveTick(candles, liveTick);
     }
   }
+
+  // Compute MA5 / MA20 / MA60 strictly on the active timeframe's aggregated candles
   const closes = candles.map((c) => c.close);
   const ma5Arr = calcSMA(closes, 5);
   const ma20Arr = calcSMA(closes, 20);
@@ -357,14 +534,36 @@ module.exports = async (req, res) => {
     ma60: ma60Arr[i],
   }));
 
-  // 1-Year Strategy Backtest
-  const backtest = runStrategyBacktest(candles, ma20Arr, rsiArr);
-
   const last = enrichedCandles[enrichedCandles.length - 1];
   const prev = enrichedCandles[enrichedCandles.length - 2] || last;
-  const price = last.close;
-  const change = round2(price - prev.close);
-  const changePct = prev.close ? round2((change / prev.close) * 100) : 0;
+  const livePrice = liveTick?.close || last.close;
+  const livePrev = liveTick?.prevClose || prev.close;
+  const price = tfMeta.isIntraday ? livePrice : last.close;
+  const change = round2(price - (tfMeta.isIntraday ? livePrev : prev.close));
+  const changePct = (tfMeta.isIntraday ? livePrev : prev.close)
+    ? round2((change / (tfMeta.isIntraday ? livePrev : prev.close)) * 100)
+    : 0;
+
+  if (chartOnly || isIndex) {
+    return res.status(200).json({
+      ok: true,
+      code,
+      symbol,
+      timeframe: normalizedTf,
+      effectiveTimeframe: effectiveTf,
+      timeframeLabel: tfMeta.label,
+      isIntraday: tfMeta.isIntraday,
+      fallbackNotice,
+      price,
+      change,
+      changePct,
+      barCount: enrichedCandles.length,
+      candles: enrichedCandles,
+    });
+  }
+
+  // 1-Year Strategy Backtest (for full stock Deep Dive load)
+  const backtest = runStrategyBacktest(candles, ma20Arr, rsiArr);
 
   const ma5 = last.ma5 ?? price;
   const ma20 = last.ma20 ?? price;
@@ -578,6 +777,11 @@ module.exports = async (req, res) => {
   return res.status(200).json({
     code,
     symbol,
+    timeframe: normalizedTf,
+    effectiveTimeframe: effectiveTf,
+    timeframeLabel: tfMeta.label,
+    isIntraday: tfMeta.isIntraday,
+    fallbackNotice,
     currency: meta.currency || "TWD",
     price,
     change,

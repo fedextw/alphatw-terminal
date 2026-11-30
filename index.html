@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live7" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live8" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -253,14 +253,24 @@
                   <span id="taiexPriceBadge" class="mono" style="font-size:18px;font-weight:800;">--</span>
                   <span id="taiexChgBadge" class="badge badge-muted mono">--</span>
                 </div>
-                <div class="card-subtitle">近 6 個月互動日 K 線 · 支援滾輪縮放、拖曳與十字線查價</div>
+                <div class="card-subtitle" id="taiexChartSubtitle">支援 15分K / 60分K / 日K / 週K / 月K 互動切換 · 滾輪縮放與十字線查價</div>
               </div>
-              <div style="display:flex;gap:6px;align-items:center;">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                 <span class="badge badge-gold mono">MA5</span>
                 <span class="badge badge-accent mono">MA20</span>
                 <span class="badge" style="background:rgba(168,85,247,0.16);color:#d8b4fe;border:1px solid rgba(168,85,247,0.35);">MA60</span>
                 <button class="btn btn-ghost btn-sm" id="taiexFitBtn" type="button">重設縮放</button>
               </div>
+            </div>
+            <div class="tf-toolbar">
+              <div class="tf-switcher" id="taiexTfTabs" role="tablist" aria-label="大盤 K 線週期">
+                <button class="tf-btn" data-tf="15m" type="button">15分K</button>
+                <button class="tf-btn" data-tf="60m" type="button">60分K</button>
+                <button class="tf-btn active" data-tf="1d" type="button">日K</button>
+                <button class="tf-btn" data-tf="1w" type="button">週K</button>
+                <button class="tf-btn" data-tf="1m" type="button">月K</button>
+              </div>
+              <span id="taiexTfStatus" class="tf-status-pill mono">日K · 均線依週期動態重算</span>
             </div>
             <div class="tv-chart-box" id="taiexChartBox">
               <div class="chart-legend-bar mono" id="taiexLegend">載入加權指數 K 線...</div>
@@ -868,8 +878,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <div class="card-title">近 6 個月互動蠟燭 K 線圖 &amp; 均線系統</div>
-                <div class="card-subtitle" id="ddSymbolMeta">資料即時串接 Yahoo Finance 日線</div>
+                <div class="card-title">多週期互動蠟燭 K 線圖 &amp; 均線系統</div>
+                <div class="card-subtitle" id="ddSymbolMeta">支援 15分K / 60分K / 日K / 週K / 月K（均線依週期自動重算）</div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                 <label class="chip active" style="display:inline-flex;align-items:center;gap:4px;">
@@ -883,6 +893,16 @@
                 </label>
                 <button class="btn btn-ghost btn-sm" id="ddFitBtn" type="button">重設縮放</button>
               </div>
+            </div>
+            <div class="tf-toolbar">
+              <div class="tf-switcher" id="ddTfTabs" role="tablist" aria-label="個股 K 線週期">
+                <button class="tf-btn" data-tf="15m" type="button">15分K</button>
+                <button class="tf-btn" data-tf="60m" type="button">60分K</button>
+                <button class="tf-btn active" data-tf="1d" type="button">日K</button>
+                <button class="tf-btn" data-tf="1w" type="button">週K</button>
+                <button class="tf-btn" data-tf="1m" type="button">月K</button>
+              </div>
+              <span id="ddTfStatus" class="tf-status-pill mono">日K · 均線依週期動態重算</span>
             </div>
             <div class="tv-chart-box" id="ddChartBox" style="height:390px;">
               <div class="chart-legend-bar mono" id="ddLegend">載入 K 線資料中...</div>
@@ -1861,6 +1881,6 @@
     </div>
   </div>
 
-  <script src="/assets/app.js?v=20261130-live7"></script>
+  <script src="/assets/app.js?v=20261130-live8"></script>
 </body>
 </html>
