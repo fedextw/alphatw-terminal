@@ -33,7 +33,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run AlphaTW Pro Max full-market pipeline
-        timeout-minutes: 3
+        timeout-minutes: 4
         continue-on-error: true
         run: python -u scripts/update_stocks.py
 

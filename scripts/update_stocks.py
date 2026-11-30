@@ -1311,23 +1311,103 @@ def build_smart_money_and_ignition(normal_stocks, tdcc_date):
     return top30, stats, ignition_picks
 
 
-def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code):
-    """During TW intraday/pre-settlement hours (09:00-14:30 Mon-Fri), overlay live TWSE MIS prices
-    onto TAIEX and top active stocks/ETFs so static snapshots stay fresh even before EOD tables publish."""
+def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct=0.0):
+    """During TW intraday/pre-settlement hours (09:00-14:30 Mon-Fri):
+    Stage 1: Bulk-sync ALL ~2,300+ listed/OTC/ETF stocks to today's intraday session via Yahoo Finance.
+    Stage 2: Overlay zero-delay official TWSE MIS ticks on TAIEX + Top 74 core/OTC/active leaders.
+    Guarantees market_summary.json & all_stocks.json stay synchronized on the same trading date."""
     now_tw = datetime.now(TW_TZ)
     hm = now_tw.hour * 100 + now_tw.minute
     if now_tw.weekday() >= 5 or not (900 <= hm <= 1430):
-        return ""
+        return "", 0
 
-    # Pick core leaders + top tradeValue + top totalScore stocks/ETFs (up to 150)
+    today_iso = now_tw.strftime("%Y-%m-%d")
+    today_roc = f"{now_tw.year - 1911}{now_tw.strftime('%m%d')}"
+    synced_codes = set()
+    prev_close_ref = {s["code"]: float(s.get("price") or 0.0) for s in all_stocks}
+
+    # --- Stage 1: Full-Market Bulk Intraday Sync (Yahoo Finance, chunks of 400) ---
+    # Only runs after 09:14 when Yahoo intraday bars begin publishing for Taiwan market
+    if hm >= 914:
+        sym_to_code = {}
+        syms = []
+        for s in all_stocks:
+            suffix = "TWO" if s.get("exchange") == "上櫃" else "TW"
+            sym = f"{s['code']}.{suffix}"
+            sym_to_code[sym] = s["code"]
+            syms.append(sym)
+
+        yf_updated = 0
+        chunk_size = 400
+        for start in range(0, len(syms), chunk_size):
+            batch = syms[start:start + chunk_size]
+            try:
+                df = yf.download(
+                    batch,
+                    period="5d",
+                    interval="1d",
+                    group_by="ticker",
+                    threads=True,
+                    progress=False,
+                    auto_adjust=False,
+                )
+                if df is None or df.empty:
+                    continue
+                for sym in batch:
+                    code = sym_to_code[sym]
+                    try:
+                        sub = df[sym] if len(batch) > 1 else df
+                        sub = sub.dropna(subset=["Close"])
+                        if sub.empty:
+                            continue
+                        last_dt = str(sub.index[-1])[:10]
+                        if last_dt != today_iso:
+                            continue
+                        close_p = safe_float(sub["Close"].iloc[-1])
+                        if close_p <= 0:
+                            continue
+                        open_p = safe_float(sub["Open"].iloc[-1], close_p) or close_p
+                        high_p = safe_float(sub["High"].iloc[-1], close_p) or close_p
+                        low_p = safe_float(sub["Low"].iloc[-1], close_p) or close_p
+                        vol_sh = safe_float(sub["Volume"].iloc[-1], 0.0)
+                        prev_c = safe_float(sub["Close"].iloc[-2]) if len(sub) >= 2 else prev_close_ref.get(code, close_p)
+                        if prev_c <= 0:
+                            prev_c = prev_close_ref.get(code, close_p) or close_p
+
+                        chg = round(close_p - prev_c, 2)
+                        chg_pct = round((chg / prev_c) * 100.0, 2) if prev_c > 0 else 0.0
+                        if abs(chg_pct) > 15:
+                            # Guard against corporate action / split distortion
+                            continue
+                        st = stock_by_code[code]
+                        st["price"] = round(close_p, 2)
+                        st["open"] = round(open_p, 2)
+                        st["high"] = round(max(high_p, close_p), 2)
+                        st["low"] = round(min(low_p, close_p), 2)
+                        st["change"] = chg
+                        st["changePct"] = chg_pct
+                        if vol_sh > 0:
+                            st["volLots"] = int(round(vol_sh / 1000.0))
+                        synced_codes.add(code)
+                        yf_updated += 1
+                    except Exception:
+                        continue
+            except Exception as e:
+                print(f"[WARN] Intraday Yahoo chunk {start}-{start+len(batch)} failed: {e}", flush=True)
+        print(f"[OK] Stage 1 Full-Market Yahoo Intraday sync: {yf_updated}/{len(all_stocks)} securities updated to {today_iso}", flush=True)
+
+    # --- Stage 2: Zero-Delay Official TWSE MIS Overlay (TAIEX + Top 74 Leaders & OTC) ---
     priority_codes = []
     seen = set()
-    core = ["2330", "2317", "2454", "2308", "2382", "6669", "2881", "2882", "2891", "0050", "0056", "00878", "00919", "00929"]
+    core = [
+        "2330", "2317", "2454", "2308", "2382", "6669", "2881", "2882", "2891",
+        "0050", "0056", "00878", "00919", "00929", "6488", "8069", "5274", "3293",
+    ]
     for c in core:
         if c in stock_by_code and c not in seen:
             seen.add(c)
             priority_codes.append(c)
-    for s in sorted(all_stocks, key=lambda x: x.get("tradeValue", 0), reverse=True)[:40]:
+    for s in sorted(all_stocks, key=lambda x: x.get("tradeValue", 0), reverse=True)[:35]:
         c = s["code"]
         if c not in seen:
             seen.add(c)
@@ -1387,7 +1467,7 @@ def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code):
         if idx < len(chunks) - 1:
             time.sleep(0.35)
 
-    updated_cnt = 0
+    mis_updated = 0
     mis_date_roc = ""
     for row in rows:
         code = str(row.get("c", "")).strip()
@@ -1435,15 +1515,30 @@ def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code):
         elif code in stock_by_code:
             st = stock_by_code[code]
             st["price"] = round(price, 2)
+            st["open"] = round(parse_mis_num(row.get("o")) or st.get("open", price), 2)
+            st["high"] = round(max(parse_mis_num(row.get("h")) or price, price), 2)
+            st["low"] = round(min(parse_mis_num(row.get("l")) or price, price), 2)
             st["change"] = chg
             st["changePct"] = chg_pct
             v_lots = int(round(safe_float(row.get("v"), 0)))
             if v_lots > 0:
                 st["volLots"] = v_lots
-            updated_cnt += 1
+            synced_codes.add(code)
+            mis_updated += 1
 
-    print(f"[OK] Intraday TWSE MIS overlay applied: TAIEX={taiex.get('price')} ({taiex.get('changePct'):+.2f}%), updated={updated_cnt} securities", flush=True)
-    return mis_date_roc
+    # Recompute valuation bands & scores for synced securities so all fields stay strictly consistent
+    for code in synced_codes:
+        st = stock_by_code.get(code)
+        if st:
+            st.update(score_security(st, sox_pct))
+
+    final_roc = mis_date_roc or (today_roc if synced_codes else "")
+    print(
+        f"[OK] Stage 2 TWSE MIS overlay: TAIEX={taiex.get('price')} ({taiex.get('changePct'):+.2f}%), "
+        f"mis={mis_updated}, totalIntradaySynced={len(synced_codes)}/{len(all_stocks)}",
+        flush=True,
+    )
+    return final_roc, len(synced_codes)
 
 
 def main():
@@ -1734,8 +1829,8 @@ def main():
     print(f"[OK] Total merged Taiwan securities: {len(all_stocks)}")
     stock_by_code = {s["code"]: s for s in all_stocks}
 
-    # 3.5 Overlay real-time TWSE MIS intraday quotes during trading hours (09:00-14:30 TW)
-    mis_date_roc = overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code)
+    # 3.5 Full-market intraday sync (Yahoo bulk + TWSE MIS zero-delay overlay) during 09:00-14:30 TW
+    mis_date_roc, intraday_synced_count = overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct)
     if mis_date_roc:
         trade_date_roc = mis_date_roc
 
@@ -1926,6 +2021,7 @@ def main():
         "tradeDate": roc_to_iso(trade_date_roc or prev_summary.get("tradeDateRoc", "")),
         "tdccDate": tdcc_date,
         "totalSecurities": len(all_stocks),
+        "intradaySyncedCount": intraday_synced_count,
         "sourceLabels": ["TWSE 證交所", "TPEx 櫃買中心", "TDCC 集保", "Yahoo Finance"],
         "sources": health_sources,
         "warnings": health_warnings,
@@ -2010,10 +2106,13 @@ def main():
     clean_all_payload = sanitize_json(
         {
             "updatedAt": updated_at,
+            "tradeDateRoc": trade_date_roc or prev_summary.get("tradeDateRoc", ""),
             "count": len(compact_stocks),
             "dataHealth": {
                 "status": data_health["status"],
+                "updatedAt": updated_at,
                 "tradeDate": data_health["tradeDate"],
+                "intradaySyncedCount": intraday_synced_count,
                 "warnings": health_warnings,
                 "nanSanitizedCount": nan_counter[0],
             },
@@ -2033,18 +2132,18 @@ def main():
     summary_kb = os.path.getsize("data/market_summary.json") / 1024
     all_kb = os.path.getsize("data/all_stocks.json") / 1024
     risk_flagged_cnt = sum(1 for s in all_stocks if s.get("riskFlags"))
-    print(f"[DONE] data/market_summary.json ({summary_kb:.1f} KB)")
-    print(f"[DONE] data/all_stocks.json ({all_kb:.1f} KB, {len(compact_stocks)} stocks, riskFlagged={risk_flagged_cnt})")
-    print(f"[HEALTH] status={data_health['status']}, warnings={len(health_warnings)}, nanSanitized={nan_counter[0]}, sourcesOk={sum(1 for v in health_sources.values() if v['ok'])}/{len(health_sources)}")
+    print(f"[DONE] data/market_summary.json ({summary_kb:.1f} KB) | updatedAt={updated_at}")
+    print(f"[DONE] data/all_stocks.json ({all_kb:.1f} KB, {len(compact_stocks)} stocks, riskFlagged={risk_flagged_cnt}) | updatedAt={updated_at}")
+    print(f"[HEALTH] status={data_health['status']}, warnings={len(health_warnings)}, nanSanitized={nan_counter[0]}, intradaySynced={intraday_synced_count}/{len(all_stocks)}, sourcesOk={sum(1 for v in health_sources.values() if v['ok'])}/{len(health_sources)}")
     print("=== LIVE QUOTE AUDIT (100% TWSE/TPEx/Yahoo Official Data) ===")
     g_map = {g["symbol"]: g for g in global_data}
     print(f"  ^TWII (加權指數): {taiex['price']:,.2f} ({taiex['changePct']:+.2f}%) | TradeDateROC={trade_date_roc}")
     if "^GSPC" in g_map:
         print(f"  ^GSPC (S&P 500): {g_map['^GSPC']['price']:,.2f} ({g_map['^GSPC']['changePct']:+.2f}%)")
-    for chk in ("2330", "2454", "2317", "0050", "00878"):
+    for chk in ("2330", "2454", "2317", "0050", "00878", "6488", "8069", "2539"):
         st = stock_by_code.get(chk)
         if st:
-            print(f"  {st['code']} {st['name']}: {st['price']} ({st['changePct']:+.2f}%) | PE={st['pe']} | Yield={st['yield']}% | YoY={st['revYoY']}%")
+            print(f"  {st['code']} {st['name']} [{st['market']}]: {st['price']} ({st['changePct']:+.2f}%) | PE={st['pe']} | Yield={st['yield']}% | YoY={st['revYoY']}%")
 
 
 if __name__ == "__main__":

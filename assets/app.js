@@ -43,6 +43,8 @@ const STATE = {
   liveIntervalMs: 15000,
   liveTimer: null,
   snapshotTimer: null,
+  liveViewSyncTimer: null,
+  liveVisibleScreenerCodes: [],
   liveFetching: false,
   liveLastSnapshotAt: 0,
   liveLastQuoteAt: "",
@@ -399,6 +401,7 @@ function switchView(viewName) {
   } else if (viewName === "portfolio") {
     renderPortfolioView();
   }
+  triggerViewLiveSync();
   refreshIcons();
 }
 
@@ -482,10 +485,71 @@ function setLiveStatusUI(mode, labelText, titleText) {
   if (ctrl && titleText) ctrl.title = titleText;
 }
 
+function syncStockQuoteEverywhere(code, q) {
+  if (!code || !q || !(Number(q.price) > 0)) return;
+  const price = Number(q.price);
+  const change = Number(q.change ?? 0);
+  const changePct = Number(q.changePct ?? 0);
+  const volLots = Number(q.volLots ?? 0);
+
+  const patch = (st) => {
+    if (!st) return;
+    st.price = price;
+    st.change = change;
+    st.changePct = changePct;
+    if (volLots > 0) st.volLots = volLots;
+    st._livePatched = true;
+  };
+
+  patch(STATE.stockMap.get(code));
+  for (let i = 0; i < STATE.allStocks.length; i++) {
+    if (STATE.allStocks[i].code === code) {
+      patch(STATE.allStocks[i]);
+      break;
+    }
+  }
+  const s = STATE.summary;
+  if (s) {
+    Object.values(s.picks || {}).forEach((arr) => {
+      (arr || []).forEach((item) => {
+        if (item.code === code) patch(item);
+      });
+    });
+    (s.smartMoneyPicks || []).forEach((item) => {
+      if (item.code === code) patch(item);
+    });
+    (s.ignitionPicks || []).forEach((item) => {
+      if (item.code === code) patch(item);
+    });
+    (s.exDividendCalendar || []).forEach((ev) => {
+      if (ev.code === code) {
+        ev.price = price;
+        if (ev.cashDividend > 0 && price > 0) {
+          ev.singleYieldPct = Math.round((ev.cashDividend / price) * 10000) / 100;
+        }
+      }
+    });
+  }
+  if (STATE.ddData && STATE.ddCode === code) {
+    STATE.ddData.price = price;
+    STATE.ddData.change = change;
+    STATE.ddData.changePct = changePct;
+    if (STATE.ddData.base) patch(STATE.ddData.base);
+  }
+}
+
+function triggerViewLiveSync() {
+  if (STATE.liveIntervalMs <= 0) return;
+  if (STATE.liveViewSyncTimer) clearTimeout(STATE.liveViewSyncTimer);
+  STATE.liveViewSyncTimer = setTimeout(() => {
+    refreshLiveQuotes(false);
+  }, 320);
+}
+
 function collectPriorityLiveCodes() {
   const tseSet = new Set();
   const otcSet = new Set();
-  const totalCap = 30; // Keep within 1 fast TWSE MIS batch (~2.5-3.5s) to prevent throttling
+  const totalCap = 60; // Up to 2 sequential TWSE MIS batches (31/batch) covering full active screen
   const addCode = (code) => {
     if (!code || tseSet.size + otcSet.size >= totalCap) return;
     const c = String(code).trim().toUpperCase();
@@ -496,20 +560,44 @@ function collectPriorityLiveCodes() {
     else tseSet.add(c);
   };
 
-  // 1. User's own watchlist, paper trades & active Deep Dive stock
+  const s = STATE.summary || {};
+
+  // Priority 1: 100% of securities currently visible on the user's active tab!
+  if (STATE.currentView === "screener") {
+    (STATE.liveVisibleScreenerCodes || []).forEach(addCode);
+  } else if (STATE.currentView === "alpha") {
+    (s.picks?.[STATE.alphaTab] || []).forEach((x) => addCode(x.code));
+  } else if (STATE.currentView === "smartmoney") {
+    (s.smartMoneyPicks || []).forEach((x) => addCode(x.code));
+    (s.ignitionPicks || []).forEach((x) => addCode(x.code));
+  } else if (STATE.currentView === "dividend") {
+    (s.picks?.[STATE.divList] || []).forEach((x) => addCode(x.code));
+    (s.exDividendCalendar || []).slice(0, 15).forEach((x) => addCode(x.code));
+  } else if (STATE.currentView === "builder") {
+    (STATE.bldResult?.items || []).forEach((x) => addCode(x.code));
+  } else if (STATE.currentView === "portfolio") {
+    (STATE.watchlist || []).forEach(addCode);
+    (STATE.paperTrades || []).forEach((t) => addCode(t.code));
+  } else if (STATE.currentView === "deepdive") {
+    if (STATE.ddCode) addCode(STATE.ddCode);
+  } else if (STATE.currentView === "pk") {
+    ["pkCode1", "pkCode2", "pkCode3"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && el.value) addCode(el.value);
+    });
+  }
+
+  // Priority 2: User's own watchlist, paper trades & active Deep Dive stock
   if (STATE.ddCode) addCode(STATE.ddCode);
   (STATE.watchlist || []).forEach(addCode);
   (STATE.paperTrades || []).forEach((t) => addCode(t.code));
 
-  // 2. Core Taiwan market leaders & top ETFs
-  ["2330", "2317", "2454", "2308", "2382", "6669", "0050", "0056", "00878", "00919"].forEach(addCode);
-
-  // 3. Curated picks visible across ticker & top lists
-  const s = STATE.summary || {};
-  (s.picks?.alphaBuy || []).slice(0, 10).forEach((x) => addCode(x.code));
-  (s.picks?.hiddenGems || []).slice(0, 6).forEach((x) => addCode(x.code));
-  (s.smartMoneyPicks || []).slice(0, 6).forEach((x) => addCode(x.code));
-  (s.picks?.hotEtfs || []).slice(0, 4).forEach((x) => addCode(x.code));
+  // Priority 3: Core Taiwan weighted + OTC leaders & top curated picks for marquee/dashboard
+  ["2330", "2317", "2454", "2308", "2382", "6669", "0050", "0056", "00878", "00919", "6488", "8069"].forEach(addCode);
+  (s.picks?.alphaBuy || []).slice(0, 12).forEach((x) => addCode(x.code));
+  (s.picks?.hiddenGems || []).slice(0, 8).forEach((x) => addCode(x.code));
+  (s.smartMoneyPicks || []).slice(0, 8).forEach((x) => addCode(x.code));
+  (s.picks?.hotEtfs || []).slice(0, 6).forEach((x) => addCode(x.code));
 
   return { tse: Array.from(tseSet), otc: Array.from(otcSet) };
 }
@@ -643,27 +731,11 @@ function applyLiveQuotesPayload(data) {
     }
   }
 
-  // 3. Patch Taiwan Stock Quotes across stockMap, allStocks & curated pick arrays
+  // 3. Patch Taiwan Stock Quotes atomically across stockMap, allStocks, picks, exDividendCalendar & Deep Dive
   const qMap = data.quotes || {};
-  const patchObj = (st) => {
-    if (!st || !st.code) return;
-    const q = qMap[st.code];
-    if (!q || !(q.price > 0)) return;
-    st.price = q.price;
-    st.change = q.change;
-    st.changePct = q.changePct;
-    if (q.volLots > 0) st.volLots = q.volLots;
-    st._livePatched = true;
-  };
-
-  Object.keys(qMap).forEach((code) => {
-    const st = STATE.stockMap.get(code);
-    if (st) patchObj(st);
+  Object.entries(qMap).forEach(([code, q]) => {
+    syncStockQuoteEverywhere(code, q);
   });
-  (STATE.allStocks || []).forEach(patchObj);
-  Object.values(s.picks || {}).forEach((arr) => (arr || []).forEach(patchObj));
-  (s.smartMoneyPicks || []).forEach(patchObj);
-  (s.ignitionPicks || []).forEach(patchObj);
 
   // 4. Update US-TW Supply Chain & live TSM ADR Premium against live 2330 price
   if (s.usSupplyChain) {
@@ -722,17 +794,29 @@ function applyLiveQuotesPayload(data) {
       .join("");
   }
 
-  // 6. Refresh currently visible secondary view
-  if (STATE.currentView === "alpha") renderAlphaView();
-  else if (STATE.currentView === "smartmoney") renderSmartMoneyView();
-  else if (STATE.currentView === "dividend") renderDividendTable();
-  else if (STATE.currentView === "screener") renderScreenerTable();
-  else if (STATE.currentView === "portfolio") renderPortfolioView();
-  else if (STATE.currentView === "deepdive" && STATE.ddCode && qMap[STATE.ddCode]) {
+  // 6. Synchronously refresh whichever secondary view is currently active
+  if (STATE.currentView === "alpha") {
+    renderAlphaView();
+  } else if (STATE.currentView === "smartmoney") {
+    renderSmartMoneyView();
+  } else if (STATE.currentView === "dividend") {
+    renderDividendTable();
+    renderDividendSim();
+    renderExDividendCalendar(s.exDividendCalendar || []);
+  } else if (STATE.currentView === "screener") {
+    renderScreenerTable();
+  } else if (STATE.currentView === "builder") {
+    renderBuilderView();
+  } else if (STATE.currentView === "portfolio") {
+    renderPortfolioView();
+  } else if (STATE.currentView === "deepdive" && STATE.ddCode && qMap[STATE.ddCode]) {
     const q = qMap[STATE.ddCode];
     const pEl = document.getElementById("ddPrice");
     const cEl = document.getElementById("ddChange");
-    if (pEl) pEl.textContent = fmtPrice(q.price);
+    if (pEl) {
+      pEl.textContent = fmtPrice(q.price);
+      pEl.className = `mono ${chgClass(q.changePct)}`;
+    }
     if (cEl) {
       cEl.textContent = `${fmtSignedNum(q.change, 2)} (${fmtSignedPct(q.changePct)})`;
       cEl.className = `mono ${chgClass(q.changePct)}`;
@@ -746,16 +830,30 @@ function applyLiveQuotesPayload(data) {
 
 async function refreshStaticSnapshotSilent() {
   try {
-    const res = await fetch(`/data/market_summary.json?t=${Date.now()}`, { cache: "no-store" });
-    if (!res.ok) return;
-    const fresh = await res.json();
-    if (fresh && fresh.taiex) {
-      STATE.summary = fresh;
+    const ts = Date.now();
+    const [sumRes, allRes] = await Promise.all([
+      fetch(`/data/market_summary.json?t=${ts}`, { cache: "no-store" }),
+      fetch(`/data/all_stocks.json?t=${ts}`, { cache: "no-store" }),
+    ]);
+    if (!sumRes.ok) return;
+    const freshSum = await sumRes.json();
+    if (freshSum && freshSum.taiex) {
+      STATE.summary = freshSum;
       STATE.liveLastSnapshotAt = Date.now();
-      Object.values(fresh.picks || {}).forEach((arr) => (arr || []).forEach((s) => STATE.stockMap.set(s.code, s)));
-      (fresh.smartMoneyPicks || []).forEach((s) => STATE.stockMap.set(s.code, s));
-      renderDataHealth();
+      Object.values(freshSum.picks || {}).forEach((arr) =>
+        (arr || []).forEach((s) => STATE.stockMap.set(s.code, s))
+      );
+      (freshSum.smartMoneyPicks || []).forEach((s) => STATE.stockMap.set(s.code, s));
     }
+    if (allRes.ok) {
+      const freshAll = await allRes.json();
+      if (freshAll && Array.isArray(freshAll.stocks) && freshAll.stocks.length) {
+        STATE.allStocks = freshAll.stocks;
+        STATE.allLoaded = true;
+        STATE.allStocks.forEach((s) => STATE.stockMap.set(s.code, s));
+      }
+    }
+    renderDataHealth();
   } catch {}
 }
 
@@ -1915,6 +2013,7 @@ function renderScreenerTable() {
   if (STATE.scrPage > totalPages) STATE.scrPage = totalPages;
   const start = (STATE.scrPage - 1) * STATE.scrPageSize;
   const pageItems = filtered.slice(start, start + STATE.scrPageSize);
+  STATE.liveVisibleScreenerCodes = pageItems.map((x) => x.code);
 
   document.getElementById("screenerResultCount").textContent = `符合條件：${fmtInt(total)} 檔`;
   document.getElementById("scrPageInfo").textContent =
@@ -2070,10 +2169,19 @@ async function openStockDeepDive(code) {
       pb: String(base.pb || 0),
       yield: String(base.yield || 0),
       revYoY: String(base.revYoY || 0),
+      _t: String(Date.now()),
     });
-    const resp = await fetch(`/api/stock?${qs.toString()}`);
+    const resp = await fetch(`/api/stock?${qs.toString()}`, { cache: "no-store" });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || "API 讀取失敗");
+
+    // Propagate live Deep Dive price back into the unified stock store so all views stay 100% consistent
+    syncStockQuoteEverywhere(base.code, {
+      price: data.price,
+      change: data.change,
+      changePct: data.changePct,
+    });
+    patchLiveTickerDOM();
 
     STATE.ddData = { ...data, base };
     banner.style.display = "none";
@@ -4822,10 +4930,10 @@ function bindGlobalEvents() {
   });
 
   document.getElementById("scrPrevBtn").addEventListener("click", () => {
-    if (STATE.scrPage > 1) { STATE.scrPage--; renderScreenerTable(); }
+    if (STATE.scrPage > 1) { STATE.scrPage--; renderScreenerTable(); triggerViewLiveSync(); }
   });
   document.getElementById("scrNextBtn").addEventListener("click", () => {
-    STATE.scrPage++; renderScreenerTable();
+    STATE.scrPage++; renderScreenerTable(); triggerViewLiveSync();
   });
 
   // Deep Dive controls

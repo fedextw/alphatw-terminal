@@ -312,11 +312,23 @@ module.exports = async function handler(req, res) {
       let source = "TWSE MIS 官方即時";
       let misOk = false;
 
-      // Query TWSE MIS in a single clean batch (max 34 channels) to avoid concurrent rate limiting
+      // Query TWSE MIS in up to 2 sequential batches (max 31 channels/batch = 62 total)
+      // Sequential small batches prevent TWSE MIS concurrent rate-limiting while covering full visible screener pages
       try {
-        const capped = channels.slice(0, 34);
-        const rows = await fetchTwseMisBatch(capped);
-        for (const raw of rows) {
+        const capped = channels.slice(0, 62);
+        const chunks = [];
+        for (let i = 0; i < capped.length; i += 31) {
+          chunks.push(capped.slice(i, i + 31));
+        }
+        const allRows = [];
+        for (let idx = 0; idx < chunks.length; idx++) {
+          const rows = await fetchTwseMisBatch(chunks[idx]);
+          allRows.push(...rows);
+          if (idx < chunks.length - 1) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        }
+        for (const raw of allRows) {
           const parsed = parseMisRow(raw);
           if (!parsed) continue;
           if (parsed.code === "t00") {
