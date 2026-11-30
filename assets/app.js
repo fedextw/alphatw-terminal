@@ -36,6 +36,17 @@ const STATE = {
 
   // Dashboard TAIEX Chart
   taiexChart: null,
+  taiexCandleSeries: null,
+  taiexShowLegend: null,
+
+  // Live Intraday Auto-Refresh Engine
+  liveIntervalMs: 15000,
+  liveTimer: null,
+  snapshotTimer: null,
+  liveFetching: false,
+  liveLastSnapshotAt: 0,
+  liveLastQuoteAt: "",
+  liveSource: "",
 
   // Watchlist, Portfolio & Paper Trading (localStorage)
   watchlist: [],
@@ -76,6 +87,7 @@ const STORAGE_SOUND = "alphatw_notif_sound_v1";
 const STORAGE_LAST_NOTIF = "alphatw_last_notif_sig_v1";
 const STORAGE_LARGE_FONT = "alphatw_large_font_v1";
 const STORAGE_TG_TEST = "alphatw_tg_test_creds_v1";
+const STORAGE_LIVE_INTERVAL = "alphatw_live_interval_v1";
 
 function renderRiskBadges(flags) {
   if (!Array.isArray(flags) || !flags.length) return "";
@@ -276,9 +288,10 @@ async function bootstrap() {
   refreshIcons();
 
   try {
-    const sumRes = await fetch(`/data/market_summary.json?t=${Date.now()}`);
+    const sumRes = await fetch(`/data/market_summary.json?t=${Date.now()}`, { cache: "no-store" });
     if (!sumRes.ok) throw new Error("無法讀取 market_summary.json");
     STATE.summary = await sumRes.json();
+    STATE.liveLastSnapshotAt = Date.now();
 
     const pickGroups = STATE.summary.picks || {};
     Object.values(pickGroups).forEach((arr) => {
@@ -298,6 +311,7 @@ async function bootstrap() {
     renderDividendView();
     renderPriceAlertsList();
 
+    initLiveRefreshEngine();
     loadAllStocks();
   } catch (err) {
     console.error(err);
@@ -307,12 +321,22 @@ async function bootstrap() {
 
 async function loadAllStocks() {
   try {
-    const res = await fetch(`/data/all_stocks.json?t=${Date.now()}`);
+    const res = await fetch(`/data/all_stocks.json?t=${Date.now()}`, { cache: "no-store" });
     if (!res.ok) throw new Error("無法讀取 all_stocks.json");
     const json = await res.json();
     STATE.allStocks = json.stocks || [];
     STATE.allLoaded = true;
-    STATE.allStocks.forEach((s) => STATE.stockMap.set(s.code, s));
+    STATE.allStocks.forEach((s) => {
+      const existing = STATE.stockMap.get(s.code);
+      if (existing && existing._livePatched) {
+        s.price = existing.price;
+        s.change = existing.change;
+        s.changePct = existing.changePct;
+        if (existing.volLots > 0) s.volLots = existing.volLots;
+        s._livePatched = true;
+      }
+      STATE.stockMap.set(s.code, s);
+    });
 
     document.getElementById("navTotalCount").textContent = fmtInt(STATE.allStocks.length);
     document.getElementById("topbarSubtitle").textContent = `全市場 ${fmtInt(STATE.allStocks.length)} 檔上市櫃與 ETF 量化引擎`;
@@ -390,6 +414,7 @@ function renderHeaderAndTicker() {
   const items = [];
   if (s.taiex && s.taiex.price) {
     items.push({
+      key: "TAIEX",
       name: "台股加權 TAIEX",
       price: fmtNum(s.taiex.price, 2),
       pct: s.taiex.changePct,
@@ -398,6 +423,7 @@ function renderHeaderAndTicker() {
   }
   (s.globalMarkets || []).forEach((g) => {
     items.push({
+      key: `G:${g.symbol}`,
       name: g.name,
       price: fmtNum(g.price, 2),
       pct: g.changePct,
@@ -406,6 +432,7 @@ function renderHeaderAndTicker() {
   });
   (s.picks?.alphaBuy || []).slice(0, 8).forEach((st) => {
     items.push({
+      key: `S:${st.code}`,
       name: `${st.code} ${st.name}`,
       price: fmtPrice(st.price),
       pct: st.changePct,
@@ -416,7 +443,7 @@ function renderHeaderAndTicker() {
   const html = items
     .map(
       (it) => `
-      <span class="ticker-item" onclick="${it.onClick}">
+      <span class="ticker-item" data-tk-key="${escapeHtml(it.key)}" onclick="${it.onClick}">
         <span class="ticker-name">${escapeHtml(it.name)}</span>
         <span class="ticker-price mono">${it.price}</span>
         <span class="ticker-chg mono ${chgClass(it.pct)}">${fmtSignedPct(it.pct)}</span>
@@ -426,6 +453,419 @@ function renderHeaderAndTicker() {
 
   // Duplicate track for seamless infinite marquee
   document.getElementById("tickerTrack").innerHTML = html + html;
+}
+
+/* ---------- Dual-Track Live Intraday Refresh Engine ---------- */
+function setLiveStatusUI(mode, labelText, titleText) {
+  const dot = document.getElementById("liveRefreshDot");
+  const statusEl = document.getElementById("liveRefreshStatus");
+  const btn = document.getElementById("liveRefreshNowBtn");
+  const ctrl = document.getElementById("liveRefreshControl");
+  if (dot) {
+    dot.classList.remove("syncing", "fallback", "paused");
+    if (mode === "syncing") dot.classList.add("syncing");
+    else if (mode === "fallback") dot.classList.add("fallback");
+    else if (mode === "paused") dot.classList.add("paused");
+  }
+  if (statusEl) {
+    statusEl.textContent = labelText;
+    statusEl.style.color =
+      mode === "live"
+        ? "#34d399"
+        : mode === "syncing"
+        ? "#7dd3fc"
+        : mode === "fallback"
+        ? "#fbbf24"
+        : "#94a3b8";
+  }
+  if (btn) btn.classList.toggle("spinning", mode === "syncing");
+  if (ctrl && titleText) ctrl.title = titleText;
+}
+
+function collectPriorityLiveCodes() {
+  const tseSet = new Set();
+  const otcSet = new Set();
+  const totalCap = 30; // Keep within 1 fast TWSE MIS batch (~2.5-3.5s) to prevent throttling
+  const addCode = (code) => {
+    if (!code || tseSet.size + otcSet.size >= totalCap) return;
+    const c = String(code).trim().toUpperCase();
+    if (!/^[0-9A-Z]{4,6}$/.test(c)) return;
+    const st = STATE.stockMap.get(c);
+    const isOtc = st ? st.exchange === "上櫃" || st.market === "上櫃" : false;
+    if (isOtc) otcSet.add(c);
+    else tseSet.add(c);
+  };
+
+  // 1. User's own watchlist, paper trades & active Deep Dive stock
+  if (STATE.ddCode) addCode(STATE.ddCode);
+  (STATE.watchlist || []).forEach(addCode);
+  (STATE.paperTrades || []).forEach((t) => addCode(t.code));
+
+  // 2. Core Taiwan market leaders & top ETFs
+  ["2330", "2317", "2454", "2308", "2382", "6669", "0050", "0056", "00878", "00919"].forEach(addCode);
+
+  // 3. Curated picks visible across ticker & top lists
+  const s = STATE.summary || {};
+  (s.picks?.alphaBuy || []).slice(0, 10).forEach((x) => addCode(x.code));
+  (s.picks?.hiddenGems || []).slice(0, 6).forEach((x) => addCode(x.code));
+  (s.smartMoneyPicks || []).slice(0, 6).forEach((x) => addCode(x.code));
+  (s.picks?.hotEtfs || []).slice(0, 4).forEach((x) => addCode(x.code));
+
+  return { tse: Array.from(tseSet), otc: Array.from(otcSet) };
+}
+
+function patchLiveTickerDOM() {
+  const s = STATE.summary;
+  if (!s) return;
+  const track = document.getElementById("tickerTrack");
+  if (!track) return;
+
+  const updateKey = (key, priceStr, pctVal) => {
+    track.querySelectorAll(`[data-tk-key="${key}"]`).forEach((el) => {
+      const pEl = el.querySelector(".ticker-price");
+      const cEl = el.querySelector(".ticker-chg");
+      if (pEl) pEl.textContent = priceStr;
+      if (cEl) {
+        cEl.textContent = fmtSignedPct(pctVal);
+        cEl.className = `ticker-chg mono ${chgClass(pctVal)}`;
+      }
+    });
+  };
+
+  if (s.taiex && s.taiex.price) {
+    updateKey("TAIEX", fmtNum(s.taiex.price, 2), s.taiex.changePct);
+  }
+  (s.globalMarkets || []).forEach((g) => {
+    updateKey(`G:${g.symbol}`, fmtNum(g.price, 2), g.changePct);
+  });
+  (s.picks?.alphaBuy || []).slice(0, 8).forEach((st) => {
+    updateKey(`S:${st.code}`, fmtPrice(st.price), st.changePct);
+  });
+}
+
+function applyLiveQuotesPayload(data) {
+  const s = STATE.summary;
+  if (!s || !data) return;
+
+  // 1. Update TAIEX & live candle on Dashboard chart
+  if (data.taiex && data.taiex.price > 0) {
+    const tx = data.taiex;
+    s.taiex = s.taiex || {};
+    s.taiex.price = tx.price;
+    s.taiex.change = tx.change;
+    s.taiex.changePct = tx.changePct;
+
+    const txPriceEl = document.getElementById("taiexPriceBadge");
+    const txChgEl = document.getElementById("taiexChgBadge");
+    if (txPriceEl) {
+      txPriceEl.textContent = fmtNum(tx.price, 2);
+      txPriceEl.className = `mono ${chgClass(tx.changePct)}`;
+    }
+    if (txChgEl) {
+      txChgEl.textContent = `${fmtSignedNum(tx.change, 2)} (${fmtSignedPct(tx.changePct)})`;
+      txChgEl.className = `badge mono ${tx.changePct >= 0 ? "badge-up" : "badge-down"}`;
+    }
+
+    // Update or append today's live candle smoothly without resetting zoom
+    const dStr = String(tx.date || "");
+    if (dStr.length === 8 && Array.isArray(s.taiex.candles) && s.taiex.candles.length) {
+      const isoDate = `${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}`;
+      const candles = s.taiex.candles;
+      const lastC = candles[candles.length - 1];
+      const liveBar = {
+        time: isoDate,
+        open: tx.open || tx.price,
+        high: Math.max(tx.high || tx.price, tx.price),
+        low: Math.min(tx.low || tx.price, tx.price),
+        close: tx.price,
+        ma5: lastC.ma5,
+        ma20: lastC.ma20,
+        ma60: lastC.ma60,
+      };
+      if (isoDate > lastC.time) {
+        candles.push(liveBar);
+      } else if (isoDate === lastC.time) {
+        lastC.close = liveBar.close;
+        lastC.high = Math.max(lastC.high || liveBar.high, liveBar.high);
+        lastC.low = Math.min(lastC.low || liveBar.low, liveBar.low);
+      }
+      if (STATE.taiexCandleSeries) {
+        try {
+          STATE.taiexCandleSeries.update({
+            time: liveBar.time,
+            open: liveBar.open,
+            high: liveBar.high,
+            low: liveBar.low,
+            close: liveBar.close,
+          });
+          if (typeof STATE.taiexShowLegend === "function") {
+            STATE.taiexShowLegend(candles[candles.length - 1]);
+          }
+        } catch {}
+      }
+    }
+
+    // Update Market Regime MA20 bias live
+    if (s.marketRegime && s.marketRegime.taiexMa20 > 0) {
+      s.marketRegime.bias20Pct = Math.round(((tx.price / s.marketRegime.taiexMa20) - 1) * 10000) / 100;
+      renderMarketRegime();
+    }
+  }
+
+  // 2. Update Global 8 Macro Cards
+  if (Array.isArray(data.globalMarkets) && data.globalMarkets.length) {
+    const liveGMap = new Map(data.globalMarkets.map((g) => [g.symbol, g]));
+    (s.globalMarkets || []).forEach((g) => {
+      const lg = liveGMap.get(g.symbol);
+      if (lg && lg.price > 0) {
+        g.price = lg.price;
+        g.change = lg.change;
+        g.changePct = lg.changePct;
+      }
+    });
+    const macroEl = document.getElementById("globalMacroGrid");
+    if (macroEl && s.globalMarkets) {
+      macroEl.innerHTML = s.globalMarkets
+        .map(
+          (g) => `
+          <div class="macro-card">
+            <div class="macro-top">
+              <span>${escapeHtml(g.name)}</span>
+              <span class="macro-group">${escapeHtml(g.group)}</span>
+            </div>
+            <div class="macro-price mono">${fmtNum(g.price, 2)}</div>
+            <div class="macro-chg mono ${chgClass(g.changePct)}">
+              ${fmtSignedNum(g.change, 2)} (${fmtSignedPct(g.changePct)})
+            </div>
+          </div>`
+        )
+        .join("");
+    }
+  }
+
+  // 3. Patch Taiwan Stock Quotes across stockMap, allStocks & curated pick arrays
+  const qMap = data.quotes || {};
+  const patchObj = (st) => {
+    if (!st || !st.code) return;
+    const q = qMap[st.code];
+    if (!q || !(q.price > 0)) return;
+    st.price = q.price;
+    st.change = q.change;
+    st.changePct = q.changePct;
+    if (q.volLots > 0) st.volLots = q.volLots;
+    st._livePatched = true;
+  };
+
+  Object.keys(qMap).forEach((code) => {
+    const st = STATE.stockMap.get(code);
+    if (st) patchObj(st);
+  });
+  (STATE.allStocks || []).forEach(patchObj);
+  Object.values(s.picks || {}).forEach((arr) => (arr || []).forEach(patchObj));
+  (s.smartMoneyPicks || []).forEach(patchObj);
+  (s.ignitionPicks || []).forEach(patchObj);
+
+  // 4. Update US-TW Supply Chain & live TSM ADR Premium against live 2330 price
+  if (s.usSupplyChain) {
+    if (data.usdTwd && data.usdTwd > 20) {
+      s.usSupplyChain.usdTwd = data.usdTwd;
+    }
+    if (Array.isArray(data.usLeaders) && data.usLeaders.length) {
+      const uMap = new Map(data.usLeaders.map((u) => [u.symbol, u]));
+      (s.usSupplyChain.usLeaders || []).forEach((u) => {
+        const lu = uMap.get(u.symbol);
+        if (lu && lu.price > 0) {
+          u.price = lu.price;
+          u.change = lu.change;
+          u.changePct = lu.changePct;
+        }
+      });
+      const liveTsm = uMap.get("TSM");
+      if (liveTsm && s.usSupplyChain.tsmAdr) {
+        s.usSupplyChain.tsmAdr.usdPrice = liveTsm.price;
+        s.usSupplyChain.tsmAdr.changePct = liveTsm.changePct;
+      }
+    }
+    const tsm2330 = STATE.stockMap.get("2330");
+    if (tsm2330 && s.usSupplyChain.tsmAdr && s.usSupplyChain.tsmAdr.usdPrice > 0) {
+      const fx = s.usSupplyChain.usdTwd || 32.5;
+      const equiv = Math.round(((s.usSupplyChain.tsmAdr.usdPrice * fx) / 5) * 10) / 10;
+      s.usSupplyChain.tsmAdr.twEquivPrice = equiv;
+      s.usSupplyChain.tsmAdr.tw2330Price = tsm2330.price;
+      s.usSupplyChain.tsmAdr.premiumPct =
+        tsm2330.price > 0 ? Math.round(((equiv / tsm2330.price) - 1) * 10000) / 100 : 0;
+    }
+    renderUsSupplyChain();
+  }
+
+  // 5. Update Dashboard Top 5 & smooth in-place Ticker Marquee
+  patchLiveTickerDOM();
+  const dashTop5 = document.getElementById("dashTop5List");
+  if (dashTop5 && s.picks?.alphaBuy) {
+    const top5 = s.picks.alphaBuy.slice(0, 5);
+    dashTop5.innerHTML = top5
+      .map(
+        (st) => `
+        <div onclick="openStockDeepDive('${st.code}')" style="display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:8px;background:rgba(10,16,30,0.75);border:1px solid rgba(30,41,59,0.75);cursor:pointer;transition:border-color 0.15s;" onmouseover="this.style.borderColor='rgba(56,189,248,0.45)'" onmouseout="this.style.borderColor='rgba(30,41,59,0.75)'">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="mono" style="font-weight:700;color:#38bdf8;">${st.code}</span>
+            <span style="font-weight:600;">${escapeHtml(st.name)}</span>
+            <span class="badge badge-muted" style="font-size:10px;">${escapeHtml(st.sector)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="mono" style="font-weight:700;">${fmtPrice(st.price)}</span>
+            <span class="mono ${chgClass(st.changePct)}" style="min-width:58px;text-align:right;font-weight:600;">${fmtSignedPct(st.changePct)}</span>
+            <span class="badge badge-up mono">${st.totalScore}分</span>
+          </div>
+        </div>`
+      )
+      .join("");
+  }
+
+  // 6. Refresh currently visible secondary view
+  if (STATE.currentView === "alpha") renderAlphaView();
+  else if (STATE.currentView === "smartmoney") renderSmartMoneyView();
+  else if (STATE.currentView === "dividend") renderDividendTable();
+  else if (STATE.currentView === "screener") renderScreenerTable();
+  else if (STATE.currentView === "portfolio") renderPortfolioView();
+  else if (STATE.currentView === "deepdive" && STATE.ddCode && qMap[STATE.ddCode]) {
+    const q = qMap[STATE.ddCode];
+    const pEl = document.getElementById("ddPrice");
+    const cEl = document.getElementById("ddChange");
+    if (pEl) pEl.textContent = fmtPrice(q.price);
+    if (cEl) {
+      cEl.textContent = `${fmtSignedNum(q.change, 2)} (${fmtSignedPct(q.changePct)})`;
+      cEl.className = `mono ${chgClass(q.changePct)}`;
+    }
+  }
+
+  renderNotificationBell();
+  renderPriceAlertsList();
+  evaluateBrowserNotifications();
+}
+
+async function refreshStaticSnapshotSilent() {
+  try {
+    const res = await fetch(`/data/market_summary.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const fresh = await res.json();
+    if (fresh && fresh.taiex) {
+      STATE.summary = fresh;
+      STATE.liveLastSnapshotAt = Date.now();
+      Object.values(fresh.picks || {}).forEach((arr) => (arr || []).forEach((s) => STATE.stockMap.set(s.code, s)));
+      (fresh.smartMoneyPicks || []).forEach((s) => STATE.stockMap.set(s.code, s));
+      renderDataHealth();
+    }
+  } catch {}
+}
+
+async function refreshLiveQuotes(manual = false) {
+  if (STATE.liveFetching) return;
+  if (!manual && document.hidden) return;
+  STATE.liveFetching = true;
+  setLiveStatusUI("syncing", "同步中...", "正在向 TWSE MIS 與 Yahoo Finance 取得最新報價...");
+
+  try {
+    if (manual && Date.now() - STATE.liveLastSnapshotAt > 30000) {
+      await refreshStaticSnapshotSilent();
+    }
+    const { tse, otc } = collectPriorityLiveCodes();
+    const qs = new URLSearchParams({
+      tse: tse.join(","),
+      otc: otc.join(","),
+      includeGlobal: "1",
+      force: manual ? "1" : "0",
+      _t: String(Date.now()),
+    });
+    const resp = await fetch(`/api/live-quotes?${qs.toString()}`, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || "報價回應為空");
+
+    applyLiveQuotesPayload(data);
+    const shortClock = String(data.fetchedAt || "").slice(11, 19) || new Date().toTimeString().slice(0, 8);
+    STATE.liveLastQuoteAt = data.fetchedAt || shortClock;
+    STATE.liveSource = data.source || "即時行情";
+
+    const updEl = document.getElementById("updatedAtText");
+    if (updEl) updEl.textContent = `即時 ${shortClock}`;
+
+    const modeLabel = data.misLive ? `即時 ${shortClock}` : `報價 ${shortClock}`;
+    const tip = `最新刷新：${data.fetchedAt}\n來源：${data.source}\n已更新個股：${data.quoteCount || 0} 檔${data.fromCache ? "（8秒伺服器保護快取）" : ""}`;
+    setLiveStatusUI("live", modeLabel, tip);
+  } catch (err) {
+    console.warn("[LiveRefresh] fallback to cached snapshot:", err.message);
+    setLiveStatusUI(
+      "fallback",
+      "快取備援",
+      `即時端點暫時無法連線（${err.message}），已保留最新靜態快照資料不中斷。`
+    );
+  } finally {
+    STATE.liveFetching = false;
+  }
+}
+
+function scheduleLiveRefresh() {
+  if (STATE.liveTimer) {
+    clearInterval(STATE.liveTimer);
+    STATE.liveTimer = null;
+  }
+  const ms = Number(STATE.liveIntervalMs) || 0;
+  if (ms <= 0) {
+    setLiveStatusUI("paused", "已暫停", "自動刷新已暫停，可隨時點擊右側按鈕手動更新");
+    return;
+  }
+  STATE.liveTimer = setInterval(() => {
+    refreshLiveQuotes(false);
+  }, ms);
+}
+
+function initLiveRefreshEngine() {
+  const saved = localStorage.getItem(STORAGE_LIVE_INTERVAL);
+  const nowTw = new Date(Date.now() + 8 * 3600000);
+  const day = nowTw.getUTCDay();
+  const hm = nowTw.getUTCHours() * 100 + nowTw.getUTCMinutes();
+  const isOpen = day >= 1 && day <= 5 && hm >= 900 && hm <= 1335;
+
+  if (saved != null && ["0", "15000", "30000", "60000"].includes(saved)) {
+    STATE.liveIntervalMs = Number(saved);
+  } else {
+    STATE.liveIntervalMs = isOpen ? 15000 : 30000;
+  }
+
+  const sel = document.getElementById("liveIntervalSelect");
+  if (sel) {
+    sel.value = String(STATE.liveIntervalMs);
+    sel.addEventListener("change", (e) => {
+      STATE.liveIntervalMs = Number(e.target.value) || 0;
+      localStorage.setItem(STORAGE_LIVE_INTERVAL, String(STATE.liveIntervalMs));
+      scheduleLiveRefresh();
+      if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
+    });
+  }
+
+  const btn = document.getElementById("liveRefreshNowBtn");
+  if (btn) {
+    btn.addEventListener("click", () => refreshLiveQuotes(true));
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && STATE.liveIntervalMs > 0) {
+      refreshLiveQuotes(false);
+    }
+  });
+
+  // Immediately overlay live quotes once on boot, then start periodic timer
+  refreshLiveQuotes(false);
+  scheduleLiveRefresh();
+
+  // Also refresh full-market static snapshot silently every 5 minutes
+  if (STATE.snapshotTimer) clearInterval(STATE.snapshotTimer);
+  STATE.snapshotTimer = setInterval(async () => {
+    if (document.hidden) return;
+    await refreshStaticSnapshotSilent();
+    if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
+  }, 5 * 60 * 1000);
 }
 
 function renderDataHealth() {
@@ -731,6 +1171,8 @@ function renderTaiexChart(candles) {
 
   chart.timeScale().fitContent();
   STATE.taiexChart = chart;
+  STATE.taiexCandleSeries = candleSeries;
+  STATE.taiexShowLegend = showLegend;
   new ResizeObserver(() => {
     if (STATE.taiexChart && box.clientWidth > 0) {
       STATE.taiexChart.applyOptions({ width: box.clientWidth, height: box.clientHeight });

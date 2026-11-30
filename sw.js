@@ -1,4 +1,4 @@
-const CACHE_NAME = "alphatw-promax-v3";
+const CACHE_NAME = "alphatw-promax-v4";
 const SHELL_ASSETS = [
   "/",
   "/assets/styles.css",
@@ -29,10 +29,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Always network-first for live stock APIs & JSON data
+  // Strictly bypass HTTP cache for live APIs & JSON snapshots; fallback only when offline
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/data/")) {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match(event.request))
+      fetch(event.request, { cache: "no-store" }).catch(() => caches.match(event.request))
     );
     return;
   }

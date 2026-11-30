@@ -241,9 +241,58 @@ async function fetchYahooChart(symbol) {
   return null;
 }
 
+async function fetchLiveMisTick(code, isOtc) {
+  const ch = `${isOtc ? "otc" : "tse"}_${code}.tw`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const resp = await fetch(
+      `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(ch)}&json=1&delay=0&_=${Date.now()}`,
+      { headers: { ...YF_HEADERS, Referer: "https://mis.twse.com.tw/stock/fibest.jsp" }, signal: ctrl.signal }
+    );
+    if (!resp.ok) return null;
+    const j = await resp.json();
+    const row = j?.msgArray?.[0];
+    if (!row) return null;
+    const num = (v) => {
+      if (v == null) return null;
+      const s = String(v).trim().replace(/,/g, "");
+      if (!s || s === "-" || s === "--") return null;
+      const n = Number(s);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const book1 = (str) => {
+      if (!str) return null;
+      for (const p of String(str).split("_")) {
+        const n = num(p);
+        if (n != null) return n;
+      }
+      return null;
+    };
+    const price = num(row.z) ?? book1(row.b) ?? book1(row.a) ?? num(row.o);
+    const dStr = String(row.d || "").trim();
+    if (!price || dStr.length !== 8) return null;
+    const isoDate = `${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}`;
+    return {
+      time: isoDate,
+      open: round2(num(row.o) ?? price),
+      high: round2(num(row.h) ?? price),
+      low: round2(num(row.l) ?? price),
+      close: round2(price),
+      prevClose: round2(num(row.y) ?? price),
+      volume: Math.round((Number(String(row.v || "0").replace(/,/g, "")) || 0) * 1000),
+      tickTime: String(row.t || "").trim(),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Cache-Control", "s-maxage=300, stale-while-revalidate=600");
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
 
   const code = String(req.query.code || "").trim().toUpperCase();
   const market = String(req.query.market || "上市").trim();
@@ -258,12 +307,11 @@ module.exports = async (req, res) => {
   const divYield = Number(req.query.yield || 0);
   const revYoY = Number(req.query.revYoY || 0);
   const isEtf = market === "ETF" || code.startsWith("00");
+  const isOtc = exchange === "上櫃" || market === "上櫃";
 
-  const candidates =
-    exchange === "上櫃" || market === "上櫃"
-      ? [`${code}.TWO`, `${code}.TW`]
-      : [`${code}.TW`, `${code}.TWO`];
+  const candidates = isOtc ? [`${code}.TWO`, `${code}.TW`] : [`${code}.TW`, `${code}.TWO`];
 
+  const liveTickPromise = fetchLiveMisTick(code, isOtc);
   let chartData = null;
   for (const sym of candidates) {
     chartData = await fetchYahooChart(sym);
@@ -277,6 +325,25 @@ module.exports = async (req, res) => {
   }
 
   const { candles, symbol, meta } = chartData;
+  const liveTick = await liveTickPromise;
+  if (liveTick && candles.length) {
+    const lastCandle = candles[candles.length - 1];
+    if (liveTick.time > lastCandle.time) {
+      candles.push({
+        time: liveTick.time,
+        open: liveTick.open,
+        high: Math.max(liveTick.high, liveTick.close),
+        low: Math.min(liveTick.low, liveTick.close),
+        close: liveTick.close,
+        volume: liveTick.volume,
+      });
+    } else if (liveTick.time === lastCandle.time) {
+      lastCandle.close = liveTick.close;
+      lastCandle.high = Math.max(lastCandle.high, liveTick.high, liveTick.close);
+      lastCandle.low = Math.min(lastCandle.low, liveTick.low, liveTick.close);
+      if (liveTick.volume > lastCandle.volume) lastCandle.volume = liveTick.volume;
+    }
+  }
   const closes = candles.map((c) => c.close);
   const ma5Arr = calcSMA(closes, 5);
   const ma20Arr = calcSMA(closes, 20);

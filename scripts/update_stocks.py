@@ -1311,6 +1311,141 @@ def build_smart_money_and_ignition(normal_stocks, tdcc_date):
     return top30, stats, ignition_picks
 
 
+def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code):
+    """During TW intraday/pre-settlement hours (09:00-14:30 Mon-Fri), overlay live TWSE MIS prices
+    onto TAIEX and top active stocks/ETFs so static snapshots stay fresh even before EOD tables publish."""
+    now_tw = datetime.now(TW_TZ)
+    hm = now_tw.hour * 100 + now_tw.minute
+    if now_tw.weekday() >= 5 or not (900 <= hm <= 1430):
+        return ""
+
+    # Pick core leaders + top tradeValue + top totalScore stocks/ETFs (up to 150)
+    priority_codes = []
+    seen = set()
+    core = ["2330", "2317", "2454", "2308", "2382", "6669", "2881", "2882", "2891", "0050", "0056", "00878", "00919", "00929"]
+    for c in core:
+        if c in stock_by_code and c not in seen:
+            seen.add(c)
+            priority_codes.append(c)
+    for s in sorted(all_stocks, key=lambda x: x.get("tradeValue", 0), reverse=True)[:40]:
+        c = s["code"]
+        if c not in seen:
+            seen.add(c)
+            priority_codes.append(c)
+    for s in sorted(all_stocks, key=lambda x: x.get("totalScore", 0), reverse=True)[:35]:
+        c = s["code"]
+        if c not in seen and len(priority_codes) < 74:
+            seen.add(c)
+            priority_codes.append(c)
+
+    channels = ["tse_t00.tw"]
+    for c in priority_codes:
+        ex = stock_by_code[c].get("exchange", "上市")
+        prefix = "otc" if ex == "上櫃" else "tse"
+        channels.append(f"{prefix}_{c}.tw")
+
+    def parse_mis_num(v):
+        if v is None:
+            return None
+        s = str(v).strip().replace(",", "")
+        if not s or s in ("-", "--", "N/A"):
+            return None
+        try:
+            f = float(s)
+            return f if f > 0 and not math.isnan(f) else None
+        except Exception:
+            return None
+
+    def first_book(book_str):
+        if not book_str:
+            return None
+        for p in str(book_str).split("_"):
+            v = parse_mis_num(p)
+            if v is not None:
+                return v
+        return None
+
+    def fetch_batch(batch_ch):
+        url = f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={'|'.join(batch_ch)}&json=1&delay=0"
+        try:
+            resp = requests.get(
+                url,
+                headers={**HTTP_HEADERS, "Referer": "https://mis.twse.com.tw/stock/fibest.jsp"},
+                timeout=(5, 10),
+                verify=False,
+            )
+            resp.raise_for_status()
+            return resp.json().get("msgArray", [])
+        except Exception as e:
+            print(f"[WARN] Intraday MIS batch failed: {e}", flush=True)
+            return []
+
+    chunks = [channels[i:i + 25] for i in range(0, len(channels), 25)]
+    rows = []
+    for idx, ch in enumerate(chunks):
+        rows.extend(fetch_batch(ch))
+        if idx < len(chunks) - 1:
+            time.sleep(0.35)
+
+    updated_cnt = 0
+    mis_date_roc = ""
+    for row in rows:
+        code = str(row.get("c", "")).strip()
+        if not code:
+            continue
+        prev_c = parse_mis_num(row.get("y"))
+        price = (
+            parse_mis_num(row.get("z"))
+            or first_book(row.get("b"))
+            or first_book(row.get("a"))
+            or parse_mis_num(row.get("o"))
+        )
+        if not price:
+            continue
+        base_prev = prev_c or price
+        chg = round(price - base_prev, 2)
+        chg_pct = round((chg / base_prev) * 100.0, 2) if base_prev > 0 else 0.0
+        d_str = str(row.get("d", "")).strip()
+        if len(d_str) == 8 and not mis_date_roc:
+            roc_y = int(d_str[:4]) - 1911
+            mis_date_roc = f"{roc_y}{d_str[4:8]}"
+
+        if code == "t00":
+            taiex["price"] = round(price, 2)
+            taiex["change"] = chg
+            taiex["changePct"] = chg_pct
+            if len(d_str) == 8 and taiex.get("candles"):
+                iso_d = f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
+                last_c = taiex["candles"][-1]
+                bar = {
+                    "time": iso_d,
+                    "open": round(parse_mis_num(row.get("o")) or price, 2),
+                    "high": round(max(parse_mis_num(row.get("h")) or price, price), 2),
+                    "low": round(min(parse_mis_num(row.get("l")) or price, price), 2),
+                    "close": round(price, 2),
+                    "volume": last_c.get("volume", 0),
+                    "ma5": last_c.get("ma5"),
+                    "ma20": last_c.get("ma20"),
+                    "ma60": last_c.get("ma60"),
+                }
+                if iso_d > last_c["time"]:
+                    taiex["candles"].append(bar)
+                elif iso_d == last_c["time"]:
+                    taiex["candles"][-1].update(bar)
+        elif code in stock_by_code:
+            st = stock_by_code[code]
+            st["price"] = round(price, 2)
+            st["change"] = chg
+            st["changePct"] = chg_pct
+            v_lots = int(round(safe_float(row.get("v"), 0)))
+            if v_lots > 0:
+                st["volLots"] = v_lots
+            updated_cnt += 1
+
+    print(f"[OK] Intraday TWSE MIS overlay applied: TAIEX={taiex.get('price')} ({taiex.get('changePct'):+.2f}%), updated={updated_cnt} securities", flush=True)
+    return mis_date_roc
+
+
 def main():
     print("=== AlphaTW Pro Max Ultimate Full-Market Pipeline ===")
     session = requests.Session()
@@ -1598,6 +1733,11 @@ def main():
 
     print(f"[OK] Total merged Taiwan securities: {len(all_stocks)}")
     stock_by_code = {s["code"]: s for s in all_stocks}
+
+    # 3.5 Overlay real-time TWSE MIS intraday quotes during trading hours (09:00-14:30 TW)
+    mis_date_roc = overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code)
+    if mis_date_roc:
+        trade_date_roc = mis_date_roc
 
     normal_stocks = [s for s in all_stocks if s["market"] != "ETF"]
     etf_stocks = [s for s in all_stocks if s["market"] == "ETF"]

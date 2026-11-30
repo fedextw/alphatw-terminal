@@ -54,6 +54,21 @@
     </div>
 
     <div class="topbar-actions">
+      <!-- Live Intraday Auto-Refresh Controls -->
+      <div class="live-control-pill" id="liveRefreshControl" title="雙軌報價：盤中即時查詢 TWSE MIS / Yahoo 公開行情，斷線時自動保留靜態快照備援">
+        <span class="live-dot" id="liveRefreshDot"></span>
+        <span id="liveRefreshStatus" class="mono live-status-text">即時連線中</span>
+        <select id="liveIntervalSelect" class="live-select mono" aria-label="自動刷新頻率" title="選擇盤中自動刷新頻率（免費公開源建議 15~60 秒）">
+          <option value="15000">15秒</option>
+          <option value="30000">30秒</option>
+          <option value="60000">60秒</option>
+          <option value="0">暫停</option>
+        </select>
+        <button id="liveRefreshNowBtn" class="live-refresh-btn" type="button" title="立即刷新即時報價與快照">
+          <i data-lucide="refresh-cw" style="width:13px;height:13px;"></i>
+        </button>
+      </div>
+
       <!-- Data Sync Health & Source Indicator -->
       <div class="bell-wrap">
         <button id="dataHealthPill" class="status-pill" type="button" style="cursor:pointer;" title="點擊檢視各官方資料源健康度">
@@ -174,8 +189,8 @@
       </button>
 
       <div class="sidebar-footer">
-        <div style="color:#cbd5e1;font-weight:600;margin-bottom:4px;">資料來源與排程</div>
-        TWSE 證交所 + TPEx 櫃買中心官方 OpenAPI，盤中每 15 分鐘自動更新。投資有風險，數據僅供研究參考。
+        <div style="color:#cbd5e1;font-weight:600;margin-bottom:4px;">雙軌即時報價與資料源</div>
+        盤中即時串接 TWSE MIS / Yahoo 公開行情（15~60 秒自動刷新），並以 TWSE/TPEx/TDCC 靜態快照備援（盤中每 10 分鐘同步）。免費公開源非毫秒級，數據僅供研究參考。
       </div>
     </nav>
 
