@@ -7,6 +7,7 @@ import requests
 
 TW_TZ = timezone(timedelta(hours=8))
 SITE_URL = os.environ.get("ALPHATW_SITE_URL", "https://alphatw-terminal.vercel.app/")
+STATE_PATH = "data/notify_state.json"
 
 
 def load_summary(path="data/market_summary.json"):
@@ -15,6 +16,27 @@ def load_summary(path="data/market_summary.json"):
         return None
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_notify_state():
+    if not os.path.exists(STATE_PATH):
+        return {}
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def save_notify_state(date_str, channel_list):
+    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+    payload = {
+        "lastSentDate": date_str,
+        "lastSentAt": datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S (台灣時間)"),
+        "channels": channel_list,
+    }
+    with open(STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
 def signed(val, fmt=".2f", suffix="%"):
@@ -75,7 +97,6 @@ def build_daily_0800_report(summary):
 
     lines.append(f"• 風險提示：VIX {vix_price:.2f}（{vix_note}）｜官方注意/處置股 {risk_cnt} 檔")
 
-    # Select balanced Top 5 Curated Picks
     selected = []
     seen = set()
 
@@ -127,20 +148,32 @@ def build_daily_0800_report(summary):
     return "\n".join(lines)
 
 
-def should_send_now(mode):
+def should_send_now(mode, today_tw):
     if mode in ("daily", "force"):
-        return True
+        return True, "manual-flag"
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     event_sched = os.environ.get("GITHUB_EVENT_SCHEDULE", "").strip()
+
+    # Manual GitHub Actions run always sends so user can test anytime
     if event_name == "workflow_dispatch":
-        return True
-    if event_sched == "0 0 * * *":
-        return True
+        return True, "workflow_dispatch"
+
+    # Scheduled morning crons (08:00 TW primary + 08:10 TW backup) with daily dedup
+    state = load_notify_state()
+    already_sent_today = state.get("lastSentDate") == today_tw
+
+    if event_sched in ("0 0 * * *", "10 0 * * *"):
+        if already_sent_today:
+            return False, f"already-sent-today ({today_tw})"
+        return True, f"schedule ({event_sched})"
+
+    # Local / fallback Taiwan time window check (07:45 ~ 08:45)
     now_tw = datetime.now(TW_TZ)
     hm = now_tw.hour * 100 + now_tw.minute
-    if not event_name and 745 <= hm <= 830:
-        return True
-    return False
+    if not event_name and 745 <= hm <= 845 and not already_sent_today:
+        return True, f"local-morning-window ({hm})"
+
+    return False, f"non-0800-run (event={event_name}, schedule={event_sched})"
 
 
 def send_telegram(token, chat_id, text):
@@ -148,15 +181,20 @@ def send_telegram(token, chat_id, text):
     resp = requests.post(
         url,
         json={"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True},
-        timeout=15,
+        timeout=20,
     )
-    resp.raise_for_status()
-    print("[OK] Telegram daily 08:00 briefing sent.")
+    if not resp.ok:
+        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+    j = resp.json()
+    if not j.get("ok"):
+        raise RuntimeError(f"Telegram API error: {j.get('description')}")
+    print(f"[OK] Telegram daily 08:00 briefing sent (message_id={j.get('result', {}).get('message_id')}).")
 
 
 def send_discord(webhook_url, text):
-    resp = requests.post(webhook_url, json={"content": text[:1990]}, timeout=15)
-    resp.raise_for_status()
+    resp = requests.post(webhook_url, json={"content": text[:1990]}, timeout=20)
+    if not resp.ok:
+        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
     print("[OK] Discord daily 08:00 briefing sent.")
 
 
@@ -170,6 +208,7 @@ def main():
     if not summary:
         return 0
 
+    today_tw = datetime.now(TW_TZ).strftime("%Y-%m-%d")
     dh = summary.get("dataHealth") or {}
     print(
         f"[INFO] Loaded market_summary.json | updatedAt={summary.get('updatedAt')} | "
@@ -182,31 +221,42 @@ def main():
         print(text)
         return 0
 
-    if not should_send_now(args.mode):
-        print(
-            f"[SKIP] Non-08:00 refresh run (event={os.environ.get('GITHUB_EVENT_NAME')}, schedule={os.environ.get('GITHUB_EVENT_SCHEDULE')}). Daily push is scheduled strictly for 08:00 Taiwan time."
-        )
+    allowed, reason = should_send_now(args.mode, today_tw)
+    if not allowed:
+        print(f"[SKIP] Push skipped: {reason}")
         return 0
 
-    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    discord_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    tg_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM") or "").strip()
+    tg_chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    discord_url = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
+
+    print(
+        f"[INFO] Trigger reason={reason} | tg_token_set={bool(tg_token)} | "
+        f"tg_chat_set={bool(tg_chat)} | discord_set={bool(discord_url)}"
+    )
 
     if not ((tg_token and tg_chat) or discord_url):
-        print("[SKIP] Daily 08:00 briefing ready, but no Telegram/Discord secrets configured. Skipping cleanly.")
+        print("[SKIP] No Telegram/Discord credentials configured in environment. Skipping cleanly.")
         return 0
 
+    sent_channels = []
     if tg_token and tg_chat:
         try:
             send_telegram(tg_token, tg_chat, text)
+            sent_channels.append("telegram")
         except Exception as e:
-            print(f"[WARN] Telegram send failed (non-fatal): {e}")
+            print(f"[ERROR] Telegram send failed: {e}")
 
     if discord_url:
         try:
             send_discord(discord_url, text)
+            sent_channels.append("discord")
         except Exception as e:
-            print(f"[WARN] Discord send failed (non-fatal): {e}")
+            print(f"[ERROR] Discord send failed: {e}")
+
+    if sent_channels:
+        save_notify_state(today_tw, sent_channels)
+        print(f"[OK] Recorded notify state for {today_tw} ({', '.join(sent_channels)}).")
 
     return 0
 

@@ -3,8 +3,10 @@ name: Auto Update Taiwan & Global Stock Data
 on:
   workflow_dispatch:
   schedule:
-    # 每天台灣時間 08:00 (UTC 00:00)：固定執行每日全方面分析與推薦股票推播
+    # 每天台灣時間 08:00 (UTC 00:00)：固定每日全方面分析與推薦股票推播
     - cron: '0 0 * * *'
+    # 每天台灣時間 08:10 (UTC 00:10)：離峰備援防漏觸發（已內建每日去重，08:00 已成功發送時自動略過）
+    - cron: '10 0 * * *'
     # 週一至週五盤中 09:00-13:45 台灣時間：每 15 分鐘刷新網站數據
     - cron: '*/15 1-5 * * 1-5'
     # 週一至週五盤後 15:30 & 16:30 台灣時間：更新收盤與三大法人/融資/集保數據
@@ -33,6 +35,15 @@ jobs:
       - name: Run AlphaTW Pro Max full-market pipeline
         run: python scripts/update_stocks.py
 
+      - name: Send Daily 08:00 Comprehensive Stock Briefing (Telegram / Discord)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAM }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
+        run: python scripts/notify.py
+
       - name: Commit and push updated JSON files
         run: |
           git config user.name "AlphaTW Bot"
@@ -40,12 +51,3 @@ jobs:
           git add data/*.json
           git diff --staged --quiet || git commit -m "chore: update AlphaTW Pro Max full market data"
           git push
-
-      - name: Send Daily 08:00 Comprehensive Stock Briefing (Telegram / Discord)
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
-        run: python scripts/notify.py
