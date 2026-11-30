@@ -1,0 +1,521 @@
+/**
+ * AlphaTW Pro Max — Unified Live Quotes API (/api/quotes & /api/live-quotes)
+ *
+ * Accepts:
+ *   GET  /api/quotes?symbols=2330,2454,6488,0050&includeGlobal=1
+ *   GET  /api/quotes?tse=2330,2454&otc=6488,8069&includeGlobal=1
+ *   POST /api/quotes  { "symbols": ["2330", "6488", "^TWII"], "includeGlobal": true }
+ *
+ * Multi-tier resilience (NEVER crashes frontend on upstream timeout):
+ *   Tier 1: TWSE MIS Official Real-Time API (sequential batches of 31) + Yahoo Global
+ *   Tier 2: Yahoo Finance v8/finance/chart fallback for Taiwan stocks / TAIEX
+ *   Tier 3: Last warm in-memory cache OR static data/market_summary.json + data/all_stocks.json
+ */
+
+const fs = require("fs");
+const path = require("path");
+
+const HTTP_HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  Accept: "application/json, text/plain, */*",
+  Referer: "https://mis.twse.com.tw/stock/fibest.jsp",
+};
+
+const GLOBAL_DEFS = [
+  { symbol: "^GSPC", name: "S&P 500", group: "美股" },
+  { symbol: "^IXIC", name: "那斯達克", group: "美股" },
+  { symbol: "^SOX", name: "費城半導體", group: "美股" },
+  { symbol: "^DJI", name: "道瓊工業", group: "美股" },
+  { symbol: "^VIX", name: "VIX 恐慌指數", group: "風險" },
+  { symbol: "DX-Y.NYB", name: "美元指數", group: "匯率" },
+  { symbol: "GC=F", name: "黃金期貨", group: "商品" },
+  { symbol: "CL=F", name: "WTI 原油", group: "商品" },
+];
+
+const US_LEADER_DEFS = [
+  { symbol: "TSM", name: "台積電 ADR", role: "晶圓代工風向球" },
+  { symbol: "NVDA", name: "輝達 NVIDIA", role: "AI GPU 算力龍頭" },
+  { symbol: "AVGO", name: "博通 Broadcom", role: "ASIC 與光通訊晶片" },
+  { symbol: "AMD", name: "超微 AMD", role: "AI 加速器與伺服器 CPU" },
+  { symbol: "AAPL", name: "蘋果 Apple", role: "消費電子與蘋概鏈" },
+  { symbol: "MSFT", name: "微軟 Microsoft", role: "雲端資本支出指標" },
+  { symbol: "SMCI", name: "美超微 SMCI", role: "AI 機櫃與液冷指標" },
+];
+
+// Warm-instance micro-caches: 6s for Taiwan live quotes (safe for 10s polling), 20s for global indices
+const twQuoteCache = new Map(); // key -> { ts, data }
+let lastGoodGlobal = { ts: 0, data: null };
+let staticLookupCache = null;
+
+const TW_CACHE_TTL_MS = 6000;
+const GLOBAL_CACHE_TTL_MS = 20000;
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function parseNum(v) {
+  if (v == null) return null;
+  const s = String(v).trim().replace(/,/g, "");
+  if (!s || s === "-" || s === "--" || s === "N/A") return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function firstBookPrice(bookStr) {
+  if (!bookStr) return null;
+  for (const p of String(bookStr).split("_")) {
+    const n = parseNum(p);
+    if (n != null) return n;
+  }
+  return null;
+}
+
+function getTaiwanNowString() {
+  const now = new Date(Date.now() + 8 * 3600 * 1000);
+  const yyyy = now.getUTCFullYear();
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(now.getUTCDate()).padStart(2, "0");
+  const hh = String(now.getUTCHours()).padStart(2, "0");
+  const mi = String(now.getUTCMinutes()).padStart(2, "0");
+  const ss = String(now.getUTCSeconds()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} (台灣時間)`;
+}
+
+function isTaiwanMarketOpenNow() {
+  const tw = new Date(Date.now() + 8 * 3600 * 1000);
+  const day = tw.getUTCDay();
+  const hm = tw.getUTCHours() * 100 + tw.getUTCMinutes();
+  return day >= 1 && day <= 5 && hm >= 900 && hm <= 1335;
+}
+
+function loadStaticLookup() {
+  if (staticLookupCache) return staticLookupCache;
+  const byCode = new Map();
+  let summary = null;
+  try {
+    const sumPath = path.join(process.cwd(), "data", "market_summary.json");
+    if (fs.existsSync(sumPath)) {
+      summary = JSON.parse(fs.readFileSync(sumPath, "utf8"));
+    }
+  } catch {}
+  try {
+    const allPath = path.join(process.cwd(), "data", "all_stocks.json");
+    if (fs.existsSync(allPath)) {
+      const allJson = JSON.parse(fs.readFileSync(allPath, "utf8"));
+      for (const s of allJson.stocks || []) {
+        if (s.code) byCode.set(s.code, s);
+      }
+    }
+  } catch {}
+  staticLookupCache = { byCode, summary };
+  return staticLookupCache;
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 4500) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTwseMisBatch(exChannels) {
+  if (!exChannels.length) return [];
+  const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(
+    exChannels.join("|")
+  )}&json=1&delay=0&_=${Date.now()}`;
+  const resp = await fetchWithTimeout(url, { headers: HTTP_HEADERS }, 6500);
+  if (!resp.ok) throw new Error(`TWSE MIS HTTP ${resp.status}`);
+  const json = await resp.json();
+  return Array.isArray(json?.msgArray) ? json.msgArray : [];
+}
+
+function parseMisRow(row, fetchedAt) {
+  const code = String(row.c || "").trim();
+  if (!code) return null;
+  const prevClose = parseNum(row.y);
+  const tradePrice = parseNum(row.z);
+  const bestBid = firstBookPrice(row.b);
+  const bestAsk = firstBookPrice(row.a);
+  const openPrice = parseNum(row.o);
+  const highPrice = parseNum(row.h);
+  const lowPrice = parseNum(row.l);
+
+  let price = tradePrice;
+  let quoteType = "trade";
+  if (price == null) {
+    if (bestBid != null && bestAsk != null) {
+      price = bestBid;
+      quoteType = "bidask";
+    } else if (bestBid != null || bestAsk != null) {
+      price = bestBid ?? bestAsk;
+      quoteType = "bidask";
+    } else if (openPrice != null) {
+      price = openPrice;
+      quoteType = "open";
+    } else if (prevClose != null) {
+      price = prevClose;
+      quoteType = "prev";
+    }
+  }
+  if (price == null) return null;
+
+  const basePrev = prevClose || price;
+  const change = round2(price - basePrev);
+  const changePct = basePrev > 0 ? round2((change / basePrev) * 100) : 0;
+  const volLots = Number(String(row.v || "0").replace(/,/g, "")) || 0;
+
+  return {
+    code,
+    name: String(row.n || "").trim(),
+    price: round2(price),
+    prevClose: round2(basePrev),
+    change,
+    changePct,
+    open: openPrice != null ? round2(openPrice) : round2(price),
+    high: highPrice != null ? round2(highPrice) : round2(price),
+    low: lowPrice != null ? round2(lowPrice) : round2(price),
+    volLots: Math.round(volLots),
+    time: String(row.t || "").trim(),
+    date: String(row.d || "").trim(),
+    updatedAt: fetchedAt,
+    quoteType,
+  };
+}
+
+async function fetchYahooQuote(symbol) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+    symbol
+  )}?range=5d&interval=1d`;
+  const resp = await fetchWithTimeout(url, { headers: HTTP_HEADERS }, 3800);
+  if (!resp.ok) return null;
+  const data = await resp.json();
+  const result = data?.chart?.result?.[0];
+  if (!result) return null;
+  const meta = result.meta || {};
+  const closes = (result.indicators?.quote?.[0]?.close || []).filter((v) => v != null && Number.isFinite(v));
+  const price = parseNum(meta.regularMarketPrice) ?? (closes.length ? closes[closes.length - 1] : null);
+  if (price == null) return null;
+  const prevClose =
+    parseNum(meta.chartPreviousClose) ??
+    parseNum(meta.previousClose) ??
+    (closes.length >= 2 ? closes[closes.length - 2] : price);
+  const change = round2(price - prevClose);
+  const changePct = prevClose > 0 ? round2((change / prevClose) * 100) : 0;
+  const ts = meta.regularMarketTime || 0;
+  let twTime = "";
+  if (ts > 0) {
+    const d = new Date((ts + 8 * 3600) * 1000);
+    twTime = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(
+      d.getUTCSeconds()
+    ).padStart(2, "0")}`;
+  }
+  return {
+    symbol,
+    price: round2(price),
+    prevClose: round2(prevClose),
+    change,
+    changePct,
+    high: parseNum(meta.regularMarketDayHigh) ?? round2(price),
+    low: parseNum(meta.regularMarketDayLow) ?? round2(price),
+    open: parseNum(meta.regularMarketOpen) ?? round2(price),
+    volLots: Math.round((Number(meta.regularMarketVolume) || 0) / 1000),
+    time: twTime,
+    marketState: meta.marketState || "",
+  };
+}
+
+async function fetchGlobalBundle(fetchedAt) {
+  const now = Date.now();
+  if (lastGoodGlobal.data && now - lastGoodGlobal.ts < GLOBAL_CACHE_TTL_MS) {
+    return lastGoodGlobal.data;
+  }
+  const allSyms = [
+    ...GLOBAL_DEFS.map((g) => g.symbol),
+    ...US_LEADER_DEFS.map((u) => u.symbol),
+    "TWD=X",
+  ];
+  const settled = await Promise.allSettled(allSyms.map((s) => fetchYahooQuote(s)));
+  const bySym = {};
+  settled.forEach((res, idx) => {
+    if (res.status === "fulfilled" && res.value) {
+      bySym[allSyms[idx]] = res.value;
+    }
+  });
+
+  const globalMarkets = GLOBAL_DEFS.map((g) => {
+    const q = bySym[g.symbol];
+    if (!q) return null;
+    return {
+      symbol: g.symbol,
+      name: g.name,
+      group: g.group,
+      price: q.price,
+      change: q.change,
+      changePct: q.changePct,
+      time: q.time,
+      updatedAt: fetchedAt,
+    };
+  }).filter(Boolean);
+
+  const usLeaders = US_LEADER_DEFS.map((u) => {
+    const q = bySym[u.symbol];
+    if (!q) return null;
+    return {
+      symbol: u.symbol,
+      name: u.name,
+      role: u.role,
+      price: q.price,
+      change: q.change,
+      changePct: q.changePct,
+      time: q.time,
+      updatedAt: fetchedAt,
+    };
+  }).filter(Boolean);
+
+  const usdTwd = bySym["TWD=X"]?.price || null;
+  if (globalMarkets.length >= 4) {
+    const bundle = { globalMarkets, usLeaders, usdTwd };
+    lastGoodGlobal = { ts: now, data: bundle };
+    return bundle;
+  }
+  // Fallback to previous warm cache or static summary
+  if (lastGoodGlobal.data) return lastGoodGlobal.data;
+  const { summary } = loadStaticLookup();
+  return {
+    globalMarkets: summary?.globalMarkets || [],
+    usLeaders: summary?.usSupplyChain?.usLeaders || [],
+    usdTwd: summary?.usSupplyChain?.usdTwd || null,
+  };
+}
+
+function parseRequestedCodes(req) {
+  const { byCode } = loadStaticLookup();
+  const tseSet = new Set();
+  const otcSet = new Set();
+
+  const body = req.method === "POST" && req.body && typeof req.body === "object" ? req.body : {};
+  const addRaw = (raw, forcedExchange = null) => {
+    if (!raw) return;
+    const arr = Array.isArray(raw) ? raw : String(raw).split(",");
+    for (const item of arr) {
+      const token = String(item || "").trim().toUpperCase();
+      if (!token || token.startsWith("^")) continue;
+      let ex = forcedExchange;
+      let clean = token;
+      if (clean.endsWith(".TWO")) {
+        ex = "otc";
+        clean = clean.slice(0, -4);
+      } else if (clean.endsWith(".TW")) {
+        ex = "tse";
+        clean = clean.slice(0, -3);
+      }
+      clean = clean.replace(/[^0-9A-Z]/g, "");
+      if (!clean || clean.length < 4 || clean.length > 6) continue;
+      if (!ex) {
+        const meta = byCode.get(clean);
+        ex = meta && (meta.exchange === "上櫃" || meta.market === "上櫃") ? "otc" : "tse";
+      }
+      if (tseSet.size + otcSet.size >= 60) break;
+      if (ex === "otc") otcSet.add(clean);
+      else tseSet.add(clean);
+    }
+  };
+
+  addRaw(req.query.tse || body.tse, "tse");
+  addRaw(req.query.otc || body.otc, "otc");
+  addRaw(req.query.symbols || req.query.codes || body.symbols || body.codes, null);
+
+  return {
+    tseCodes: Array.from(tseSet),
+    otcCodes: Array.from(otcSet),
+    includeGlobal: req.query.includeGlobal !== "0" && body.includeGlobal !== false,
+    force: req.query.force === "1" || body.force === true,
+  };
+}
+
+function buildStaticFallbackTw(tseCodes, otcCodes) {
+  const { byCode, summary } = loadStaticLookup();
+  const quotes = {};
+  const fallbackAt = summary?.updatedAt || getTaiwanNowString();
+  for (const c of [...tseCodes, ...otcCodes]) {
+    const st = byCode.get(c);
+    if (st && st.price > 0) {
+      quotes[c] = {
+        code: c,
+        name: st.name || c,
+        price: round2(st.price),
+        prevClose: round2(st.price - (st.change || 0)),
+        change: round2(st.change || 0),
+        changePct: round2(st.changePct || 0),
+        volLots: st.volLots || 0,
+        time: fallbackAt.slice(11, 19),
+        updatedAt: fallbackAt,
+        quoteType: "cache",
+      };
+    }
+  }
+  const taiex = summary?.taiex
+    ? {
+        code: "t00",
+        name: "發行量加權股價指數",
+        price: round2(summary.taiex.price),
+        change: round2(summary.taiex.change || 0),
+        changePct: round2(summary.taiex.changePct || 0),
+        time: fallbackAt.slice(11, 19),
+        updatedAt: fallbackAt,
+        quoteType: "cache",
+      }
+    : null;
+  return { taiex, otcIndex: null, quotes, source: "靜態快照快取備援", misOk: false, fallback: true };
+}
+
+module.exports = async function handler(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+  res.setHeader("Pragma", "no-cache");
+
+  if (req.method === "OPTIONS") {
+    return res.status(200).end();
+  }
+
+  const fetchedAt = getTaiwanNowString();
+  const { tseCodes, otcCodes, includeGlobal, force } = parseRequestedCodes(req);
+  const cacheKey = `${tseCodes.join(",")}|${otcCodes.join(",")}`;
+  const now = Date.now();
+
+  try {
+    let twResult = null;
+    let fromCache = false;
+    const prevHit = twQuoteCache.get(cacheKey);
+
+    if (!force && prevHit && now - prevHit.ts < TW_CACHE_TTL_MS) {
+      twResult = prevHit.data;
+      fromCache = true;
+    }
+
+    const globalPromise = includeGlobal ? fetchGlobalBundle(fetchedAt) : Promise.resolve(null);
+
+    if (!twResult) {
+      const channels = ["tse_t00.tw", "otc_o00.tw"];
+      tseCodes.forEach((c) => channels.push(`tse_${c}.tw`));
+      otcCodes.forEach((c) => channels.push(`otc_${c}.tw`));
+
+      let taiex = null;
+      let otcIndex = null;
+      const quotes = {};
+      let source = "TWSE MIS 官方即時";
+      let misOk = false;
+      let fallback = false;
+
+      // Up to 2 sequential batches of 31 channels (prevents MIS concurrent rate-limiting)
+      try {
+        const capped = channels.slice(0, 62);
+        const chunks = [];
+        for (let i = 0; i < capped.length; i += 31) {
+          chunks.push(capped.slice(i, i + 31));
+        }
+        const allRows = [];
+        for (let idx = 0; idx < chunks.length; idx++) {
+          const rows = await fetchTwseMisBatch(chunks[idx]);
+          allRows.push(...rows);
+          if (idx < chunks.length - 1) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        }
+        for (const raw of allRows) {
+          const parsed = parseMisRow(raw, fetchedAt);
+          if (!parsed) continue;
+          if (parsed.code === "t00") taiex = parsed;
+          else if (parsed.code === "o00") otcIndex = parsed;
+          else quotes[parsed.code] = parsed;
+        }
+        misOk = Boolean(taiex || Object.keys(quotes).length > 0);
+      } catch (err) {
+        console.warn("[/api/quotes] TWSE MIS unavailable, attempting Yahoo fallback:", err.message);
+      }
+
+      // Tier 2: Yahoo Finance fallback if MIS failed
+      if (!misOk) {
+        source = "Yahoo Finance 備援行情";
+        fallback = true;
+        const yfTaiex = await fetchYahooQuote("^TWII").catch(() => null);
+        if (yfTaiex) {
+          taiex = { code: "t00", name: "加權指數", ...yfTaiex, updatedAt: fetchedAt, quoteType: "yahoo" };
+        }
+        const fbList = [
+          ...tseCodes.slice(0, 12).map((c) => ({ code: c, sym: `${c}.TW` })),
+          ...otcCodes.slice(0, 6).map((c) => ({ code: c, sym: `${c}.TWO` })),
+        ];
+        const settled = await Promise.allSettled(fbList.map((x) => fetchYahooQuote(x.sym)));
+        settled.forEach((r, idx) => {
+          if (r.status === "fulfilled" && r.value) {
+            const c = fbList[idx].code;
+            quotes[c] = { code: c, ...r.value, updatedAt: fetchedAt, quoteType: "yahoo" };
+          }
+        });
+      }
+
+      // Tier 3: Graceful cache fallback if both external APIs timed out (never error-break UI)
+      if (!taiex && Object.keys(quotes).length === 0) {
+        if (prevHit?.data) {
+          twResult = { ...prevHit.data, fallback: true, source: "既有快取備援" };
+          fromCache = true;
+        } else {
+          twResult = buildStaticFallbackTw(tseCodes, otcCodes);
+          fromCache = true;
+        }
+      } else {
+        twResult = { taiex, otcIndex, quotes, source, misOk, fallback };
+        if (twQuoteCache.size > 40) twQuoteCache.clear();
+        twQuoteCache.set(cacheKey, { ts: now, data: twResult });
+      }
+    }
+
+    const globalData = await globalPromise;
+    return res.status(200).json({
+      ok: true,
+      fetchedAt,
+      timestamp: Date.now(),
+      isMarketOpen: isTaiwanMarketOpenNow(),
+      fromCache,
+      fallback: Boolean(twResult.fallback),
+      source: includeGlobal ? `${twResult.source} + Yahoo 全球` : twResult.source,
+      misLive: Boolean(twResult.misOk),
+      taiex: twResult.taiex,
+      otcIndex: twResult.otcIndex,
+      quotes: twResult.quotes,
+      quoteCount: Object.keys(twResult.quotes || {}).length,
+      globalMarkets: globalData?.globalMarkets || [],
+      usLeaders: globalData?.usLeaders || [],
+      usdTwd: globalData?.usdTwd || null,
+    });
+  } catch (err) {
+    console.error("[/api/quotes] unexpected error, serving static fallback:", err);
+    const fb = buildStaticFallbackTw(tseCodes, otcCodes);
+    const { summary } = loadStaticLookup();
+    return res.status(200).json({
+      ok: true,
+      fetchedAt,
+      timestamp: Date.now(),
+      isMarketOpen: isTaiwanMarketOpenNow(),
+      fromCache: true,
+      fallback: true,
+      source: "快取備援（外部暫時逾時）",
+      misLive: false,
+      taiex: fb.taiex,
+      otcIndex: null,
+      quotes: fb.quotes,
+      quoteCount: Object.keys(fb.quotes).length,
+      globalMarkets: summary?.globalMarkets || [],
+      usLeaders: summary?.usSupplyChain?.usLeaders || [],
+      usdTwd: summary?.usSupplyChain?.usdTwd || null,
+    });
+  }
+};

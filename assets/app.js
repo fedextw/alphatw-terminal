@@ -41,7 +41,11 @@ const STATE = {
 
   // Live Intraday Auto-Refresh Engine
   liveIntervalMs: 15000,
+  liveLastActiveIntervalMs: 15000,
   liveTimer: null,
+  liveCountdownTimer: null,
+  liveNextAt: 0,
+  liveLastFetchTs: 0,
   snapshotTimer: null,
   liveViewSyncTimer: null,
   liveVisibleScreenerCodes: [],
@@ -857,11 +861,55 @@ async function refreshStaticSnapshotSilent() {
   } catch {}
 }
 
+function flashElement(el, direction = "pulse") {
+  if (!el) return;
+  const cls =
+    direction === "up"
+      ? "tick-flash-up"
+      : direction === "down"
+      ? "tick-flash-down"
+      : "tick-flash-pulse";
+  el.classList.remove("tick-flash-up", "tick-flash-down", "tick-flash-pulse");
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
+
+function updateLiveControlsUI() {
+  const isOn = Number(STATE.liveIntervalMs) > 0;
+  const toggleBtn = document.getElementById("liveToggleBtn");
+  const sel = document.getElementById("liveIntervalSelect");
+  const cdEl = document.getElementById("liveCountdownBadge");
+  if (toggleBtn) {
+    toggleBtn.textContent = isOn ? "自動中" : "已暫停";
+    toggleBtn.classList.toggle("off", !isOn);
+  }
+  if (sel && sel.value !== String(STATE.liveIntervalMs)) {
+    sel.value = String(STATE.liveIntervalMs);
+  }
+  if (cdEl) {
+    cdEl.classList.toggle("paused", !isOn);
+    if (!isOn) {
+      cdEl.textContent = "手動";
+    } else if (STATE.liveFetching) {
+      cdEl.textContent = "同步";
+    } else if (document.hidden) {
+      cdEl.textContent = "待命";
+    } else {
+      const remSec = Math.max(1, Math.ceil((STATE.liveNextAt - Date.now()) / 1000));
+      cdEl.textContent = `${remSec}s`;
+    }
+  }
+}
+
 async function refreshLiveQuotes(manual = false) {
   if (STATE.liveFetching) return;
   if (!manual && document.hidden) return;
   STATE.liveFetching = true;
-  setLiveStatusUI("syncing", "同步中...", "正在向 TWSE MIS 與 Yahoo Finance 取得最新報價...");
+  STATE.liveLastFetchTs = Date.now();
+  setLiveStatusUI("syncing", "同步中...", "正在向 /api/quotes 取得最新即時報價...");
+  updateLiveControlsUI();
+
+  const prevTaiex = Number(STATE.summary?.taiex?.price || 0);
 
   try {
     if (manual && Date.now() - STATE.liveLastSnapshotAt > 30000) {
@@ -875,7 +923,7 @@ async function refreshLiveQuotes(manual = false) {
       force: manual ? "1" : "0",
       _t: String(Date.now()),
     });
-    const resp = await fetch(`/api/live-quotes?${qs.toString()}`, { cache: "no-store" });
+    const resp = await fetch(`/api/quotes?${qs.toString()}`, { cache: "no-store" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     if (!data.ok) throw new Error(data.error || "報價回應為空");
@@ -888,18 +936,37 @@ async function refreshLiveQuotes(manual = false) {
     const updEl = document.getElementById("updatedAtText");
     if (updEl) updEl.textContent = `即時 ${shortClock}`;
 
-    const modeLabel = data.misLive ? `即時 ${shortClock}` : `報價 ${shortClock}`;
-    const tip = `最新刷新：${data.fetchedAt}\n來源：${data.source}\n已更新個股：${data.quoteCount || 0} 檔${data.fromCache ? "（8秒伺服器保護快取）" : ""}`;
-    setLiveStatusUI("live", modeLabel, tip);
+    // Subtle visual tick confirmation so user sees live movement without refreshing
+    const newTaiex = Number(data.taiex?.price || 0);
+    const txPriceEl = document.getElementById("taiexPriceBadge");
+    if (txPriceEl && newTaiex > 0) {
+      const dir = prevTaiex > 0 && newTaiex !== prevTaiex ? (newTaiex > prevTaiex ? "up" : "down") : "pulse";
+      flashElement(txPriceEl, dir);
+    }
+    flashElement(document.getElementById("liveRefreshStatus"), "pulse");
+
+    const mode = data.fallback ? "fallback" : "live";
+    const modeLabel = data.fallback
+      ? `快取 ${shortClock}`
+      : data.misLive
+      ? `即時 ${shortClock}`
+      : `報價 ${shortClock}`;
+    const marketNote = data.isMarketOpen ? "盤中即時" : "非交易時段（收盤／全球最新）";
+    const tip = `最後刷新：${data.fetchedAt}\n狀態：${marketNote}\n來源：${data.source}\n已同步個股：${data.quoteCount || 0} 檔${data.fromCache ? "（伺服器保護快取）" : ""}`;
+    setLiveStatusUI(mode, modeLabel, tip);
   } catch (err) {
     console.warn("[LiveRefresh] fallback to cached snapshot:", err.message);
     setLiveStatusUI(
       "fallback",
       "快取備援",
-      `即時端點暫時無法連線（${err.message}），已保留最新靜態快照資料不中斷。`
+      `即時端點暫時無法連線（${err.message}），已保留最新快取資料不中斷。`
     );
   } finally {
     STATE.liveFetching = false;
+    if (STATE.liveIntervalMs > 0) {
+      STATE.liveNextAt = Date.now() + STATE.liveIntervalMs;
+    }
+    updateLiveControlsUI();
   }
 }
 
@@ -908,27 +975,41 @@ function scheduleLiveRefresh() {
     clearInterval(STATE.liveTimer);
     STATE.liveTimer = null;
   }
+  if (STATE.liveCountdownTimer) {
+    clearInterval(STATE.liveCountdownTimer);
+    STATE.liveCountdownTimer = null;
+  }
   const ms = Number(STATE.liveIntervalMs) || 0;
   if (ms <= 0) {
-    setLiveStatusUI("paused", "已暫停", "自動刷新已暫停，可隨時點擊右側按鈕手動更新");
+    STATE.liveNextAt = 0;
+    setLiveStatusUI("paused", "已暫停", "背景自動刷新已暫停，可隨時切換頻率或點擊右側按鈕手動更新");
+    updateLiveControlsUI();
     return;
   }
-  STATE.liveTimer = setInterval(() => {
-    refreshLiveQuotes(false);
-  }, ms);
+  STATE.liveLastActiveIntervalMs = ms;
+  STATE.liveNextAt = Date.now() + ms;
+  updateLiveControlsUI();
+
+  // 1-second countdown heartbeat that drives auto-refresh cleanly without drift
+  STATE.liveCountdownTimer = setInterval(() => {
+    if (STATE.liveIntervalMs <= 0) return;
+    if (!document.hidden && !STATE.liveFetching && Date.now() >= STATE.liveNextAt) {
+      STATE.liveNextAt = Date.now() + STATE.liveIntervalMs;
+      refreshLiveQuotes(false);
+    }
+    updateLiveControlsUI();
+  }, 1000);
 }
 
 function initLiveRefreshEngine() {
   const saved = localStorage.getItem(STORAGE_LIVE_INTERVAL);
-  const nowTw = new Date(Date.now() + 8 * 3600000);
-  const day = nowTw.getUTCDay();
-  const hm = nowTw.getUTCHours() * 100 + nowTw.getUTCMinutes();
-  const isOpen = day >= 1 && day <= 5 && hm >= 900 && hm <= 1335;
-
-  if (saved != null && ["0", "15000", "30000", "60000"].includes(saved)) {
+  if (saved != null && ["0", "10000", "15000", "30000"].includes(saved)) {
     STATE.liveIntervalMs = Number(saved);
+    if (STATE.liveIntervalMs > 0) STATE.liveLastActiveIntervalMs = STATE.liveIntervalMs;
   } else {
-    STATE.liveIntervalMs = isOpen ? 15000 : 30000;
+    // Default 15 seconds auto-refresh out of the box
+    STATE.liveIntervalMs = 15000;
+    STATE.liveLastActiveIntervalMs = 15000;
   }
 
   const sel = document.getElementById("liveIntervalSelect");
@@ -936,9 +1017,25 @@ function initLiveRefreshEngine() {
     sel.value = String(STATE.liveIntervalMs);
     sel.addEventListener("change", (e) => {
       STATE.liveIntervalMs = Number(e.target.value) || 0;
+      if (STATE.liveIntervalMs > 0) STATE.liveLastActiveIntervalMs = STATE.liveIntervalMs;
       localStorage.setItem(STORAGE_LIVE_INTERVAL, String(STATE.liveIntervalMs));
       scheduleLiveRefresh();
       if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
+    });
+  }
+
+  const toggleBtn = document.getElementById("liveToggleBtn");
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      if (STATE.liveIntervalMs > 0) {
+        STATE.liveLastActiveIntervalMs = STATE.liveIntervalMs;
+        STATE.liveIntervalMs = 0;
+      } else {
+        STATE.liveIntervalMs = STATE.liveLastActiveIntervalMs || 15000;
+      }
+      localStorage.setItem(STORAGE_LIVE_INTERVAL, String(STATE.liveIntervalMs));
+      scheduleLiveRefresh();
+      if (STATE.liveIntervalMs > 0) refreshLiveQuotes(true);
     });
   }
 
@@ -947,17 +1044,22 @@ function initLiveRefreshEngine() {
     btn.addEventListener("click", () => refreshLiveQuotes(true));
   }
 
-  document.addEventListener("visibilitychange", () => {
+  const handleReturnToPage = () => {
     if (!document.hidden && STATE.liveIntervalMs > 0) {
-      refreshLiveQuotes(false);
+      if (Date.now() - STATE.liveLastFetchTs > 5000) {
+        refreshLiveQuotes(false);
+      }
     }
-  });
+    updateLiveControlsUI();
+  };
+  document.addEventListener("visibilitychange", handleReturnToPage);
+  window.addEventListener("focus", handleReturnToPage);
 
-  // Immediately overlay live quotes once on boot, then start periodic timer
-  refreshLiveQuotes(false);
+  // Immediately overlay live quotes once on boot, then start 1-second countdown loop
   scheduleLiveRefresh();
+  refreshLiveQuotes(false);
 
-  // Also refresh full-market static snapshot silently every 5 minutes
+  // Also refresh full-market static snapshots silently every 5 minutes
   if (STATE.snapshotTimer) clearInterval(STATE.snapshotTimer);
   STATE.snapshotTimer = setInterval(async () => {
     if (document.hidden) return;
@@ -4198,7 +4300,10 @@ function importLocalBackup(file) {
 /* ---------- SMART NOTIFICATION CENTER, WEB NOTIFICATION & PWA ---------- */
 function registerPwa() {
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("/sw.js")
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   }
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();

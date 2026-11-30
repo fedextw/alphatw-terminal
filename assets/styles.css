@@ -1429,6 +1429,58 @@ table.data-table tbody tr:hover {
   font-weight: 700;
   color: #34d399;
 }
+.live-countdown-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.live-countdown-badge.paused {
+  background: rgba(100, 116, 139, 0.18);
+  border-color: rgba(100, 116, 139, 0.4);
+  color: #94a3b8;
+}
+.live-toggle-btn {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.live-toggle-btn.off {
+  border-color: rgba(100, 116, 139, 0.45);
+  background: rgba(51, 65, 85, 0.5);
+  color: #94a3b8;
+}
+.live-toggle-btn:hover {
+  filter: brightness(1.15);
+}
+@keyframes tickFlashUp {
+  0% { background-color: rgba(244, 63, 94, 0.34); border-radius: 4px; }
+  100% { background-color: transparent; }
+}
+@keyframes tickFlashDown {
+  0% { background-color: rgba(16, 185, 129, 0.34); border-radius: 4px; }
+  100% { background-color: transparent; }
+}
+@keyframes tickFlashPulse {
+  0% { background-color: rgba(56, 189, 248, 0.25); border-radius: 4px; }
+  100% { background-color: transparent; }
+}
+.tick-flash-up { animation: tickFlashUp 0.9s ease-out; }
+.tick-flash-down { animation: tickFlashDown 0.9s ease-out; }
+.tick-flash-pulse { animation: tickFlashPulse 0.7s ease-out; }
 .live-select {
   background: rgba(30, 41, 59, 0.85);
   border: 1px solid rgba(71, 85, 105, 0.7);
@@ -1492,7 +1544,7 @@ table.data-table tbody tr:hover {
 }
 
 @media (max-width: 860px) {
-  .live-status-text { display: none; }
+  .live-status-text, .live-toggle-btn { display: none; }
   .live-control-pill { padding: 0 6px; gap: 4px; }
   .sidebar {
     top: auto;

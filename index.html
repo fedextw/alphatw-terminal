@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live6" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -54,17 +54,19 @@
     </div>
 
     <div class="topbar-actions">
-      <!-- Live Intraday Auto-Refresh Controls -->
-      <div class="live-control-pill" id="liveRefreshControl" title="雙軌報價：盤中即時查詢 TWSE MIS / Yahoo 公開行情，斷線時自動保留靜態快照備援">
+      <!-- Live Intraday Auto-Refresh Controls (Countdown + Toggle + Frequency) -->
+      <div class="live-control-pill" id="liveRefreshControl" title="免重新整理自動刷新：盤中定時向 /api/quotes 取得最新即時行情，斷線時自動保留快取備援">
         <span class="live-dot" id="liveRefreshDot"></span>
-        <span id="liveRefreshStatus" class="mono live-status-text">即時連線中</span>
-        <select id="liveIntervalSelect" class="live-select mono" aria-label="自動刷新頻率" title="選擇盤中自動刷新頻率（免費公開源建議 15~60 秒）">
-          <option value="15000">15秒</option>
+        <span id="liveRefreshStatus" class="mono live-status-text">連線中</span>
+        <span id="liveCountdownBadge" class="mono live-countdown-badge" title="距離下次自動更新倒數秒數">15s</span>
+        <button id="liveToggleBtn" class="live-toggle-btn" type="button" title="開啟或暫停背景自動刷新">自動中</button>
+        <select id="liveIntervalSelect" class="live-select mono" aria-label="自動刷新頻率" title="選擇自動刷新頻率（10秒 / 15秒 / 30秒 / 暫停）">
+          <option value="10000">10秒</option>
+          <option value="15000" selected>15秒</option>
           <option value="30000">30秒</option>
-          <option value="60000">60秒</option>
           <option value="0">暫停</option>
         </select>
-        <button id="liveRefreshNowBtn" class="live-refresh-btn" type="button" title="立即刷新即時報價與快照">
+        <button id="liveRefreshNowBtn" class="live-refresh-btn" type="button" title="立即刷新即時報價">
           <i data-lucide="refresh-cw" style="width:13px;height:13px;"></i>
         </button>
       </div>
@@ -1781,6 +1783,6 @@
     </div>
   </div>
 
-  <script src="/assets/app.js"></script>
+  <script src="/assets/app.js?v=20261130-live6"></script>
 </body>
 </html>
