@@ -47,10 +47,13 @@ def signed(val, fmt=".2f", suffix="%"):
 
 def build_daily_0800_report(summary):
     """
-    Daily 08:00 Taiwan Time structured briefing:
-    Paragraph 1: Today's Market Summary, Suggested Position Level & Risk Focus
-    Paragraph 2: Top 5 Curated Stock Picks (Price, Change%, Defensive Entry Zone, Target, Stop Loss, Core Highlights)
-    Paragraph 3: Direct Website URL + Compliance Disclaimer
+    Daily 08:00 Taiwan Time Deep Research Briefing (4 Core Pillars):
+      0. Market & Global Macro Summary
+      1. 【提早布局潛力股】 (Top 3: Price, Change%, Valuation/Rev Highlights, Defensive Zone, Target, Stop Loss)
+      2. 【穩健存股標的】 (Top 3: Yield, PE, Dividend/Defense Highlights & Accumulation Tip)
+      3. 【精選 ETF 觀察】 (Market-Cap x2 + High-Dividend/Strategy x2: Yield, Trait & Audience)
+      4. 【大戶提前佈局觀察】 (Top 3: TDCC 400/1000-lot %, Holders, 3-Inst/Margin Flow + Weekly TDCC Disclaimer)
+      5. Direct Website URL + Compliance Disclaimer
     """
     updated_at = summary.get("updatedAt", "--")
     taiex = summary.get("taiex") or {}
@@ -60,23 +63,30 @@ def build_daily_0800_report(summary):
     us_chain = summary.get("usSupplyChain") or {}
     adr = us_chain.get("tsmAdr") or {}
     themes = us_chain.get("themes") or []
-    picks_obj = summary.get("picks") or {}
-    alpha = picks_obj.get("alphaBuy") or []
-    gems = picks_obj.get("hiddenGems") or []
-    smart = summary.get("smartMoneyPicks") or []
     dh = summary.get("dataHealth") or {}
     risk_cnt = ((dh.get("sources") or {}).get("riskWarnings") or {}).get("count", 0)
+
+    pillars = summary.get("researchPillars") or {}
+    picks_obj = summary.get("picks") or {}
+    early_list = pillars.get("earlyPositioning") or picks_obj.get("hiddenGems") or picks_obj.get("alphaBuy") or []
+    div_list = pillars.get("steadyDividend") or [s for s in (picks_obj.get("dividendVault") or []) if s.get("market") != "ETF"]
+    etf_obj = pillars.get("curatedEtfs") or {}
+    mc_etfs = etf_obj.get("marketCap") or [e for e in (picks_obj.get("hotEtfs") or []) if e.get("etfCategory") == "市值型"]
+    hd_etfs = etf_obj.get("highDivStrategy") or [e for e in (picks_obj.get("hotEtfs") or []) if e.get("etfCategory") != "市值型"]
+    sm_obj = pillars.get("smartMoneyRadar") or {}
+    sm_list = sm_obj.get("items") or summary.get("smartMoneyPicks") or []
+    tdcc_date = sm_obj.get("tdccDate") or dh.get("tdccDate") or "--"
 
     vix_price = g_map.get("^VIX", {}).get("price", regime.get("vix", 0))
     vix_note = "偏高警戒，宜分批低接" if vix_price >= 22 else "平穩健康"
 
     lines = [
-        "☀️ 【AlphaTW 每日 08:00 晨間全方面分析日報】",
-        f"🕒 更新基準：{updated_at}",
+        "☀️ 【AlphaTW 每日 08:00 免費公開數據・深度研究戰報】",
+        f"🕒 數據基準：{updated_at}",
         "",
-        "📌 一、今日盤勢與風險重點摘要",
+        "📌 大盤與全球重點摘要",
         f"• 台股加權：{taiex.get('price', 0):,.2f} ({signed(taiex.get('changePct'))})｜漲 {breadth.get('up', 0)} / 跌 {breadth.get('down', 0)}",
-        f"• 建議水位：{regime.get('level', '震盪整理')} → 持股 {regime.get('suggestedExposureRange', '55%~65%')}（{regime.get('stance', '分批布局')}）",
+        f"• 倉位參考：{regime.get('level', '震盪整理')} → 建議持股 {regime.get('suggestedExposureRange', '55%~65%')}（{regime.get('stance', '分批布局')}）",
     ]
 
     us_parts = []
@@ -93,58 +103,75 @@ def build_daily_0800_report(summary):
 
     if themes:
         th_txt = "、".join(f"{t['name']}({t['direction']})" for t in themes[:2])
-        lines.append(f"• 主流題材：{th_txt}")
+        lines.append(f"• 美股風向：{th_txt}｜VIX {vix_price:.2f}（{vix_note}）｜注意/處置 {risk_cnt} 檔")
+    else:
+        lines.append(f"• 風險提示：VIX {vix_price:.2f}（{vix_note}）｜注意/處置 {risk_cnt} 檔")
 
-    lines.append(f"• 風險提示：VIX {vix_price:.2f}（{vix_note}）｜官方注意/處置股 {risk_cnt} 檔")
-
-    selected = []
-    seen = set()
-
-    def add_rec(pool, role_tag, limit):
-        added = 0
-        for s in pool:
-            if added >= limit:
-                break
-            code = s.get("code")
-            if not code or code in seen or "*" in s.get("name", ""):
-                continue
-            seen.add(code)
-            selected.append((role_tag, s))
-            added += 1
-
-    add_rec(alpha, "強勢買進", 2)
-    add_rec(gems, "資優黑馬", 2)
-    add_rec(smart, "大戶卡位", 1)
-    add_rec(alpha, "核心精選", max(0, 5 - len(selected)))
-
+    # Pillar 1: 【提早布局潛力股】
     lines.append("")
-    lines.append("🎯 二、今日精選推薦個股（Top 5｜避險分批參考）")
-    for idx, (role, s) in enumerate(selected, 1):
-        hl_parts = []
-        if role == "大戶卡位":
-            if s.get("major400Pct", 0) >= 50:
-                hl_parts.append(f"大戶{s['major400Pct']:.0f}%")
-            if s.get("instNetLots", 0) > 0:
-                hl_parts.append(f"法人+{s['instNetLots']:,}張")
-            if s.get("marginDiff", 0) < 0:
-                hl_parts.append(f"融資{s['marginDiff']:,}張")
-        if s.get("revYoY") and s.get("revYoY") > 0:
-            hl_parts.append(f"YoY {signed(s['revYoY'], '.0f')}")
-        if s.get("pe", 0) > 0:
-            hl_parts.append(f"PE {s['pe']:.1f}x")
-        if s.get("yield", 0) >= 3.5:
-            hl_parts.append(f"息{s['yield']:.1f}%")
-        highlight = " / ".join(hl_parts[:3]) or "量化評分領先"
-        def_zone = s.get("defensiveZone") or s.get("entryZone") or s.get("buyZone") or "--"
+    lines.append("🚀 一、【提早布局潛力股】（動能穩健・估值合理・尚未過熱）")
+    early_selected = early_list[:3]
+    early_codes = {s.get("code") for s in early_selected}
+    for idx, s in enumerate(early_selected, 1):
+        hl = s.get("researchHighlight") or f"YoY {signed(s.get('revYoY', 0), '.0f')} / PE {s.get('pe', 0):.1f}x"
+        def_zone = s.get("defensiveZone") or s.get("buyZone") or "--"
         lines.append(
-            f"{idx}. [{role}] {s['code']} {s['name']}｜{s['price']} ({signed(s['changePct'], '.1f')})｜{s.get('totalScore', 0)}分\n"
-            f"   亮點：{highlight}\n"
-            f"   避險進場 {def_zone}｜目標 {s.get('targetPrice', '--')}｜停損 {s.get('stopLoss', '--')}"
+            f"{idx}. {s['code']} {s['name']}｜{s['price']} ({signed(s.get('changePct', 0), '.1f')})\n"
+            f"   亮點：{hl}\n"
+            f"   分批進場 {def_zone}｜目標 {s.get('targetPrice', '--')}｜停損 {s.get('stopLoss', '--')}"
+        )
+
+    # Pillar 2: 【穩健存股標的】 (prefer non-overlapping stocks so reader gets broader coverage)
+    lines.append("")
+    lines.append("🛡️ 二、【穩健存股標的】（殖利率與估值防禦兼備）")
+    div_non_overlap = [s for s in div_list if s.get("code") not in early_codes]
+    div_selected = (div_non_overlap + [s for s in div_list if s.get("code") in early_codes])[:3]
+    for idx, s in enumerate(div_selected, 1):
+        hl = s.get("researchHighlight") or f"殖利率 {s.get('yield', 0):.1f}% / PE {s.get('pe', 0):.1f}x"
+        def_zone = s.get("defensiveZone") or s.get("buyZone") or "--"
+        lines.append(
+            f"{idx}. {s['code']} {s['name']}｜{s['price']}｜息 {s.get('yield', 0):.1f}% / PE {s.get('pe', 0):.1f}x\n"
+            f"   防禦：{hl}｜逢回 {def_zone} 分批承接"
+        )
+
+    # Pillar 3: 【精選 ETF 觀察】
+    lines.append("")
+    lines.append("📦 三、【精選 ETF 觀察】（市值型 vs 高股息／策略型）")
+    for e in mc_etfs[:2]:
+        trait = e.get("etfTrait") or "追蹤權值大盤核心成長"
+        aud = e.get("etfAudience") or "長期定期定額族"
+        lines.append(
+            f"• [市值型] {e['code']} {e['name']}｜{e['price']} ({signed(e.get('changePct', 0), '.1f')})｜息約 {e.get('yield', 0):.1f}%\n"
+            f"  特色：{trait}｜適合：{aud}"
+        )
+    for e in hd_etfs[:2]:
+        cat_tag = e.get("etfCategory") or "高股息"
+        trait = e.get("etfTrait") or "高息現金流策略配置"
+        aud = e.get("etfAudience") or "存股領息族"
+        lines.append(
+            f"• [{cat_tag}] {e['code']} {e['name']}｜{e['price']} ({signed(e.get('changePct', 0), '.1f')})｜息約 {e.get('yield', 0):.1f}%\n"
+            f"  特色：{trait}｜適合：{aud}"
+        )
+
+    # Pillar 4: 【大戶提前佈局觀察】
+    lines.append("")
+    lines.append(f"🐋 四、【大戶提前佈局觀察】（集保基準 {tdcc_date}）")
+    lines.append("※ 註：集保股權分散表（TDCC）為每週定期更新，法人與融資為盤後結算，非盤中即時數據。")
+    for idx, s in enumerate(sm_list[:3], 1):
+        m400 = s.get("major400Pct", 0)
+        m1000 = s.get("major1000Pct", 0)
+        holders = s.get("shareholders", 0)
+        inst_net = s.get("instNetLots", 0)
+        mrg_diff = s.get("marginDiff", 0)
+        sigs = "、".join((s.get("chipSignals") or [])[:2]) or "籌碼集中觀察"
+        lines.append(
+            f"{idx}. {s['code']} {s['name']}｜{s['price']} ({signed(s.get('changePct', 0), '.1f')})｜{sigs}\n"
+            f"   400張 {m400:.1f}% / 千張 {m1000:.1f}%｜股東 {holders:,}人｜法人 {inst_net:+,}張 / 融資 {mrg_diff:+,}張"
         )
 
     lines.append("")
-    lines.append(f"🔗 完整 K 線、三批階梯與 AI 診斷：{SITE_URL}")
-    lines.append("⚠️ 僅供研究參考、不構成投資建議，請分批布局並嚴守停損紀律。")
+    lines.append(f"🔗 完整四大戰報、多週期 K 線與選股器：{SITE_URL}")
+    lines.append("⚠️ 本報告基於免費公開市場數據彙整，僅供研究參考、不構成投資建議，請分批布局並嚴守風險紀律。")
     return "\n".join(lines)
 
 

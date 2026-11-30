@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live9" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live10" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -339,6 +339,31 @@
           </div>
         </div>
 
+        <!-- 4-Pillar Deep Research Hub (Mirrors Daily 08:00 Telegram Briefing) -->
+        <div class="card" id="dashFourPillarsCard" style="margin-bottom:16px;border-color:rgba(56,189,248,0.34);">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div>
+              <div class="card-title">
+                <i data-lucide="compass" style="width:18px;height:18px;color:#38bdf8;"></i>
+                免費公開市場數據深度研究・四大核心戰報
+              </div>
+              <div class="card-subtitle">同步每日 08:00 Telegram 晨報結構：提早布局潛力股、穩健存股標的、精選 ETF（市值／高息策略）與大戶提前佈局雷達</div>
+            </div>
+            <div class="seg-tabs" id="dashPillarTabs" style="flex-wrap:wrap;">
+              <button class="seg-tab active" data-pillar="early" type="button">🚀 提早布局潛力股</button>
+              <button class="seg-tab" data-pillar="dividend" type="button">🛡️ 穩健存股標的</button>
+              <button class="seg-tab" data-pillar="etf" type="button">📦 精選 ETF 觀察</button>
+              <button class="seg-tab" data-pillar="smartmoney" type="button">🐋 大戶提前佈局</button>
+            </div>
+          </div>
+          <div id="dashPillarNotice" style="display:none;margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:12px;"></div>
+          <div id="dashPillarContent"></div>
+          <div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(30,41,59,0.75);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:11.5px;color:var(--text-muted);">
+            <span>資料來源：TWSE 證交所、TPEx 櫃買中心、TDCC 集保（每週更新）、Yahoo Finance｜僅供研究參考、不構成投資建議。</span>
+            <button id="dashPillarGoFullBtn" class="btn btn-ghost btn-sm" type="button">前往完整專區 →</button>
+          </div>
+        </div>
+
         <!-- US-TW Supply Chain & TSM ADR Leading Indicator -->
         <div class="card" style="margin-bottom:16px;">
           <div class="card-header">
@@ -387,6 +412,11 @@
             <p class="page-desc">串接台灣集保結算所（TDCC）股權分散表、證交所 T86 與櫃買中心三大法人及融資融券變化，鎖定「近 20 日漲幅 ≤ 10% 尚未噴出」之主力低檔吃貨股</p>
           </div>
           <span class="badge badge-gold mono" id="smTdccDateBadge">TDCC 集保基準日：--</span>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;padding:10px 14px;border-color:rgba(245,158,11,0.42);background:rgba(245,158,11,0.09);font-size:12.5px;color:#fde68a;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <b>ℹ️ 資料更新頻率說明：</b>
+          <span>集保戶股權分散表（TDCC 400張／1,000張大戶比例與股東人數）為<b>每週更新一次</b>，三大法人買賣超與融資融券為<b>每日盤後結算</b>，均屬波段籌碼研究指標、<b>非盤中即時跳動數據</b>。</span>
         </div>
 
         <!-- 4 KPI Telemetry Cards -->
@@ -1881,6 +1911,6 @@
     </div>
   </div>
 
-  <script src="/assets/app.js?v=20261130-live9"></script>
+  <script src="/assets/app.js?v=20261130-live10"></script>
 </body>
 </html>

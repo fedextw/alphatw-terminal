@@ -123,54 +123,69 @@ INDUSTRY_CODE_MAP = {
 }
 
 ETF_META_MAP = {
-    "0050": {"cat": "市值型", "yield": 3.1},
-    "006208": {"cat": "市值型", "yield": 2.9},
-    "00692": {"cat": "市值型", "yield": 4.2},
-    "00850": {"cat": "市值型", "yield": 4.5},
-    "00922": {"cat": "市值型", "yield": 4.8},
-    "00923": {"cat": "市值型", "yield": 4.6},
-    "00905": {"cat": "市值型", "yield": 5.2},
-    "0056": {"cat": "高股息", "yield": 8.4},
-    "00878": {"cat": "高股息", "yield": 7.8},
-    "00919": {"cat": "高股息", "yield": 9.8},
-    "00929": {"cat": "高股息", "yield": 7.2},
-    "00713": {"cat": "高股息", "yield": 8.1},
-    "00915": {"cat": "高股息", "yield": 9.2},
-    "00918": {"cat": "高股息", "yield": 9.5},
-    "00940": {"cat": "高股息", "yield": 5.8},
-    "00939": {"cat": "高股息", "yield": 5.6},
-    "00900": {"cat": "高股息", "yield": 7.5},
-    "00934": {"cat": "高股息", "yield": 7.1},
-    "00936": {"cat": "高股息", "yield": 6.8},
-    "00701": {"cat": "高股息", "yield": 6.2},
-    "00946": {"cat": "高股息", "yield": 6.5},
-    "00944": {"cat": "高股息", "yield": 6.0},
-    "00932": {"cat": "高股息", "yield": 6.6},
-    "00731": {"cat": "高股息", "yield": 6.4},
-    "00881": {"cat": "科技半導體", "yield": 4.5},
-    "00891": {"cat": "科技半導體", "yield": 7.2},
-    "00892": {"cat": "科技半導體", "yield": 4.8},
-    "00927": {"cat": "科技半導體", "yield": 6.8},
-    "0052": {"cat": "科技半導體", "yield": 2.4},
-    "00830": {"cat": "科技半導體", "yield": 1.8},
-    "00757": {"cat": "科技半導體", "yield": 0.0},
-    "00935": {"cat": "科技半導體", "yield": 3.5},
-    "00947": {"cat": "科技半導體", "yield": 3.8},
-    "00904": {"cat": "科技半導體", "yield": 5.0},
-    "00679B": {"cat": "債券型", "yield": 4.6},
-    "00687B": {"cat": "債券型", "yield": 4.7},
-    "00937B": {"cat": "債券型", "yield": 5.9},
-    "00720B": {"cat": "債券型", "yield": 5.4},
-    "00751B": {"cat": "債券型", "yield": 5.3},
-    "00772B": {"cat": "債券型", "yield": 5.2},
-    "00933B": {"cat": "債券型", "yield": 5.4},
-    "00740B": {"cat": "債券型", "yield": 5.5},
-    "00764B": {"cat": "債券型", "yield": 4.5},
-    "00795B": {"cat": "債券型", "yield": 4.6},
-    "00948B": {"cat": "債券型", "yield": 5.8},
-    "00953B": {"cat": "債券型", "yield": 7.6},
-    "00712": {"cat": "高股息", "yield": 8.0},
+    "0050": {"cat": "市值型", "yield": 3.1, "trait": "追蹤台灣前 50 大權值股，台積電核心配置，最貼近大盤長期複利", "audience": "核心市值配置、長期定期定額與追求資本成長族"},
+    "006208": {"cat": "市值型", "yield": 2.9, "trait": "追蹤台灣 50 指數且內扣費用較低，與 0050 高度連動", "audience": "重視低費用率、長期買進持有（Buy & Hold）小資族"},
+    "00692": {"cat": "市值型", "yield": 4.2, "trait": "納入公司治理評鑑篩選前百大權值股，兼顧市值與配息", "audience": "偏好大型權值且希望略高配息的穩健配置族"},
+    "00850": {"cat": "市值型", "yield": 4.5, "trait": "ESG 永續篩選且設單一成分股 30% 上限，降低單股過度集中", "audience": "想參與大盤成長但希望分散單一權值風險者"},
+    "00922": {"cat": "市值型", "yield": 4.8, "trait": "低碳轉型市值型，納入金融與科技龍頭且股價親民", "audience": "小資定期定額、兼顧成長與溫和現金流投資人"},
+    "00923": {"cat": "市值型", "yield": 4.6, "trait": "聚焦台股低碳龍頭 50 強，科技權重高且具成長動能", "audience": "看好半導體與低碳產業趨勢的中長期投資人"},
+    "00905": {"cat": "市值型", "yield": 5.2, "trait": "Smart Beta 多因子選股（價值/品質/動能）貼近大盤", "audience": "想以量化因子強化市值型報酬的進階配置族"},
+    "0056": {"cat": "高股息", "yield": 8.4, "trait": "老牌高息代表，預測未來一年高殖利率 50 檔成分股、季配息", "audience": "重視長年配息紀錄、追求穩定季領股息現金流族"},
+    "00878": {"cat": "高股息", "yield": 7.8, "trait": "ESG 結合過去 3 年平均高息、金融與電腦週邊均衡、波動較低", "audience": "存股新手、退休現金流與偏好低波動領息族"},
+    "00919": {"cat": "高股息", "yield": 9.8, "trait": "精準鎖定已宣告高股利與高配息動能族群，季配息率亮眼", "audience": "追求高現金殖利率、能承受科技景氣循環波動者"},
+    "00929": {"cat": "高股息", "yield": 7.2, "trait": "首檔 100% 聚焦科技電子股之月配息高股息 ETF", "audience": "需要每月現金流並看好科技產業長線獲利者"},
+    "00713": {"cat": "高股息", "yield": 8.1, "trait": "高息結合低波動與基本面篩選，空頭防禦力表現突出", "audience": "重視抗跌防禦、追求高夏普值（風險調整報酬）族"},
+    "00915": {"cat": "高股息", "yield": 9.2, "trait": "高股息搭配獲利品質與下行風險濾網，兼顧息收與價差", "audience": "追求股息與總報酬並重的策略型存股族"},
+    "00918": {"cat": "高股息", "yield": 9.5, "trait": "結合高股息與歷史填息率雙篩選，強調實質填息表現", "audience": "在意填息效率、不想賺了股息賠了價差的領息族"},
+    "00940": {"cat": "高股息", "yield": 5.8, "trait": "巴菲特價值投資選股邏輯結合月配息，發行價親民好入手", "audience": "小額月月存股、偏好低本益比價值選股族"},
+    "00939": {"cat": "高股息", "yield": 5.6, "trait": "依台股除權息淡旺季動態調權的月配息高息策略", "audience": "偏好月配現金流與策略性換股的存股族"},
+    "00900": {"cat": "高股息", "yield": 7.5, "trait": "一年三次換股貼近實際除息旺季，息收參與度高", "audience": "積極參與除息行情的高息策略型投資人"},
+    "00934": {"cat": "高股息", "yield": 7.1, "trait": "除息旺季搶高息、淡季轉成長之月配息雙模式策略", "audience": "希望兼具領息與成長彈性的策略型存股族"},
+    "00936": {"cat": "高股息", "yield": 6.8, "trait": "聚焦台灣中小型永續高息股，月配息且與大型權值低重疊", "audience": "已有大型權值 ETF、想補強中小型高息配置者"},
+    "00701": {"cat": "高股息", "yield": 6.2, "trait": "金融與傳產高息防禦比重高、波動溫和", "audience": "保守防禦型存股族"},
+    "00946": {"cat": "高股息", "yield": 6.5, "trait": "納入外資認同度篩選的科技高股息月配 ETF", "audience": "看好外資青睞科技股並想月月領息族"},
+    "00944": {"cat": "高股息", "yield": 6.0, "trait": "高息結合股價動能雙因子篩選，降低成分股重疊度", "audience": "想分散傳統高息 ETF 重疊持股的策略配置族"},
+    "00932": {"cat": "高股息", "yield": 6.6, "trait": "永續高股息篩選，兼顧 ESG 評分與穩定配息", "audience": "偏好永續主題的穩健領息族"},
+    "00731": {"cat": "高股息", "yield": 6.4, "trait": "高息低波動策略，金融電信防禦配置扎實", "audience": "追求低波動現金流的保守型存股族"},
+    "00881": {"cat": "科技半導體", "yield": 4.5, "trait": "鎖定台股 5G、AI 與半導體國家隊 30 強，成長彈性高", "audience": "看好台灣 AI 與科技供應鏈的積極成長族"},
+    "00891": {"cat": "科技半導體", "yield": 7.2, "trait": "純度最高的台灣半導體供應鏈季配 ETF", "audience": "聚焦半導體景氣循環、兼顧季配息之成長投資人"},
+    "00892": {"cat": "科技半導體", "yield": 4.8, "trait": "台灣半導體精選 30 強，涵蓋 IC 設計、代工與封測", "audience": "想一站布局台灣半導體核心鏈的趨勢投資人"},
+    "00927": {"cat": "科技半導體", "yield": 6.8, "trait": "結合半導體產業與高息篩選，兼顧科技爆發力與季配息", "audience": "想同時掌握半導體成長與現金流的平衡投資人"},
+    "0052": {"cat": "科技半導體", "yield": 2.4, "trait": "台積電權重最高之科技龍頭 ETF，攻勢凌厲", "audience": "重押台積電與台灣科技龍頭的積極成長族"},
+    "00830": {"cat": "科技半導體", "yield": 1.8, "trait": "追蹤美國費城半導體指數（NVDA/AVGO/AMD/TSM）", "audience": "想直接參與全球 AI 晶片龍頭成長的跨境配置族"},
+    "00757": {"cat": "科技半導體", "yield": 0.0, "trait": "精選美國十大科技巨頭（FANG+），高爆發高波動", "audience": "高風險承受度、純粹追求美股科技資本利得族"},
+    "00935": {"cat": "科技半導體", "yield": 3.5, "trait": "以研發費用比率篩選台股高創新科技領袖", "audience": "重視企業研發護城河的中長線成長型投資人"},
+    "00947": {"cat": "科技半導體", "yield": 3.8, "trait": "聚焦台灣 IC 設計高毛利族群，彈性大", "audience": "看好 AI 邊緣運算與 IC 設計波段動能者"},
+    "00904": {"cat": "科技半導體", "yield": 5.0, "trait": "精選台灣前 30 大半導體龍頭企業、季配息", "audience": "偏好大型半導體龍頭的策略配置族"},
+    "00679B": {"cat": "債券型", "yield": 4.6, "trait": "美國 20 年以上長期公債，具股債避險與降息資本利得空間", "audience": "資產配置避險、等待利率下行波段與穩健領債息族"},
+    "00687B": {"cat": "債券型", "yield": 4.7, "trait": "美國 20 年以上長天期公債，流動性佳且折溢價收斂穩定", "audience": "股債平衡配置、重視低溢價防禦的穩健投資人"},
+    "00937B": {"cat": "債券型", "yield": 5.9, "trait": "ESG 長天期投資等級公司債、月配息，票面息率具吸引力", "audience": "追求穩定月領高債息、分散股市波動的現金流族"},
+    "00720B": {"cat": "債券型", "yield": 5.4, "trait": "長天期投資級公司債季配 ETF，息收穩健", "audience": "偏好投資級企業債收益的穩健配置族"},
+    "00751B": {"cat": "債券型", "yield": 5.3, "trait": "AAA 至 A 級優質公司債，信評高、違約風險低", "audience": "重視本金安全性與穩健配息的防禦投資人"},
+    "00772B": {"cat": "債券型", "yield": 5.2, "trait": "高評級長天期投資級公司債月配息代表", "audience": "追求每月穩定債息的退休／現金流配置族"},
+    "00933B": {"cat": "債券型", "yield": 5.4, "trait": "聚焦全球大型金融機構 10 年以上債券、月配息", "audience": "看好大型金融債信用穩健與月領債息族"},
+    "00740B": {"cat": "債券型", "yield": 5.5, "trait": "全球電信與企業投資級債券，息收具防禦力", "audience": "追求股債分散的穩健型投資人"},
+    "00764B": {"cat": "債券型", "yield": 4.5, "trait": "25 年以上超長天期美債，對利率敏感度高", "audience": "看準降息循環、進行長債波段避險配置者"},
+    "00795B": {"cat": "債券型", "yield": 4.6, "trait": "美國 20 年期以上公債，交易量活絡", "audience": "股債資產配置與避險防禦族"},
+    "00948B": {"cat": "債券型", "yield": 5.8, "trait": "優化殖利率之投資級公司債月配息策略", "audience": "追求較高債息月領現金流的穩健族"},
+    "00953B": {"cat": "債券型", "yield": 7.6, "trait": "非投資等級債（高收益債）月配息，票息率突出但波動略高", "audience": "能承受信用利差波動、追求高債息現金流投資人"},
+    "00712": {"cat": "高股息", "yield": 8.0, "trait": "美國不動產抵押貸款 REITs 季配息，高殖利率特色", "audience": "想分散台股單一市場、配置海外高息資產者"},
 }
+
+def get_etf_profile(code, name, cat):
+    meta = ETF_META_MAP.get(code)
+    group = "市值型" if cat == "市值型" else "高股息／策略型"
+    if meta and meta.get("trait"):
+        return group, meta["trait"], meta["audience"]
+    if cat == "市值型":
+        return "市值型", "追蹤台股大型權值與市值加權結構，貼近大盤長期成長", "長期定期定額、核心市值配置投資人"
+    if cat == "高股息":
+        return "高股息／策略型", "篩選高現金股利與配息穩定標的，強化現金流回報", "存股領息、打造被動現金流族群"
+    if cat == "科技半導體":
+        return "高股息／策略型", "聚焦科技、AI 與半導體產業主題，具備波段成長動能", "看好科技趨勢、可承受較高波動的成長型投資人"
+    if cat == "債券型":
+        return "高股息／策略型", "配置長天期公債或投資等級債，提供債息與股債避險功能", "重視資產防禦與穩定債息之股債平衡配置族"
+    return "高股息／策略型", "特定產業或策略因子選股 ETF，適合衛星部位搭配", "已有核心配置、欲增添主題彈性的進階投資人"
 
 NORMAL_STOCK_RE = re.compile(r"^[1-9]\d{3}$")
 ETF_CODE_RE = re.compile(r"^00\d{2,4}[A-Z]?$")
@@ -1311,23 +1326,24 @@ def build_smart_money_and_ignition(normal_stocks, tdcc_date):
     return top30, stats, ignition_picks
 
 
-def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct=0.0):
-    """During TW intraday/pre-settlement hours (09:00-14:30 Mon-Fri):
-    Stage 1: Bulk-sync ALL ~2,300+ listed/OTC/ETF stocks to today's intraday session via Yahoo Finance.
-    Stage 2: Overlay zero-delay official TWSE MIS ticks on TAIEX + Top 74 core/OTC/active leaders.
-    Guarantees market_summary.json & all_stocks.json stay synchronized on the same trading date."""
+def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct=0.0, current_trade_roc=""):
+    """Keep ALL ~2,300+ listed/OTC/ETF stocks synchronized to today's trading session on weekdays:
+    Runs during intraday (09:00-14:30) OR post-close (14:30-23:59) whenever TWSE STOCK_DAY_ALL
+    is still lagging behind today's date, guaranteeing TWSE, TPEx, ETF & TAIEX match the same date."""
     now_tw = datetime.now(TW_TZ)
     hm = now_tw.hour * 100 + now_tw.minute
-    if now_tw.weekday() >= 5 or not (900 <= hm <= 1430):
-        return "", 0
-
     today_iso = now_tw.strftime("%Y-%m-%d")
     today_roc = f"{now_tw.year - 1911}{now_tw.strftime('%m%d')}"
+    is_intraday_win = now_tw.weekday() < 5 and (900 <= hm <= 1430)
+    is_stale_postclose = now_tw.weekday() < 5 and hm > 1430 and bool(current_trade_roc) and current_trade_roc < today_roc
+    if not (is_intraday_win or is_stale_postclose):
+        return "", 0
+
     synced_codes = set()
     prev_close_ref = {s["code"]: float(s.get("price") or 0.0) for s in all_stocks}
 
-    # --- Stage 1: Full-Market Bulk Intraday Sync (Yahoo Finance, chunks of 400) ---
-    # Only runs after 09:14 when Yahoo intraday bars begin publishing for Taiwan market
+    # --- Stage 1: Full-Market Bulk Sync (Yahoo Finance, chunks of 400) ---
+    # Runs after 09:14 (intraday or stale post-close) when Yahoo bars for today_iso are published
     if hm >= 914:
         sym_to_code = {}
         syms = []
@@ -1719,7 +1735,19 @@ def main():
         mrg = margin_map.get(code, {})
 
         etf_cat = infer_etf_category(code, name) if is_etf else ""
+        etf_group, etf_trait, etf_audience = get_etf_profile(code, name, etf_cat) if is_etf else ("", "", "")
         sector = "ETF" if is_etf else sector_map.get(code, "其他")
+
+        prev_tdcc_date = (prev_summary.get("dataHealth") or {}).get("tdccDate", "")
+        prev_st = prev_stocks_by_code.get(code, {})
+        cur_m400 = tdcc.get("major400Pct", 0.0)
+        cur_holders = tdcc.get("shareholders", 0)
+        if tdcc_date and prev_tdcc_date and tdcc_date != prev_tdcc_date and prev_st:
+            m400_delta = round(cur_m400 - safe_float(prev_st.get("major400Pct"), cur_m400), 2)
+            holders_delta = int(cur_holders - int(safe_float(prev_st.get("shareholders"), cur_holders)))
+        else:
+            m400_delta = round(safe_float(prev_st.get("major400Delta"), 0.0), 2)
+            holders_delta = int(safe_float(prev_st.get("shareholdersDelta"), 0))
 
         div_yield = val.get("yield", 0.0)
         if is_etf and div_yield <= 0 and code in ETF_META_MAP:
@@ -1749,6 +1777,9 @@ def main():
             "exchange": market_origin,
             "sector": sector,
             "etfCategory": etf_cat,
+            "etfGroup": etf_group,
+            "etfTrait": etf_trait,
+            "etfAudience": etf_audience,
             "price": round(close_p, 2),
             "open": round(open_p if open_p > 0 else close_p, 2),
             "high": round(high_p if high_p > 0 else close_p, 2),
@@ -1764,9 +1795,11 @@ def main():
             "revYoY": rev.get("revYoY", 0.0),
             "revMoM": rev.get("revMoM", 0.0),
             "cumRevYoY": rev.get("cumRevYoY", 0.0),
-            "major400Pct": tdcc.get("major400Pct", 0.0),
+            "major400Pct": cur_m400,
             "major1000Pct": tdcc.get("major1000Pct", 0.0),
-            "shareholders": tdcc.get("shareholders", 0),
+            "major400Delta": m400_delta,
+            "shareholders": cur_holders,
+            "shareholdersDelta": holders_delta,
             "instNetLots": inst_net,
             "foreignNetLots": inst.get("foreignNetLots", 0),
             "trustNetLots": inst.get("trustNetLots", 0),
@@ -1829,8 +1862,8 @@ def main():
     print(f"[OK] Total merged Taiwan securities: {len(all_stocks)}")
     stock_by_code = {s["code"]: s for s in all_stocks}
 
-    # 3.5 Full-market intraday sync (Yahoo bulk + TWSE MIS zero-delay overlay) during 09:00-14:30 TW
-    mis_date_roc, intraday_synced_count = overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct)
+    # 3.5 Full-market same-day sync (intraday OR when TWSE OpenAPI lags behind today's date)
+    mis_date_roc, intraday_synced_count = overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct, trade_date_roc)
     if mis_date_roc:
         trade_date_roc = mis_date_roc
 
@@ -2030,6 +2063,116 @@ def main():
 
     market_regime = compute_market_regime(taiex, global_data, breadth)
 
+    # Build Unified 4-Pillar Deep Research Architecture (shared across Website & 08:00 Telegram Briefing)
+    # Pillar 1: 【提早布局潛力股】— fundamental/revenue momentum + reasonable valuation + NOT yet overheated
+    early_pool = [
+        s for s in normal_stocks
+        if s["revYoY"] >= 12.0
+        and 6.0 <= s["pe"] <= 24.0
+        and -5.0 <= s["changePct"] <= 6.5
+        and s["volLots"] >= 150
+        and s["price"] >= 15.0
+        and "*" not in s["name"]
+        and "🚨 處置股" not in (s.get("riskFlags") or [])
+    ]
+    if len(early_pool) < 10:
+        early_pool = [
+            s for s in normal_stocks
+            if s["revYoY"] > 5.0 and 5.0 <= s["pe"] <= 30.0 and s["changePct"] <= 7.0 and s["volLots"] >= 100 and "*" not in s["name"]
+        ]
+    early_positioning = []
+    for s in sorted(
+        early_pool,
+        key=lambda x: (x["valueGrowthScore"] * 0.55 + x["totalScore"] * 0.45, x["revYoY"]),
+        reverse=True,
+    )[:12]:
+        hl = [f"營收YoY {s['revYoY']:+.0f}%", f"PE {s['pe']:.1f}x"]
+        if s["yield"] >= 3.5:
+            hl.append(f"殖利率 {s['yield']:.1f}%")
+        elif s["pb"] > 0:
+            hl.append(f"PB {s['pb']:.2f}x")
+        item = dict(s)
+        item["researchHighlight"] = " / ".join(hl[:3])
+        early_positioning.append(item)
+
+    # Pillar 2: 【穩健存股標的】— sustainable cash yield (4.8%-10.5%), reasonable PE, solid liquidity & defense
+    steady_div_pool = [
+        s for s in normal_stocks
+        if 4.8 <= s["yield"] <= 10.5
+        and 6.0 <= s["pe"] <= 18.0
+        and s["revYoY"] >= -10.0
+        and s["volLots"] >= 300
+        and s["price"] >= 15.0
+        and "*" not in s["name"]
+        and "-KY" not in s["name"]
+        and "🚨 處置股" not in (s.get("riskFlags") or [])
+    ]
+    if len(steady_div_pool) < 10:
+        steady_div_pool = [
+            s for s in normal_stocks
+            if 4.5 <= s["yield"] <= 12.0 and 5.0 <= s["pe"] < 20.0 and s["volLots"] >= 150 and "*" not in s["name"]
+        ]
+    steady_dividend = []
+    for s in sorted(
+        steady_div_pool,
+        key=lambda x: (x["dividendScore"] * 0.55 + x["totalScore"] * 0.30 + min(x["major400Pct"], 80) * 0.15, x["yield"]),
+        reverse=True,
+    )[:12]:
+        hl = [f"殖利率 {s['yield']:.1f}%", f"PE {s['pe']:.1f}x"]
+        if s.get("estDividend", 0) > 0:
+            hl.append(f"預估年配 {s['estDividend']:.2f}元")
+        if s.get("major400Pct", 0) >= 55:
+            hl.append(f"大戶 {s['major400Pct']:.0f}%")
+        item = dict(s)
+        item["researchHighlight"] = " / ".join(hl[:3])
+        item["accumulateTip"] = f"建議於 {s.get('defensiveZone', '--')} 分 2~3 批逢回承接，長抱領息不追高"
+        steady_dividend.append(item)
+
+    # Pillar 3: 【精選 ETF 觀察】— clearly separated Market-Cap vs High-Dividend / Strategy ETFs
+    mc_etfs = sorted(
+        [e for e in etf_stocks if e.get("etfCategory") == "市值型" and e["volLots"] >= 100],
+        key=lambda x: (x["code"] in ("0050", "006208", "00692", "00850", "00922", "00923"), x["tradeValue"], x["volLots"]),
+        reverse=True,
+    )[:6]
+    hd_etfs = sorted(
+        [e for e in etf_stocks if e.get("etfCategory") in ("高股息", "科技半導體", "債券型") and e["volLots"] >= 200],
+        key=lambda x: (x["code"] in ("00878", "0056", "00919", "00713", "00929", "00881", "00937B", "00679B"), x["tradeValue"], x["yield"]),
+        reverse=True,
+    )[:8]
+
+    # Pillar 4: 【大戶提前佈局雷達】— TDCC weekly dispersion + T86/TPEx 3-Inst + Margin concentration
+    sm_radar_items = []
+    for s in smart_money_picks[:12]:
+        item = dict(s)
+        m400_d = item.get("major400Delta", 0.0)
+        h_d = item.get("shareholdersDelta", 0)
+        chip_notes = [f"400張大戶 {item.get('major400Pct', 0):.1f}%"]
+        if item.get("major1000Pct", 0) > 0:
+            chip_notes.append(f"千張 {item['major1000Pct']:.1f}%")
+        if m400_d != 0:
+            chip_notes.append(f"週變動 {m400_d:+.2f}%")
+        if item.get("instNetLots", 0) != 0:
+            chip_notes.append(f"法人 {item['instNetLots']:+,}張")
+        if item.get("marginDiff", 0) != 0:
+            chip_notes.append(f"融資 {item['marginDiff']:+,}張")
+        item["chipSummary"] = "｜".join(chip_notes[:4])
+        sm_radar_items.append(item)
+
+    research_pillars = {
+        "updatedAt": updated_at,
+        "earlyPositioning": early_positioning,
+        "steadyDividend": steady_dividend,
+        "curatedEtfs": {
+            "marketCap": mc_etfs,
+            "highDivStrategy": hd_etfs,
+        },
+        "smartMoneyRadar": {
+            "tdccDate": tdcc_date,
+            "updateNote": "集保股權分散表（TDCC 400張/1,000張大戶與股東人數）為每週定期更新，三大法人與融資融券為每日盤後結算，均非盤中即時跳動數據。",
+            "items": sm_radar_items,
+        },
+    }
+
     market_summary = {
         "updatedAt": updated_at,
         "tradeDateRoc": trade_date_roc or prev_summary.get("tradeDateRoc", ""),
@@ -2045,6 +2188,7 @@ def main():
         "smartMoneyStats": smart_money_stats,
         "smartMoneyPicks": smart_money_picks,
         "ignitionPicks": ignition_picks,
+        "researchPillars": research_pillars,
         "picks": {
             "alphaBuy": alpha_buy,
             "hiddenGems": hidden_gems,
@@ -2061,6 +2205,9 @@ def main():
             "exchange": s["exchange"],
             "sector": s["sector"],
             "etfCategory": s["etfCategory"],
+            "etfGroup": s.get("etfGroup", ""),
+            "etfTrait": s.get("etfTrait", ""),
+            "etfAudience": s.get("etfAudience", ""),
             "price": s["price"],
             "change": s["change"],
             "changePct": s["changePct"],
@@ -2080,7 +2227,9 @@ def main():
             "tags": s["tags"],
             "major400Pct": s["major400Pct"],
             "major1000Pct": s["major1000Pct"],
+            "major400Delta": s.get("major400Delta", 0.0),
             "shareholders": s["shareholders"],
+            "shareholdersDelta": s.get("shareholdersDelta", 0),
             "instNetLots": s["instNetLots"],
             "foreignNetLots": s["foreignNetLots"],
             "trustNetLots": s["trustNetLots"],

@@ -1,4 +1,4 @@
-const CACHE_NAME = "alphatw-promax-v9";
+const CACHE_NAME = "alphatw-promax-v10";
 const SHELL_ASSETS = [
   "/",
   "/assets/styles.css",

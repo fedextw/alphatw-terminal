@@ -8,6 +8,7 @@ const STATE = {
   stockMap: new Map(),
   allLoaded: false,
   currentView: "dashboard",
+  dashPillar: "early",
 
   // Alpha Picks
   alphaTab: "alphaBuy",
@@ -533,6 +534,18 @@ function syncStockQuoteEverywhere(code, q) {
     (s.ignitionPicks || []).forEach((item) => {
       if (item.code === code) patch(item);
     });
+    const rp = s.researchPillars;
+    if (rp) {
+      [
+        ...(rp.earlyPositioning || []),
+        ...(rp.steadyDividend || []),
+        ...(rp.curatedEtfs?.marketCap || []),
+        ...(rp.curatedEtfs?.highDivStrategy || []),
+        ...(rp.smartMoneyRadar?.items || []),
+      ].forEach((item) => {
+        if (item.code === code) patch(item);
+      });
+    }
     (s.exDividendCalendar || []).forEach((ev) => {
       if (ev.code === code) {
         ev.price = price;
@@ -809,8 +822,10 @@ function applyLiveQuotesPayload(data) {
       .join("");
   }
 
-  // 6. Synchronously refresh whichever secondary view is currently active
-  if (STATE.currentView === "alpha") {
+  // 6. Synchronously refresh whichever view is currently active
+  if (STATE.currentView === "dashboard") {
+    renderFourPillarsHub();
+  } else if (STATE.currentView === "alpha") {
     renderAlphaView();
   } else if (STATE.currentView === "smartmoney") {
     renderSmartMoneyView();
@@ -1450,6 +1465,9 @@ function renderDashboard() {
     )
     .join("");
 
+  // 4.5 Four-Pillar Deep Research Hub (Mirrors 08:00 Daily Briefing)
+  renderFourPillarsHub();
+
   // 5. US-TW Supply Chain & TSM ADR Leading Indicator
   renderUsSupplyChain();
 
@@ -1484,6 +1502,168 @@ function renderDashboard() {
         </div>`;
     })
     .join("");
+}
+
+function renderFourPillarsHub() {
+  const s = STATE.summary;
+  const contentEl = document.getElementById("dashPillarContent");
+  const noticeEl = document.getElementById("dashPillarNotice");
+  const goBtn = document.getElementById("dashPillarGoFullBtn");
+  if (!s || !contentEl) return;
+
+  const rp = s.researchPillars || {};
+  const picks = s.picks || {};
+  const tab = STATE.dashPillar || "early";
+
+  if (noticeEl) noticeEl.style.display = "none";
+
+  if (tab === "early") {
+    const items = (rp.earlyPositioning || picks.hiddenGems || picks.alphaBuy || []).slice(0, 6);
+    if (goBtn) {
+      goBtn.textContent = "查看完整提早布局與強勢選股 →";
+      goBtn.onclick = () => switchView("alpha");
+    }
+    contentEl.innerHTML = `<div class="grid grid-3" style="gap:10px;">${items
+      .map(
+        (st) => `
+      <div onclick="openStockDeepDive('${st.code}')" style="padding:11px 13px;border-radius:10px;background:rgba(10,16,30,0.82);border:1px solid rgba(51,65,85,0.8);cursor:pointer;display:flex;flex-direction:column;gap:6px;transition:border-color 0.15s;" onmouseover="this.style.borderColor='rgba(56,189,248,0.55)'" onmouseout="this.style.borderColor='rgba(51,65,85,0.8)'">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div>
+            <span class="mono" style="font-weight:800;color:#38bdf8;">${st.code}</span>
+            <b style="margin-left:5px;">${escapeHtml(st.name)}</b>
+            <span class="badge badge-muted" style="font-size:10px;margin-left:4px;">${escapeHtml(st.sector)}</span>
+          </div>
+          <span class="badge badge-accent mono">${st.totalScore}分</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;" class="mono">
+          <span style="font-size:16px;font-weight:800;">${fmtPrice(st.price)}</span>
+          <span class="${chgClass(st.changePct)}" style="font-weight:700;">${fmtSignedPct(st.changePct)}</span>
+        </div>
+        <div style="font-size:11.5px;color:#cbd5e1;">亮點：${escapeHtml(st.researchHighlight || `YoY ${fmtSignedPct(st.revYoY)} / PE ${fmtNum(st.pe, 1)}x`)}</div>
+        <div class="mono" style="font-size:11px;padding:6px 8px;border-radius:7px;background:rgba(15,23,42,0.85);color:#94a3b8;line-height:1.5;">
+          分批進場：<b style="color:#7dd3fc;">${escapeHtml(st.defensiveZone || st.buyZone || "--")}</b><br/>
+          目標 <b class="text-up">${fmtPrice(st.targetPrice)}</b> ｜ 停損 <b class="text-down">${fmtPrice(st.stopLoss)}</b>
+        </div>
+      </div>`
+      )
+      .join("")}</div>`;
+    return;
+  }
+
+  if (tab === "dividend") {
+    const items = (rp.steadyDividend || (picks.dividendVault || []).filter((x) => x.market !== "ETF")).slice(0, 6);
+    if (goBtn) {
+      goBtn.textContent = "前往穩健存股試算與除權息行事曆 →";
+      goBtn.onclick = () => switchView("dividend");
+    }
+    contentEl.innerHTML = `<div class="grid grid-3" style="gap:10px;">${items
+      .map(
+        (st) => `
+      <div onclick="openStockDeepDive('${st.code}')" style="padding:11px 13px;border-radius:10px;background:rgba(10,16,30,0.82);border:1px solid rgba(51,65,85,0.8);cursor:pointer;display:flex;flex-direction:column;gap:6px;transition:border-color 0.15s;" onmouseover="this.style.borderColor='rgba(245,158,11,0.55)'" onmouseout="this.style.borderColor='rgba(51,65,85,0.8)'">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div>
+            <span class="mono" style="font-weight:800;color:#fbbf24;">${st.code}</span>
+            <b style="margin-left:5px;">${escapeHtml(st.name)}</b>
+          </div>
+          <span class="badge badge-gold mono">息 ${fmtNum(st.yield, 1)}%</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;" class="mono">
+          <span style="font-size:16px;font-weight:800;">${fmtPrice(st.price)}</span>
+          <span style="font-size:12px;color:#94a3b8;">PE <b style="color:#e2e8f0;">${fmtNum(st.pe, 1)}x</b> · 預估配息 <b class="text-gold">$${fmtNum(st.estDividend, 2)}</b></span>
+        </div>
+        <div style="font-size:11.5px;color:#cbd5e1;">防禦亮點：${escapeHtml(st.researchHighlight || `殖利率 ${fmtNum(st.yield, 1)}% / PE ${fmtNum(st.pe, 1)}x`)}</div>
+        <div style="font-size:11px;padding:6px 8px;border-radius:7px;background:rgba(15,23,42,0.85);color:#fde68a;">
+          🛡️ ${escapeHtml(st.accumulateTip || `建議於 ${st.defensiveZone || "--"} 分批逢回承接`)}
+        </div>
+      </div>`
+      )
+      .join("")}</div>`;
+    return;
+  }
+
+  if (tab === "etf") {
+    const mc = (rp.curatedEtfs?.marketCap || (picks.hotEtfs || []).filter((e) => e.etfCategory === "市值型")).slice(0, 4);
+    const hd = (rp.curatedEtfs?.highDivStrategy || (picks.hotEtfs || []).filter((e) => e.etfCategory !== "市值型")).slice(0, 4);
+    if (goBtn) {
+      goBtn.textContent = "查看全部 30 檔熱門 ETF 與現金流試算 →";
+      goBtn.onclick = () => {
+        STATE.divList = "hotEtfs";
+        switchView("dividend");
+      };
+    }
+    const renderEtfRow = (e, badgeCls) => `
+      <div onclick="openStockDeepDive('${e.code}')" style="padding:9px 11px;border-radius:9px;background:rgba(10,16,30,0.82);border:1px solid rgba(51,65,85,0.78);cursor:pointer;display:flex;flex-direction:column;gap:4px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div>
+            <span class="mono" style="font-weight:800;color:#38bdf8;">${e.code}</span>
+            <b style="margin-left:5px;">${escapeHtml(e.name)}</b>
+            <span class="badge ${badgeCls}" style="font-size:10px;margin-left:4px;">${escapeHtml(e.etfCategory || "ETF")}</span>
+          </div>
+          <div class="mono" style="font-size:12px;">
+            <b>${fmtPrice(e.price)}</b>
+            <span class="${chgClass(e.changePct)}" style="margin-left:4px;">${fmtSignedPct(e.changePct)}</span>
+            <span class="text-gold" style="margin-left:6px;font-weight:700;">息 ${fmtNum(e.yield, 1)}%</span>
+          </div>
+        </div>
+        <div style="font-size:11.5px;color:#cbd5e1;">定位特色：${escapeHtml(e.etfTrait || "多元分散一籃子標的")}</div>
+        <div style="font-size:11px;color:#94a3b8;">適合族群：<span style="color:#7dd3fc;">${escapeHtml(e.etfAudience || "長期資產配置族")}</span></div>
+      </div>`;
+
+    contentEl.innerHTML = `
+      <div class="grid grid-2" style="gap:12px;">
+        <div>
+          <div style="font-size:12.5px;font-weight:700;color:#7dd3fc;margin-bottom:8px;">📈 市值型 ETF（核心成長・貼近大盤）</div>
+          <div style="display:flex;flex-direction:column;gap:8px;">${mc.map((e) => renderEtfRow(e, "badge-accent")).join("")}</div>
+        </div>
+        <div>
+          <div style="font-size:12.5px;font-weight:700;color:#fbbf24;margin-bottom:8px;">💰 高股息／策略型 ETF（領息現金流・主題配置）</div>
+          <div style="display:flex;flex-direction:column;gap:8px;">${hd.map((e) => renderEtfRow(e, "badge-gold")).join("")}</div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  // tab === "smartmoney"
+  const smObj = rp.smartMoneyRadar || {};
+  const items = (smObj.items || s.smartMoneyPicks || []).slice(0, 6);
+  const tdccDate = smObj.tdccDate || s.dataHealth?.tdccDate || "--";
+  if (noticeEl) {
+    noticeEl.style.display = "block";
+    noticeEl.innerHTML = `ℹ️ <b>資料頻率說明（集保基準日 ${escapeHtml(tdccDate)}）：</b>${escapeHtml(
+      smObj.updateNote || "集保股權分散表（TDCC 400張/1,000張大戶與股東人數）為每週定期更新，三大法人與融資融券為每日盤後結算，非盤中即時數據。"
+    )}`;
+  }
+  if (goBtn) {
+    goBtn.textContent = "開啟完整大戶提前佈局雷達（30 檔） →";
+    goBtn.onclick = () => switchView("smartmoney");
+  }
+  contentEl.innerHTML = `<div class="grid grid-3" style="gap:10px;">${items
+    .map((st) => {
+      const m400d = Number(st.major400Delta || 0);
+      const hd = Number(st.shareholdersDelta || 0);
+      const deltaTag = m400d !== 0 ? ` (${m400d > 0 ? "+" : ""}${m400d.toFixed(2)}%)` : "";
+      const holderDelta = hd !== 0 ? ` (${hd > 0 ? "+" : ""}${fmtInt(hd)})` : "";
+      const sigBadges = (st.chipSignals || [])
+        .slice(0, 2)
+        .map((sg) => `<span class="badge badge-up" style="font-size:10px;">${escapeHtml(sg)}</span>`)
+        .join(" ");
+      return `
+      <div onclick="openStockDeepDive('${st.code}')" style="padding:11px 13px;border-radius:10px;background:rgba(10,16,30,0.82);border:1px solid rgba(244,63,94,0.32);cursor:pointer;display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div>
+            <span class="mono" style="font-weight:800;color:#fda4af;">${st.code}</span>
+            <b style="margin-left:5px;">${escapeHtml(st.name)}</b>
+          </div>
+          <span class="mono" style="font-weight:700;">${fmtPrice(st.price)} <span class="${chgClass(st.changePct)}" style="font-size:11.5px;">${fmtSignedPct(st.changePct)}</span></span>
+        </div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">${sigBadges || '<span class="badge badge-muted" style="font-size:10px;">籌碼集中觀察</span>'}</div>
+        <div class="mono" style="font-size:11px;color:#cbd5e1;line-height:1.55;background:rgba(15,23,42,0.85);padding:6px 8px;border-radius:7px;">
+          400張大戶 <b class="text-gold">${fmtNum(st.major400Pct, 1)}%${deltaTag}</b> ｜ 千張 <b>${fmtNum(st.major1000Pct, 1)}%</b><br/>
+          股東 <b>${fmtInt(st.shareholders)}人${holderDelta}</b> ｜ 法人 <b class="${chgClass(st.instNetLots)}">${st.instNetLots > 0 ? "+" : ""}${fmtInt(st.instNetLots)}張</b> ｜ 融資 <b class="${st.marginDiff < 0 ? "text-down" : "text-up"}">${st.marginDiff > 0 ? "+" : ""}${fmtInt(st.marginDiff)}張</b>
+        </div>
+      </div>`;
+    })
+    .join("")}</div>`;
 }
 
 function renderMarketRegime() {
@@ -2241,8 +2421,15 @@ function renderDividendTable() {
             <span style="font-weight:600;margin-left:6px;">${escapeHtml(s.name)}</span>
           </td>
           <td class="left">
-            <span class="badge ${s.market === "ETF" ? "badge-gold" : "badge-muted"}">${escapeHtml(s.etfCategory || s.market)}</span>
-            <span style="font-size:11.5px;color:var(--text-secondary);margin-left:4px;">${escapeHtml(s.sector)}</span>
+            <span class="badge ${s.market === "ETF" ? (s.etfCategory === "市值型" ? "badge-accent" : "badge-gold") : "badge-muted"}">${escapeHtml(s.etfCategory || s.market)}</span>
+            <span style="font-size:11.5px;color:var(--text-secondary);margin-left:4px;">${escapeHtml(s.market === "ETF" ? (s.etfGroup || "ETF") : s.sector)}</span>
+            ${
+              s.market === "ETF" && s.etfTrait
+                ? `<div style="font-size:10.5px;color:#94a3b8;margin-top:3px;max-width:260px;white-space:normal;line-height:1.4;">${escapeHtml(s.etfTrait)}${s.etfAudience ? ` · <span style="color:#7dd3fc;">適合：${escapeHtml(s.etfAudience)}</span>` : ""}</div>`
+                : s.defensiveZone
+                ? `<div class="mono" style="font-size:10.5px;color:#fde68a;margin-top:2px;">分批承接：${escapeHtml(s.defensiveZone)}</div>`
+                : ""
+            }
           </td>
           <td class="mono" style="font-weight:700;">${fmtPrice(s.price)}</td>
           <td class="mono ${chgClass(s.changePct)}">${fmtSignedPct(s.changePct)}</td>
@@ -5549,6 +5736,16 @@ function bindGlobalEvents() {
   });
   document.getElementById("scrNextBtn").addEventListener("click", () => {
     STATE.scrPage++; renderScreenerTable(); triggerViewLiveSync();
+  });
+
+  // Dashboard 4-Pillar Deep Research Hub Tabs
+  document.querySelectorAll("#dashPillarTabs .seg-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#dashPillarTabs .seg-tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      STATE.dashPillar = btn.dataset.pillar;
+      renderFourPillarsHub();
+    });
   });
 
   // Multi-Timeframe K-Line Switchers (TAIEX & Individual Stock Deep Dive)
