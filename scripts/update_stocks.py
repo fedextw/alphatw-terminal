@@ -6,6 +6,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 
 import numpy as np
@@ -227,12 +228,12 @@ def roc_to_iso(roc_str):
     return str(roc_str or "")
 
 
-def fetch_raw_text(session, url, label, timeout=25, retries=3):
+def fetch_raw_text(session, url, label, timeout=(6, 12), retries=2):
     last_err = None
     for attempt in range(1, retries + 1):
         for verify_ssl in (True, False):
             try:
-                resp = session.get(url, headers=HTTP_HEADERS, timeout=timeout, verify=verify_ssl)
+                resp = requests.get(url, headers=HTTP_HEADERS, timeout=timeout, verify=verify_ssl)
                 resp.raise_for_status()
                 return resp.content.decode("utf-8-sig", errors="replace")
             except requests.exceptions.SSLError as e:
@@ -243,10 +244,10 @@ def fetch_raw_text(session, url, label, timeout=25, retries=3):
                 last_err = e
                 break
         if attempt < retries:
-            sleep_sec = attempt * 1.5
-            print(f"[RETRY] {label} attempt {attempt}/{retries} failed ({last_err}); retrying in {sleep_sec}s...")
+            sleep_sec = 0.8 * attempt
+            print(f"[RETRY] {label} attempt {attempt}/{retries} failed ({last_err}); retrying in {sleep_sec}s...", flush=True)
             time.sleep(sleep_sec)
-    print(f"[WARN] {label}: all {retries} attempts failed ({last_err})")
+    print(f"[WARN] {label}: all {retries} attempts failed ({last_err})", flush=True)
     return None
 
 
@@ -341,7 +342,7 @@ def fetch_json_payload(session, url, label):
 
 def fetch_tdcc_dispersion(session):
     url = "https://smart.tdcc.com.tw/opendata/getOD.ashx?id=1-5"
-    txt = fetch_raw_text(session, url, "TDCC Equity Dispersion (1-5)", timeout=35)
+    txt = fetch_raw_text(session, url, "TDCC Equity Dispersion (1-5)", timeout=(6, 18), retries=2)
     tdcc_map = {}
     tdcc_date = ""
     if not txt:
@@ -386,11 +387,36 @@ def fetch_institutional_and_margin(session):
     inst_map = {}
     margin_map = {}
 
-    t86 = fetch_json_payload(
-        session,
-        "https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999",
-        "TWSE T86 (3-Inst)",
-    )
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_t86 = pool.submit(
+            fetch_json_payload,
+            session,
+            "https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999",
+            "TWSE T86 (3-Inst)",
+        )
+        f_tpex_inst = pool.submit(
+            fetch_json_payload,
+            session,
+            "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
+            "TPEx 3-Inst Daily",
+        )
+        f_twse_mrg = pool.submit(
+            fetch_json_payload,
+            session,
+            "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN",
+            "TWSE MI_MARGN",
+        )
+        f_tpex_mrg = pool.submit(
+            fetch_json_payload,
+            session,
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance",
+            "TPEx Margin Balance",
+        )
+        t86 = f_t86.result()
+        tpex_inst = f_tpex_inst.result()
+        twse_margin = f_twse_mrg.result()
+        tpex_margin = f_tpex_mrg.result()
+
     if isinstance(t86, dict) and t86.get("stat") == "OK":
         fields = t86.get("fields", [])
         idx_code = 0
@@ -417,11 +443,6 @@ def fetch_institutional_and_margin(session):
                 "instNetLots": int(round(tot_shares / 1000.0)),
             }
 
-    tpex_inst = fetch_json_payload(
-        session,
-        "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
-        "TPEx 3-Inst Daily",
-    )
     if isinstance(tpex_inst, list):
         for row in tpex_inst:
             code = str(row.get("SecuritiesCompanyCode", "")).strip()
@@ -442,11 +463,6 @@ def fetch_institutional_and_margin(session):
                 "instNetLots": int(round(tot_val / 1000.0)),
             }
 
-    twse_margin = fetch_json_payload(
-        session,
-        "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN",
-        "TWSE MI_MARGN",
-    )
     if isinstance(twse_margin, list):
         for row in twse_margin:
             code = str(row.get("股票代號", "")).strip()
@@ -463,11 +479,6 @@ def fetch_institutional_and_margin(session):
                 "shortDiff": int(round(s_today - s_prev)),
             }
 
-    tpex_margin = fetch_json_payload(
-        session,
-        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance",
-        "TPEx Margin Balance",
-    )
     if isinstance(tpex_margin, list):
         for row in tpex_margin:
             code = str(row.get("SecuritiesCompanyCode", "")).strip()
@@ -484,7 +495,7 @@ def fetch_institutional_and_margin(session):
                 "shortDiff": int(round(s_today - s_prev)),
             }
 
-    print(f"[OK] Chip maps merged: inst={len(inst_map)}, margin={len(margin_map)}")
+    print(f"[OK] Chip maps merged: inst={len(inst_map)}, margin={len(margin_map)}", flush=True)
     return inst_map, margin_map
 
 
@@ -532,31 +543,37 @@ def fetch_risk_warnings(session):
     notice_codes = set()
     punish_map = {}
 
-    twse_notice = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/announcement/notice", "TWSE Notice") or []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f1 = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/announcement/notice", "TWSE Notice")
+        f2 = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/announcement/punish", "TWSE Punish")
+        f3 = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information", "TPEx Notice")
+        f4 = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", "TPEx Punish")
+        twse_notice = f1.result() or []
+        twse_punish = f2.result() or []
+        tpex_notice = f3.result() or []
+        tpex_punish = f4.result() or []
+
     for row in twse_notice:
         c = str(row.get("Code", "")).strip()
         if c:
             notice_codes.add(c)
 
-    twse_punish = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/announcement/punish", "TWSE Punish") or []
     for row in twse_punish:
         c = str(row.get("Code", "")).strip()
         if c:
             punish_map[c] = str(row.get("DispositionMeasures", "處置股")).strip() or "處置股"
 
-    tpex_notice = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information", "TPEx Notice") or []
     for row in tpex_notice:
         c = str(row.get("SecuritiesCompanyCode", "")).strip()
         if c:
             notice_codes.add(c)
 
-    tpex_punish = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", "TPEx Punish") or []
     for row in tpex_punish:
         c = str(row.get("SecuritiesCompanyCode", "")).strip()
         if c:
             punish_map[c] = "處置股"
 
-    print(f"[OK] Official Risk Warnings: notice={len(notice_codes)}, punish={len(punish_map)}")
+    print(f"[OK] Official Risk Warnings: notice={len(notice_codes)}, punish={len(punish_map)}", flush=True)
     return notice_codes, punish_map
 
 
@@ -1315,21 +1332,31 @@ def main():
         us_leaders = prev_summary["usSupplyChain"]["usLeaders"]
         usd_twd = prev_summary["usSupplyChain"].get("usdTwd", usd_twd)
 
-    # 2. Fetch 8 TWSE & TPEx market/fundamental endpoints
-    twse_day = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", "TWSE STOCK_DAY_ALL") or []
-    twse_pe = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "TWSE BWIBBU_ALL") or []
-    twse_rev = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "TWSE Monthly Revenue") or []
-    twse_ind = fetch_json_payload(session, "https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "TWSE Industry Info") or []
+    # 2 & 3. Fetch TWSE, TPEx, TDCC, 3-Inst, Margin, and Risk Warnings concurrently
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        f_twse_day = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", "TWSE STOCK_DAY_ALL")
+        f_twse_pe = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "TWSE BWIBBU_ALL")
+        f_twse_rev = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "TWSE Monthly Revenue")
+        f_twse_ind = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "TWSE Industry Info")
+        f_tpex_day = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", "TPEx Daily Close")
+        f_tpex_pe = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", "TPEx PE/Yield/PB")
+        f_tpex_rev = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue")
+        f_tpex_ind = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info")
+        f_tdcc = pool.submit(fetch_tdcc_dispersion, session)
+        f_inst = pool.submit(fetch_institutional_and_margin, session)
+        f_risk = pool.submit(fetch_risk_warnings, session)
 
-    tpex_day = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", "TPEx Daily Close") or []
-    tpex_pe = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", "TPEx PE/Yield/PB") or []
-    tpex_rev = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue") or []
-    tpex_ind = fetch_json_payload(session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info") or []
-
-    # 3. Fetch TDCC, 3-Inst, Margin, and Official Risk Warnings (Notice/Punish)
-    tdcc_map, tdcc_date = fetch_tdcc_dispersion(session)
-    inst_map, margin_map = fetch_institutional_and_margin(session)
-    notice_codes, punish_map = fetch_risk_warnings(session)
+        twse_day = f_twse_day.result() or []
+        twse_pe = f_twse_pe.result() or []
+        twse_rev = f_twse_rev.result() or []
+        twse_ind = f_twse_ind.result() or []
+        tpex_day = f_tpex_day.result() or []
+        tpex_pe = f_tpex_pe.result() or []
+        tpex_rev = f_tpex_rev.result() or []
+        tpex_ind = f_tpex_ind.result() or []
+        tdcc_map, tdcc_date = f_tdcc.result()
+        inst_map, margin_map = f_inst.result()
+        notice_codes, punish_map = f_risk.result()
 
     # Fallback protection for TDCC / Inst / Margin / Valuation / Revenue from previous cache if API fails
     if not tdcc_map and prev_stocks_by_code:
@@ -1361,6 +1388,19 @@ def main():
         print("[FALLBACK] Margin balance restored from previous cache.")
 
     val_map = {}
+    if prev_stocks_by_code and (not twse_pe or not tpex_pe):
+        if not twse_pe:
+            used_cache["twseValuation"] = True
+        if not tpex_pe:
+            used_cache["tpexValuation"] = True
+        for c, ps in prev_stocks_by_code.items():
+            val_map[c] = {
+                "pe": safe_round(ps.get("pe"), 2),
+                "yield": safe_round(ps.get("yield"), 2),
+                "pb": safe_round(ps.get("pb"), 2),
+                "dps": 0.0,
+            }
+        print("[FALLBACK] Valuation map seeded from previous cache.", flush=True)
     for row in twse_pe:
         code = str(row.get("Code", "")).strip()
         if code:
@@ -1382,6 +1422,20 @@ def main():
 
     rev_map = {}
     sector_map = {}
+    if prev_stocks_by_code and (not twse_rev or not tpex_rev):
+        if not twse_rev:
+            used_cache["twseRevenue"] = True
+        if not tpex_rev:
+            used_cache["tpexRevenue"] = True
+        for c, ps in prev_stocks_by_code.items():
+            if ps.get("sector") and ps.get("sector") != "其他":
+                sector_map[c] = ps["sector"]
+            rev_map[c] = {
+                "revYoY": safe_round(ps.get("revYoY"), 2),
+                "revMoM": safe_round(ps.get("revMoM"), 2),
+                "cumRevYoY": 0.0,
+            }
+        print("[FALLBACK] Revenue & sector map seeded from previous cache.", flush=True)
     for row in twse_rev + tpex_rev:
         code = str(row.get("公司代號", "")).strip()
         if not code:

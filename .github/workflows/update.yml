@@ -33,7 +33,9 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run AlphaTW Pro Max full-market pipeline
-        run: python scripts/update_stocks.py
+        timeout-minutes: 3
+        continue-on-error: true
+        run: python -u scripts/update_stocks.py
 
       - name: Send Daily 08:00 Comprehensive Stock Briefing (Telegram / Discord)
         env:
@@ -42,7 +44,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
-        run: python scripts/notify.py
+        run: python -u scripts/notify.py
 
       - name: Commit and push updated JSON files
         run: |
