@@ -14,6 +14,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { getProviderConfig, fetchCommercialQuotes } = require("./_lib/quote-providers");
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -330,11 +331,44 @@ function parseRequestedCodes(req) {
   addRaw(req.query.otc || body.otc, "otc");
   addRaw(req.query.symbols || req.query.codes || body.symbols || body.codes, null);
 
+  const scope = String(req.query.scope || body.scope || "screen").trim().toLowerCase();
   return {
     tseCodes: Array.from(tseSet),
     otcCodes: Array.from(otcSet),
+    scope,
     includeGlobal: req.query.includeGlobal !== "0" && body.includeGlobal !== false,
     force: req.query.force === "1" || body.force === true,
+  };
+}
+
+function buildProviderStatus(providerCfg, twResult, scope, fetchedAt) {
+  let mode = "snapshot_fallback";
+  let label = "既有定時資料／快照";
+  if (twResult.commercialOk) {
+    mode = "commercial_api";
+    label = `已連線即時行情 API（${twResult.source}）`;
+  } else if (twResult.misOk) {
+    mode = "public_live";
+    label = providerCfg.apiKeyConfigured
+      ? "既有公開即時行情（商業 API 異常回退）"
+      : "既有公開即時行情／定時快照（未設定付費 API Key）";
+  } else if (!twResult.fallback) {
+    mode = "public_live";
+    label = "既有公開行情／定時快照";
+  }
+
+  return {
+    mode,
+    label,
+    configuredProvider: providerCfg.configuredProvider,
+    activeProvider: twResult.source,
+    apiKeyConfigured: providerCfg.apiKeyConfigured,
+    apiUrlConfigured: providerCfg.apiUrlConfigured,
+    commercialConnected: Boolean(twResult.commercialOk),
+    fallbackReason: twResult.commercialError || (twResult.fallback ? "外部即時端點暫時無法連線，已自動回退快取" : null),
+    scope,
+    envHints: providerCfg.envHints,
+    lastCheckedAt: fetchedAt,
   };
 }
 
@@ -371,7 +405,16 @@ function buildStaticFallbackTw(tseCodes, otcCodes) {
         quoteType: "cache",
       }
     : null;
-  return { taiex, otcIndex: null, quotes, source: "靜態快照快取備援", misOk: false, fallback: true };
+  return {
+    taiex,
+    otcIndex: null,
+    quotes,
+    source: "靜態快照快取備援",
+    misOk: false,
+    commercialOk: false,
+    commercialError: null,
+    fallback: true,
+  };
 }
 
 module.exports = async function handler(req, res) {
@@ -386,8 +429,10 @@ module.exports = async function handler(req, res) {
   }
 
   const fetchedAt = getTaiwanNowString();
-  const { tseCodes, otcCodes, includeGlobal, force } = parseRequestedCodes(req);
-  const cacheKey = `${tseCodes.join(",")}|${otcCodes.join(",")}`;
+  const providerCfg = getProviderConfig();
+  const { tseCodes, otcCodes, scope, includeGlobal, force } = parseRequestedCodes(req);
+  const allCodes = [...tseCodes, ...otcCodes];
+  const cacheKey = `${providerCfg.resolvedCommercial || "pub"}|${tseCodes.join(",")}|${otcCodes.join(",")}`;
   const now = Date.now();
 
   try {
@@ -403,46 +448,68 @@ module.exports = async function handler(req, res) {
     const globalPromise = includeGlobal ? fetchGlobalBundle(fetchedAt) : Promise.resolve(null);
 
     if (!twResult) {
-      const channels = ["tse_t00.tw", "otc_o00.tw"];
-      tseCodes.forEach((c) => channels.push(`tse_${c}.tw`));
-      otcCodes.forEach((c) => channels.push(`otc_${c}.tw`));
-
       let taiex = null;
       let otcIndex = null;
       const quotes = {};
       let source = "TWSE MIS 官方即時";
       let misOk = false;
+      let commercialOk = false;
+      let commercialError = null;
       let fallback = false;
 
-      // Up to 2 sequential batches of 31 channels (prevents MIS concurrent rate-limiting)
-      try {
-        const capped = channels.slice(0, 62);
-        const chunks = [];
-        for (let i = 0; i < capped.length; i += 31) {
-          chunks.push(capped.slice(i, i + 31));
+      // Tier 0: Configured Commercial Real-Time API Provider (Fugle / Custom REST) when env API key is present
+      if (providerCfg.hasCommercialProvider && allCodes.length > 0) {
+        const comm = await fetchCommercialQuotes(allCodes, fetchedAt);
+        if (comm.ok) {
+          commercialOk = true;
+          source = comm.providerName;
+          if (comm.taiex) taiex = comm.taiex;
+          Object.assign(quotes, comm.quotes);
+        } else if (comm.attempted && comm.error) {
+          commercialError = comm.error;
+          console.warn("[/api/quotes] Commercial provider fell back to public feeds:", comm.error);
         }
-        const allRows = [];
-        for (let idx = 0; idx < chunks.length; idx++) {
-          const rows = await fetchTwseMisBatch(chunks[idx]);
-          allRows.push(...rows);
-          if (idx < chunks.length - 1) {
-            await new Promise((r) => setTimeout(r, 150));
-          }
-        }
-        for (const raw of allRows) {
-          const parsed = parseMisRow(raw, fetchedAt);
-          if (!parsed) continue;
-          if (parsed.code === "t00") taiex = parsed;
-          else if (parsed.code === "o00") otcIndex = parsed;
-          else quotes[parsed.code] = parsed;
-        }
-        misOk = Boolean(taiex || Object.keys(quotes).length > 0);
-      } catch (err) {
-        console.warn("[/api/quotes] TWSE MIS unavailable, attempting Yahoo fallback:", err.message);
       }
 
-      // Tier 2: Yahoo Finance fallback if MIS failed
-      if (!misOk) {
+      // Tier 1: Free Official TWSE MIS Real-Time API (runs when no commercial API or to fill remaining symbols)
+      const missingTse = tseCodes.filter((c) => !quotes[c]);
+      const missingOtc = otcCodes.filter((c) => !quotes[c]);
+      if (!commercialOk || !taiex || missingTse.length > 0 || missingOtc.length > 0) {
+        const channels = [];
+        if (!taiex) channels.push("tse_t00.tw");
+        channels.push("otc_o00.tw");
+        missingTse.forEach((c) => channels.push(`tse_${c}.tw`));
+        missingOtc.forEach((c) => channels.push(`otc_${c}.tw`));
+
+        try {
+          const capped = channels.slice(0, 62);
+          const chunks = [];
+          for (let i = 0; i < capped.length; i += 31) {
+            chunks.push(capped.slice(i, i + 31));
+          }
+          const allRows = [];
+          for (let idx = 0; idx < chunks.length; idx++) {
+            const rows = await fetchTwseMisBatch(chunks[idx]);
+            allRows.push(...rows);
+            if (idx < chunks.length - 1) {
+              await new Promise((r) => setTimeout(r, 150));
+            }
+          }
+          for (const raw of allRows) {
+            const parsed = parseMisRow(raw, fetchedAt);
+            if (!parsed) continue;
+            if (parsed.code === "t00" && !taiex) taiex = parsed;
+            else if (parsed.code === "o00") otcIndex = parsed;
+            else if (!quotes[parsed.code]) quotes[parsed.code] = parsed;
+          }
+          misOk = Boolean(taiex || Object.keys(quotes).length > 0);
+        } catch (err) {
+          console.warn("[/api/quotes] TWSE MIS unavailable, attempting Yahoo fallback:", err.message);
+        }
+      }
+
+      // Tier 2: Yahoo Finance fallback if both commercial & MIS failed
+      if (!commercialOk && !misOk) {
         source = "Yahoo Finance 備援行情";
         fallback = true;
         const yfTaiex = await fetchYahooQuote("^TWII").catch(() => null);
@@ -462,32 +529,37 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      // Tier 3: Graceful cache fallback if both external APIs timed out (never error-break UI)
+      // Tier 3: Graceful cache fallback if all external APIs timed out (never error-break UI)
       if (!taiex && Object.keys(quotes).length === 0) {
         if (prevHit?.data) {
-          twResult = { ...prevHit.data, fallback: true, source: "既有快取備援" };
+          twResult = { ...prevHit.data, fallback: true, commercialError, source: "既有快取備援" };
           fromCache = true;
         } else {
           twResult = buildStaticFallbackTw(tseCodes, otcCodes);
+          twResult.commercialError = commercialError;
           fromCache = true;
         }
       } else {
-        twResult = { taiex, otcIndex, quotes, source, misOk, fallback };
+        twResult = { taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback };
         if (twQuoteCache.size > 40) twQuoteCache.clear();
         twQuoteCache.set(cacheKey, { ts: now, data: twResult });
       }
     }
 
     const globalData = await globalPromise;
+    const providerStatus = buildProviderStatus(providerCfg, twResult, scope, fetchedAt);
+
     return res.status(200).json({
       ok: true,
       fetchedAt,
       timestamp: Date.now(),
+      scope,
       isMarketOpen: isTaiwanMarketOpenNow(),
       fromCache,
       fallback: Boolean(twResult.fallback),
       source: includeGlobal ? `${twResult.source} + Yahoo 全球` : twResult.source,
-      misLive: Boolean(twResult.misOk),
+      misLive: Boolean(twResult.misOk || twResult.commercialOk),
+      providerStatus,
       taiex: twResult.taiex,
       otcIndex: twResult.otcIndex,
       quotes: twResult.quotes,
@@ -500,15 +572,18 @@ module.exports = async function handler(req, res) {
     console.error("[/api/quotes] unexpected error, serving static fallback:", err);
     const fb = buildStaticFallbackTw(tseCodes, otcCodes);
     const { summary } = loadStaticLookup();
+    const providerStatus = buildProviderStatus(providerCfg, fb, scope, fetchedAt);
     return res.status(200).json({
       ok: true,
       fetchedAt,
       timestamp: Date.now(),
+      scope,
       isMarketOpen: isTaiwanMarketOpenNow(),
       fromCache: true,
       fallback: true,
       source: "快取備援（外部暫時逾時）",
       misLive: false,
+      providerStatus,
       taiex: fb.taiex,
       otcIndex: null,
       quotes: fb.quotes,

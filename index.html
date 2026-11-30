@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live6" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live7" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -86,6 +86,10 @@
               <span>資料串接健康度與來源稽核</span>
             </div>
             <span id="dhStatusBadge" class="badge badge-down mono">--</span>
+          </div>
+          <div id="dhProviderModeRow" style="padding:8px 12px;border-bottom:1px solid rgba(30,41,59,0.85);background:rgba(15,23,42,0.72);font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="text-secondary">行情更新通道</span>
+            <span id="dhProviderBadge" class="badge badge-accent mono" style="font-size:10.5px;">偵測中...</span>
           </div>
           <div id="dhSourcesList" class="bell-pop-list" style="max-height:340px;font-size:12px;"></div>
           <div class="bell-pop-footer">
@@ -1654,19 +1658,93 @@
     <div class="modal-box" style="width:min(740px,94vw);padding:18px;max-height:86vh;overflow-y:auto;">
       <div class="card-header">
         <div class="card-title">
-          <i data-lucide="bell-ring" style="width:18px;height:18px;color:#f59e0b;"></i>
-          AlphaTW 智慧通知中心與多管道推播設定
+          <i data-lucide="settings" style="width:18px;height:18px;color:#38bdf8;"></i>
+          AlphaTW 系統設定、行情來源與多管道推播
         </div>
         <button class="btn btn-ghost btn-sm" id="closeNotifSettingsBtn" type="button">關閉</button>
       </div>
 
-      <div class="seg-tabs" id="notifSettingsTabs" style="margin-bottom:14px;">
-        <button class="seg-tab active" data-nstab="browser" type="button">🖥️ 桌面通知與到價提醒</button>
-        <button class="seg-tab" data-nstab="mobile" type="button">📱 Telegram 一鍵測試與每日 08:00 推播</button>
+      <div class="seg-tabs" id="notifSettingsTabs" style="margin-bottom:14px;flex-wrap:wrap;">
+        <button class="seg-tab active" data-nstab="datasource" type="button">📡 行情來源狀態</button>
+        <button class="seg-tab" data-nstab="browser" type="button">🖥️ 桌面通知與到價提醒</button>
+        <button class="seg-tab" data-nstab="mobile" type="button">📱 Telegram 測試與 08:00 推播</button>
+      </div>
+
+      <!-- Tab 0: Market Data Provider Status & Focused Auto-Refresh Settings -->
+      <div id="nsTabDatasource">
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="guide-step" style="border-color:rgba(56,189,248,0.48);background:linear-gradient(135deg,rgba(14,27,54,0.88),rgba(15,23,42,0.82));">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <b style="color:#7dd3fc;font-size:13.5px;">📡 目前行情來源狀態</b>
+              <span id="dsModeBadge" class="badge badge-accent mono" style="font-size:11px;">檢查連線中...</span>
+            </div>
+            <div class="grid grid-2" style="gap:8px;font-size:12px;">
+              <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(30,41,59,0.85);">
+                <div class="text-muted" style="font-size:11px;">目前啟用通道</div>
+                <div id="dsActiveProvider" style="font-weight:700;color:#e2e8f0;margin-top:2px;">--</div>
+              </div>
+              <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(30,41,59,0.85);">
+                <div class="text-muted" style="font-size:11px;">即時行情 API Key 狀態</div>
+                <div id="dsApiKeyStatus" style="font-weight:700;color:#fde68a;margin-top:2px;">未設定（自動回退既有資料來源）</div>
+              </div>
+              <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(30,41,59,0.85);">
+                <div class="text-muted" style="font-size:11px;">聚焦更新機制（免重載全市場大檔）</div>
+                <div id="dsFocusStats" class="mono" style="font-weight:600;color:#7dd3fc;margin-top:2px;">僅更新目前查看／自選標的</div>
+              </div>
+              <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(30,41,59,0.85);">
+                <div class="text-muted" style="font-size:11px;">最後刷新時間</div>
+                <div id="dsLastCheckedAt" class="mono" style="font-weight:600;color:#e2e8f0;margin-top:2px;">--</div>
+              </div>
+            </div>
+            <div id="dsFallbackNote" style="display:none;margin-top:8px;padding:7px 10px;border-radius:7px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:11.5px;"></div>
+          </div>
+
+          <!-- Synchronized Auto-Refresh & Focused Manual Refresh Controls -->
+          <div class="guide-step">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+              <div>
+                <b>自動更新與手動即時刷新控制</b>
+                <div class="text-secondary" style="font-size:12px;">與頂部狀態列即時連動，背景自動刷新僅查詢聚焦／自選清單，極省流量。</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button id="dsAutoToggleBtn" class="btn btn-primary btn-sm" type="button">自動更新：開啟中</button>
+                <select id="dsIntervalSelect" class="select mono" style="height:32px;padding:0 8px;font-size:12px;">
+                  <option value="10000">每 10 秒</option>
+                  <option value="15000">每 15 秒（預設）</option>
+                  <option value="30000">每 30 秒</option>
+                  <option value="0">暫停自動更新</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button id="dsRefreshFocusBtn" class="btn btn-primary btn-sm" type="button">
+                🎯 立即更新自選與重點標的
+              </button>
+              <button id="dsRefreshSnapshotBtn" class="btn btn-ghost btn-sm" type="button">
+                🔄 重載全市場靜態快照
+              </button>
+              <span id="dsManualStatus" class="mono text-secondary" style="font-size:11.5px;"></span>
+            </div>
+          </div>
+
+          <!-- Reserved Commercial Real-Time API Upgrade Guide -->
+          <div class="guide-step" style="border-color:rgba(16,185,129,0.35);">
+            <b>🔌 預留商業即時行情 API 切換介面（無須改程式，填入環境變數即生效）</b>
+            <div class="text-secondary" style="font-size:12px;margin-top:6px;line-height:1.65;">
+              後端統一介面 <code class="mono" style="color:#7dd3fc;">/api/quotes</code> 已內建 Provider 轉接層（<code class="mono">api/_lib/quote-providers.js</code>）。
+              未來若要升級付費即時行情 API，只需在 Vercel 專案設定環境變數並重新部署即可自動切換：
+              <ul style="margin:6px 0 0 18px;padding:0;">
+                <li><b>Fugle 富果即時行情</b>：設定 <code class="mono" style="color:#fcd34d;">MARKET_DATA_PROVIDER=fugle</code> 與 <code class="mono" style="color:#fcd34d;">FUGLE_API_KEY</code>（或 <code class="mono">MARKET_DATA_API_KEY</code>）</li>
+                <li><b>自訂商業／券商 REST API</b>：設定 <code class="mono" style="color:#fcd34d;">MARKET_DATA_PROVIDER=custom</code>、<code class="mono" style="color:#fcd34d;">MARKET_DATA_API_URL</code> 與 <code class="mono" style="color:#fcd34d;">MARKET_DATA_API_KEY</code></li>
+                <li><b>未設定金鑰時</b>：自動安全回退使用既有公開即時行情與定時快照，確保網站全程正常運作不報錯。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Tab 1: Browser Web Notification + Price Alerts -->
-      <div id="nsTabBrowser">
+      <div id="nsTabBrowser" style="display:none;">
         <div class="guide-step" style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div>
             <b>瀏覽器原生桌面推播（Web Notification API）</b>
@@ -1783,6 +1861,6 @@
     </div>
   </div>
 
-  <script src="/assets/app.js?v=20261130-live6"></script>
+  <script src="/assets/app.js?v=20261130-live7"></script>
 </body>
 </html>

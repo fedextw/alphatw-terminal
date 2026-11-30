@@ -53,6 +53,7 @@ const STATE = {
   liveLastSnapshotAt: 0,
   liveLastQuoteAt: "",
   liveSource: "",
+  providerStatus: null,
 
   // Watchlist, Portfolio & Paper Trading (localStorage)
   watchlist: [],
@@ -832,15 +833,117 @@ function applyLiveQuotesPayload(data) {
   evaluateBrowserNotifications();
 }
 
-async function refreshStaticSnapshotSilent() {
-  try {
+/* ---------- Unified Frontend Market Data Layer (MarketDataClient) ---------- */
+const MarketDataClient = {
+  async fetchSnapshots() {
     const ts = Date.now();
     const [sumRes, allRes] = await Promise.all([
       fetch(`/data/market_summary.json?t=${ts}`, { cache: "no-store" }),
       fetch(`/data/all_stocks.json?t=${ts}`, { cache: "no-store" }),
     ]);
-    if (!sumRes.ok) return;
-    const freshSum = await sumRes.json();
+    const summary = sumRes.ok ? await sumRes.json() : null;
+    const all = allRes.ok ? await allRes.json() : null;
+    return { summary, all };
+  },
+
+  async fetchFocusedQuotes({ tse = [], otc = [], scope = "screen", includeGlobal = true, force = false } = {}) {
+    const qs = new URLSearchParams({
+      tse: tse.join(","),
+      otc: otc.join(","),
+      scope,
+      includeGlobal: includeGlobal ? "1" : "0",
+      force: force ? "1" : "0",
+      _t: String(Date.now()),
+    });
+    const resp = await fetch(`/api/quotes?${qs.toString()}`, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || "報價回應為空");
+    return data;
+  },
+
+  async fetchSingleStock(params) {
+    const qs = new URLSearchParams({ ...params, _t: String(Date.now()) });
+    const resp = await fetch(`/api/stock?${qs.toString()}`, { cache: "no-store" });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || "API 讀取失敗");
+    return data;
+  },
+};
+
+function renderProviderStatusUI() {
+  const ps = STATE.providerStatus;
+  const modeBadge = document.getElementById("dsModeBadge");
+  const dhBadge = document.getElementById("dhProviderBadge");
+  const activeEl = document.getElementById("dsActiveProvider");
+  const keyEl = document.getElementById("dsApiKeyStatus");
+  const focusEl = document.getElementById("dsFocusStats");
+  const checkedEl = document.getElementById("dsLastCheckedAt");
+  const fbEl = document.getElementById("dsFallbackNote");
+
+  const mode = ps?.mode || "snapshot_fallback";
+  let badgeText = "既有定時資料／快照";
+  let badgeClass = "badge badge-gold mono";
+  if (mode === "commercial_api") {
+    badgeText = "🟢 已連線即時行情 API";
+    badgeClass = "badge badge-down mono";
+  } else if (mode === "public_live") {
+    badgeText = "🔵 既有公開即時行情／定時快照";
+    badgeClass = "badge badge-accent mono";
+  } else {
+    badgeText = "🟠 既有定時資料／快照（備援）";
+    badgeClass = "badge badge-gold mono";
+  }
+
+  if (modeBadge) {
+    modeBadge.textContent = badgeText;
+    modeBadge.className = badgeClass;
+  }
+  if (dhBadge) {
+    dhBadge.textContent =
+      mode === "commercial_api"
+        ? "已連線即時行情 API"
+        : mode === "public_live"
+        ? "既有公開即時／快照"
+        : "既有定時快照";
+    dhBadge.className = badgeClass;
+  }
+  if (activeEl) {
+    activeEl.textContent = ps?.activeProvider || STATE.liveSource || "既有定時快照（data/*.json）";
+  }
+  if (keyEl) {
+    if (ps?.commercialConnected) {
+      keyEl.textContent = `已設定並連線 ✓（${ps.configuredProvider}）`;
+      keyEl.style.color = "#34d399";
+    } else if (ps?.apiKeyConfigured || ps?.apiUrlConfigured) {
+      keyEl.textContent = "已設定金鑰，目前自動回退既有公開來源";
+      keyEl.style.color = "#fbbf24";
+    } else {
+      keyEl.textContent = "未設定（自動安全回退既有資料來源，不報錯）";
+      keyEl.style.color = "#fde68a";
+    }
+  }
+  if (focusEl) {
+    const watchCnt = (STATE.watchlist || []).length;
+    const ptCnt = (STATE.paperTrades || []).length;
+    focusEl.textContent = `聚焦更新：自選 ${watchCnt} 檔 + 模擬 ${ptCnt} 筆 + 當頁標的（免重載 1.8MB 全站檔）`;
+  }
+  if (checkedEl) {
+    checkedEl.textContent = ps?.lastCheckedAt || STATE.liveLastQuoteAt || STATE.summary?.updatedAt || "--";
+  }
+  if (fbEl) {
+    if (ps?.fallbackReason) {
+      fbEl.style.display = "block";
+      fbEl.textContent = `ℹ️ 回退說明：${ps.fallbackReason}`;
+    } else {
+      fbEl.style.display = "none";
+    }
+  }
+}
+
+async function refreshStaticSnapshotSilent() {
+  try {
+    const { summary: freshSum, all: freshAll } = await MarketDataClient.fetchSnapshots();
     if (freshSum && freshSum.taiex) {
       STATE.summary = freshSum;
       STATE.liveLastSnapshotAt = Date.now();
@@ -849,15 +952,13 @@ async function refreshStaticSnapshotSilent() {
       );
       (freshSum.smartMoneyPicks || []).forEach((s) => STATE.stockMap.set(s.code, s));
     }
-    if (allRes.ok) {
-      const freshAll = await allRes.json();
-      if (freshAll && Array.isArray(freshAll.stocks) && freshAll.stocks.length) {
-        STATE.allStocks = freshAll.stocks;
-        STATE.allLoaded = true;
-        STATE.allStocks.forEach((s) => STATE.stockMap.set(s.code, s));
-      }
+    if (freshAll && Array.isArray(freshAll.stocks) && freshAll.stocks.length) {
+      STATE.allStocks = freshAll.stocks;
+      STATE.allLoaded = true;
+      STATE.allStocks.forEach((s) => STATE.stockMap.set(s.code, s));
     }
     renderDataHealth();
+    renderProviderStatusUI();
   } catch {}
 }
 
@@ -879,12 +980,22 @@ function updateLiveControlsUI() {
   const toggleBtn = document.getElementById("liveToggleBtn");
   const sel = document.getElementById("liveIntervalSelect");
   const cdEl = document.getElementById("liveCountdownBadge");
+  const dsToggleBtn = document.getElementById("dsAutoToggleBtn");
+  const dsSel = document.getElementById("dsIntervalSelect");
+
   if (toggleBtn) {
     toggleBtn.textContent = isOn ? "自動中" : "已暫停";
     toggleBtn.classList.toggle("off", !isOn);
   }
   if (sel && sel.value !== String(STATE.liveIntervalMs)) {
     sel.value = String(STATE.liveIntervalMs);
+  }
+  if (dsToggleBtn) {
+    dsToggleBtn.textContent = isOn ? "自動更新：開啟中" : "自動更新：已暫停";
+    dsToggleBtn.className = isOn ? "btn btn-primary btn-sm" : "btn btn-ghost btn-sm";
+  }
+  if (dsSel && dsSel.value !== String(STATE.liveIntervalMs)) {
+    dsSel.value = String(STATE.liveIntervalMs);
   }
   if (cdEl) {
     cdEl.classList.toggle("paused", !isOn);
@@ -901,33 +1012,70 @@ function updateLiveControlsUI() {
   }
 }
 
+async function refreshFocusedWatchlistOnly() {
+  const statusEl = document.getElementById("dsManualStatus");
+  if (statusEl) statusEl.textContent = "正在僅針對自選／重點標的即時查詢...";
+  const tseSet = new Set();
+  const otcSet = new Set();
+  const addC = (code) => {
+    const c = String(code || "").trim().toUpperCase();
+    if (!/^[0-9A-Z]{4,6}$/.test(c)) return;
+    const st = STATE.stockMap.get(c);
+    if (st && (st.exchange === "上櫃" || st.market === "上櫃")) otcSet.add(c);
+    else tseSet.add(c);
+  };
+  if (STATE.ddCode) addC(STATE.ddCode);
+  (STATE.watchlist || []).forEach(addC);
+  (STATE.paperTrades || []).forEach((t) => addC(t.code));
+  if (tseSet.size + otcSet.size === 0) {
+    ["2330", "2317", "2454", "0050", "00878"].forEach(addC);
+  }
+
+  try {
+    const data = await MarketDataClient.fetchFocusedQuotes({
+      tse: Array.from(tseSet),
+      otc: Array.from(otcSet),
+      scope: "focus",
+      includeGlobal: false,
+      force: true,
+    });
+    if (data.providerStatus) STATE.providerStatus = data.providerStatus;
+    applyLiveQuotesPayload(data);
+    const shortClock = String(data.fetchedAt || "").slice(11, 19);
+    STATE.liveLastQuoteAt = data.fetchedAt || shortClock;
+    STATE.liveSource = data.source || "即時行情";
+    const updEl = document.getElementById("updatedAtText");
+    if (updEl) updEl.textContent = `即時 ${shortClock}`;
+    renderProviderStatusUI();
+    if (statusEl) {
+      statusEl.textContent = `✓ 已更新 ${data.quoteCount || 0} 檔聚焦標的（${shortClock}，未重載全站大檔）`;
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `⚠️ 查詢暫時逾時，已保留快取（${err.message}）`;
+  }
+}
+
 async function refreshLiveQuotes(manual = false) {
   if (STATE.liveFetching) return;
   if (!manual && document.hidden) return;
   STATE.liveFetching = true;
   STATE.liveLastFetchTs = Date.now();
-  setLiveStatusUI("syncing", "同步中...", "正在向 /api/quotes 取得最新即時報價...");
+  setLiveStatusUI("syncing", "同步中...", "正在透過統一介面 /api/quotes 取得聚焦即時報價...");
   updateLiveControlsUI();
 
   const prevTaiex = Number(STATE.summary?.taiex?.price || 0);
 
   try {
-    if (manual && Date.now() - STATE.liveLastSnapshotAt > 30000) {
-      await refreshStaticSnapshotSilent();
-    }
     const { tse, otc } = collectPriorityLiveCodes();
-    const qs = new URLSearchParams({
-      tse: tse.join(","),
-      otc: otc.join(","),
-      includeGlobal: "1",
-      force: manual ? "1" : "0",
-      _t: String(Date.now()),
+    const data = await MarketDataClient.fetchFocusedQuotes({
+      tse,
+      otc,
+      scope: STATE.currentView === "portfolio" || STATE.currentView === "deepdive" ? "focus" : "screen",
+      includeGlobal: true,
+      force: manual,
     });
-    const resp = await fetch(`/api/quotes?${qs.toString()}`, { cache: "no-store" });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const data = await resp.json();
-    if (!data.ok) throw new Error(data.error || "報價回應為空");
 
+    if (data.providerStatus) STATE.providerStatus = data.providerStatus;
     applyLiveQuotesPayload(data);
     const shortClock = String(data.fetchedAt || "").slice(11, 19) || new Date().toTimeString().slice(0, 8);
     STATE.liveLastQuoteAt = data.fetchedAt || shortClock;
@@ -945,22 +1093,34 @@ async function refreshLiveQuotes(manual = false) {
     }
     flashElement(document.getElementById("liveRefreshStatus"), "pulse");
 
+    const isComm = data.providerStatus?.mode === "commercial_api";
     const mode = data.fallback ? "fallback" : "live";
     const modeLabel = data.fallback
       ? `快取 ${shortClock}`
+      : isComm
+      ? `API ${shortClock}`
       : data.misLive
       ? `即時 ${shortClock}`
       : `報價 ${shortClock}`;
     const marketNote = data.isMarketOpen ? "盤中即時" : "非交易時段（收盤／全球最新）";
-    const tip = `最後刷新：${data.fetchedAt}\n狀態：${marketNote}\n來源：${data.source}\n已同步個股：${data.quoteCount || 0} 檔${data.fromCache ? "（伺服器保護快取）" : ""}`;
+    const tip = `最後刷新：${data.fetchedAt}\n通道：${data.providerStatus?.label || data.source}\n狀態：${marketNote}\n已同步聚焦個股：${data.quoteCount || 0} 檔（免重載全市場大檔）`;
     setLiveStatusUI(mode, modeLabel, tip);
+    renderProviderStatusUI();
   } catch (err) {
     console.warn("[LiveRefresh] fallback to cached snapshot:", err.message);
+    STATE.providerStatus = {
+      ...(STATE.providerStatus || {}),
+      mode: "snapshot_fallback",
+      label: "既有定時資料／快照（備援）",
+      fallbackReason: err.message,
+      lastCheckedAt: STATE.summary?.updatedAt || "--",
+    };
     setLiveStatusUI(
       "fallback",
       "快取備援",
       `即時端點暫時無法連線（${err.message}），已保留最新快取資料不中斷。`
     );
+    renderProviderStatusUI();
   } finally {
     STATE.liveFetching = false;
     if (STATE.liveIntervalMs > 0) {
@@ -2263,7 +2423,7 @@ async function openStockDeepDive(code) {
   banner.innerHTML = `<div class="mono text-accent">正在即時向雲端 API 抓取 ${escapeHtml(base.code)} ${escapeHtml(base.name)} 近 6 個月日 K 線與量化技術指標...</div>`;
 
   try {
-    const qs = new URLSearchParams({
+    const data = await MarketDataClient.fetchSingleStock({
       code: base.code,
       market: base.market || "上市",
       exchange: base.exchange || base.market || "上市",
@@ -2271,11 +2431,7 @@ async function openStockDeepDive(code) {
       pb: String(base.pb || 0),
       yield: String(base.yield || 0),
       revYoY: String(base.revYoY || 0),
-      _t: String(Date.now()),
     });
-    const resp = await fetch(`/api/stock?${qs.toString()}`, { cache: "no-store" });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || "API 讀取失敗");
 
     // Propagate live Deep Dive price back into the unified stock store so all views stay 100% consistent
     syncStockQuoteEverywhere(base.code, {
@@ -4783,9 +4939,11 @@ function bindGlobalEvents() {
     pwaBtn.style.display = "none";
   });
 
-  // Notification Settings Modal
+  // Notification & Market Data Source Settings Modal
   const nsModal = document.getElementById("notifSettingsModal");
   document.getElementById("openNotifSettingsBtn").addEventListener("click", () => {
+    renderProviderStatusUI();
+    updateLiveControlsUI();
     updateWebNotifStatusUI();
     renderPriceAlertsList();
     loadSavedTgTestCreds();
@@ -4808,10 +4966,54 @@ function bindGlobalEvents() {
       document.querySelectorAll("#notifSettingsTabs .seg-tab").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       const tab = btn.dataset.nstab;
+      const dsTab = document.getElementById("nsTabDatasource");
+      if (dsTab) dsTab.style.display = tab === "datasource" ? "block" : "none";
       document.getElementById("nsTabBrowser").style.display = tab === "browser" ? "block" : "none";
       document.getElementById("nsTabMobile").style.display = tab === "mobile" ? "block" : "none";
+      if (tab === "datasource") {
+        renderProviderStatusUI();
+        updateLiveControlsUI();
+      }
     });
   });
+  const dsToggleBtn = document.getElementById("dsAutoToggleBtn");
+  if (dsToggleBtn) {
+    dsToggleBtn.addEventListener("click", () => {
+      if (STATE.liveIntervalMs > 0) {
+        STATE.liveLastActiveIntervalMs = STATE.liveIntervalMs;
+        STATE.liveIntervalMs = 0;
+      } else {
+        STATE.liveIntervalMs = STATE.liveLastActiveIntervalMs || 15000;
+      }
+      localStorage.setItem(STORAGE_LIVE_INTERVAL, String(STATE.liveIntervalMs));
+      scheduleLiveRefresh();
+      if (STATE.liveIntervalMs > 0) refreshLiveQuotes(true);
+    });
+  }
+  const dsSel = document.getElementById("dsIntervalSelect");
+  if (dsSel) {
+    dsSel.addEventListener("change", (e) => {
+      STATE.liveIntervalMs = Number(e.target.value) || 0;
+      if (STATE.liveIntervalMs > 0) STATE.liveLastActiveIntervalMs = STATE.liveIntervalMs;
+      localStorage.setItem(STORAGE_LIVE_INTERVAL, String(STATE.liveIntervalMs));
+      scheduleLiveRefresh();
+      if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
+    });
+  }
+  const dsFocusBtn = document.getElementById("dsRefreshFocusBtn");
+  if (dsFocusBtn) {
+    dsFocusBtn.addEventListener("click", refreshFocusedWatchlistOnly);
+  }
+  const dsSnapBtn = document.getElementById("dsRefreshSnapshotBtn");
+  if (dsSnapBtn) {
+    dsSnapBtn.addEventListener("click", async () => {
+      const stEl = document.getElementById("dsManualStatus");
+      if (stEl) stEl.textContent = "正在重載全市場靜態快照...";
+      await refreshStaticSnapshotSilent();
+      await refreshLiveQuotes(true);
+      if (stEl) stEl.textContent = `✓ 全市場快照與即時報價已同步（${STATE.summary?.updatedAt || ""}）`;
+    });
+  }
   document.getElementById("notifSoundToggle").addEventListener("change", (e) => {
     STATE.notifSound = e.target.checked;
     localStorage.setItem(STORAGE_SOUND, String(STATE.notifSound));
