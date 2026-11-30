@@ -49,7 +49,7 @@ const twQuoteCache = new Map(); // key -> { ts, data }
 let lastGoodGlobal = { ts: 0, data: null };
 let staticLookupCache = null;
 
-const TW_CACHE_TTL_MS = 6000;
+const TW_CACHE_TTL_MS = 4000;
 const GLOBAL_CACHE_TTL_MS = 20000;
 
 function round2(n) {
@@ -124,12 +124,12 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 4500) {
   }
 }
 
-async function fetchTwseMisBatch(exChannels) {
+async function fetchTwseMisBatch(exChannels, timeoutMs = 3800) {
   if (!exChannels.length) return [];
   const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(
     exChannels.join("|")
   )}&json=1&delay=0&_=${Date.now()}`;
-  const resp = await fetchWithTimeout(url, { headers: HTTP_HEADERS }, 6500);
+  const resp = await fetchWithTimeout(url, { headers: HTTP_HEADERS }, timeoutMs);
   if (!resp.ok) throw new Error(`TWSE MIS HTTP ${resp.status}`);
   const json = await resp.json();
   return Array.isArray(json?.msgArray) ? json.msgArray : [];
@@ -428,6 +428,7 @@ module.exports = async function handler(req, res) {
     return res.status(200).end();
   }
 
+  const startMs = Date.now();
   const fetchedAt = getTaiwanNowString();
   const providerCfg = getProviderConfig();
   const { tseCodes, otcCodes, scope, includeGlobal, force } = parseRequestedCodes(req);
@@ -456,6 +457,7 @@ module.exports = async function handler(req, res) {
       let commercialOk = false;
       let commercialError = null;
       let fallback = false;
+      let dataStatus = "realtime";
 
       // Tier 0: Configured Commercial Real-Time API Provider (Fugle / Custom REST) when env API key is present
       if (providerCfg.hasCommercialProvider && allCodes.length > 0) {
@@ -463,6 +465,7 @@ module.exports = async function handler(req, res) {
         if (comm.ok) {
           commercialOk = true;
           source = comm.providerName;
+          dataStatus = "realtime";
           if (comm.taiex) taiex = comm.taiex;
           Object.assign(quotes, comm.quotes);
         } else if (comm.attempted && comm.error) {
@@ -471,7 +474,8 @@ module.exports = async function handler(req, res) {
         }
       }
 
-      // Tier 1: Free Official TWSE MIS Real-Time API (runs when no commercial API or to fill remaining symbols)
+      // Tier 1: Free Official TWSE MIS Real-Time API (per-batch isolated try/catch + 6.5s total budget)
+      // Preserves Batch 1 (TAIEX + priority stocks) even if Batch 2 times out, preventing Vercel 10s 504 errors!
       const missingTse = tseCodes.filter((c) => !quotes[c]);
       const missingOtc = otcCodes.filter((c) => !quotes[c]);
       if (!commercialOk || !taiex || missingTse.length > 0 || missingOtc.length > 0) {
@@ -481,37 +485,50 @@ module.exports = async function handler(req, res) {
         missingTse.forEach((c) => channels.push(`tse_${c}.tw`));
         missingOtc.forEach((c) => channels.push(`otc_${c}.tw`));
 
-        try {
-          const capped = channels.slice(0, 62);
-          const chunks = [];
-          for (let i = 0; i < capped.length; i += 31) {
-            chunks.push(capped.slice(i, i + 31));
+        const capped = channels.slice(0, 60);
+        const chunks = [];
+        for (let i = 0; i < capped.length; i += 30) {
+          chunks.push(capped.slice(i, i + 30));
+        }
+
+        const allRows = [];
+        for (let idx = 0; idx < chunks.length; idx++) {
+          // Respect hard serverless budget so we never risk a 10s Vercel timeout
+          if (idx > 0 && Date.now() - startMs > 4200) {
+            console.warn("[/api/quotes] Skipping MIS batch 2 to stay well under serverless timeout budget");
+            break;
           }
-          const allRows = [];
-          for (let idx = 0; idx < chunks.length; idx++) {
-            const rows = await fetchTwseMisBatch(chunks[idx]);
+          try {
+            const batchTimeout = idx === 0 ? 3800 : 3000;
+            const rows = await fetchTwseMisBatch(chunks[idx], batchTimeout);
             allRows.push(...rows);
-            if (idx < chunks.length - 1) {
-              await new Promise((r) => setTimeout(r, 150));
+            if (idx < chunks.length - 1 && Date.now() - startMs < 3800) {
+              await new Promise((r) => setTimeout(r, 120));
             }
+          } catch (err) {
+            console.warn(`[/api/quotes] TWSE MIS batch ${idx + 1} failed (${err.message})`);
+            // Do NOT abort Batch 1 results if Batch 2 fails
           }
-          for (const raw of allRows) {
-            const parsed = parseMisRow(raw, fetchedAt);
-            if (!parsed) continue;
-            if (parsed.code === "t00" && !taiex) taiex = parsed;
-            else if (parsed.code === "o00") otcIndex = parsed;
-            else if (!quotes[parsed.code]) quotes[parsed.code] = parsed;
-          }
-          misOk = Boolean(taiex || Object.keys(quotes).length > 0);
-        } catch (err) {
-          console.warn("[/api/quotes] TWSE MIS unavailable, attempting Yahoo fallback:", err.message);
+        }
+
+        for (const raw of allRows) {
+          const parsed = parseMisRow(raw, fetchedAt);
+          if (!parsed) continue;
+          if (parsed.code === "t00" && !taiex) taiex = parsed;
+          else if (parsed.code === "o00") otcIndex = parsed;
+          else if (!quotes[parsed.code]) quotes[parsed.code] = parsed;
+        }
+        misOk = Boolean(taiex || Object.keys(quotes).length > 0);
+        if (misOk && !commercialOk) {
+          dataStatus = "realtime";
         }
       }
 
-      // Tier 2: Yahoo Finance fallback if both commercial & MIS failed
+      // Tier 2: Yahoo Finance delayed fallback ONLY if both commercial & MIS failed completely
       if (!commercialOk && !misOk) {
-        source = "Yahoo Finance 備援行情";
+        source = "Yahoo Finance 延遲備援（非即時）";
         fallback = true;
+        dataStatus = "delayed_fallback";
         const yfTaiex = await fetchYahooQuote("^TWII").catch(() => null);
         if (yfTaiex) {
           taiex = { code: "t00", name: "加權指數", ...yfTaiex, updatedAt: fetchedAt, quoteType: "yahoo" };
@@ -529,18 +546,20 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      // Tier 3: Graceful cache fallback if all external APIs timed out (never error-break UI)
+      // Tier 3: Honest cache fallback if all external APIs timed out (never silently claims realtime!)
       if (!taiex && Object.keys(quotes).length === 0) {
+        dataStatus = "cache_fallback";
         if (prevHit?.data) {
-          twResult = { ...prevHit.data, fallback: true, commercialError, source: "既有快取備援" };
+          twResult = { ...prevHit.data, fallback: true, dataStatus, commercialError, source: "既有記憶體快取備援（外部逾時）" };
           fromCache = true;
         } else {
           twResult = buildStaticFallbackTw(tseCodes, otcCodes);
+          twResult.dataStatus = dataStatus;
           twResult.commercialError = commercialError;
           fromCache = true;
         }
       } else {
-        twResult = { taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback };
+        twResult = { taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus };
         if (twQuoteCache.size > 40) twQuoteCache.clear();
         twQuoteCache.set(cacheKey, { ts: now, data: twResult });
       }
@@ -548,12 +567,19 @@ module.exports = async function handler(req, res) {
 
     const globalData = await globalPromise;
     const providerStatus = buildProviderStatus(providerCfg, twResult, scope, fetchedAt);
+    const quoteTime =
+      twResult.taiex?.time ||
+      Object.values(twResult.quotes || {}).find((q) => q && q.time)?.time ||
+      fetchedAt.slice(11, 19);
 
     return res.status(200).json({
       ok: true,
       fetchedAt,
+      quoteTime,
       timestamp: Date.now(),
+      latencyMs: Date.now() - startMs,
       scope,
+      dataStatus: twResult.dataStatus || (twResult.fallback ? "cache_fallback" : "realtime"),
       isMarketOpen: isTaiwanMarketOpenNow(),
       fromCache,
       fallback: Boolean(twResult.fallback),
@@ -576,8 +602,11 @@ module.exports = async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       fetchedAt,
+      quoteTime: fb.taiex?.time || "--",
       timestamp: Date.now(),
+      latencyMs: Date.now() - startMs,
       scope,
+      dataStatus: "cache_fallback",
       isMarketOpen: isTaiwanMarketOpenNow(),
       fromCache: true,
       fallback: true,

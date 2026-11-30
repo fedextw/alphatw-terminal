@@ -33,6 +33,8 @@ const STATE = {
   ddTfCache: {},
   ddData: null,
   ddChart: null,
+  ddCandleSeries: null,
+  ddShowLegend: null,
   ddSeries: {},
   ddRadarChart: null,
 
@@ -57,6 +59,7 @@ const STATE = {
   liveLastSnapshotAt: 0,
   liveLastQuoteAt: "",
   liveSource: "",
+  liveRetryCount: 0,
   providerStatus: null,
 
   // Watchlist, Portfolio & Paper Trading (localStorage)
@@ -558,7 +561,10 @@ function triggerViewLiveSync() {
 function collectPriorityLiveCodes() {
   const tseSet = new Set();
   const otcSet = new Set();
-  const totalCap = 60; // Up to 2 sequential TWSE MIS batches (31/batch) covering full active screen
+  // Keep Dashboard/Portfolio/DeepDive within 1 blazing-fast TWSE MIS batch (<=28 codes, ~1.2-2.2s);
+  // expand to 56 codes only on dense table views (screener/alpha/smartmoney/dividend)
+  const denseViews = new Set(["screener", "alpha", "smartmoney", "dividend"]);
+  const totalCap = denseViews.has(STATE.currentView) ? 56 : 28;
   const addCode = (code) => {
     if (!code || tseSet.size + otcSet.size >= totalCap) return;
     const c = String(code).trim().toUpperCase();
@@ -825,10 +831,43 @@ function applyLiveQuotesPayload(data) {
     if (pEl) {
       pEl.textContent = fmtPrice(q.price);
       pEl.className = `mono ${chgClass(q.changePct)}`;
+      flashElement(pEl, q.changePct > 0 ? "up" : q.changePct < 0 ? "down" : "pulse");
     }
     if (cEl) {
       cEl.textContent = `${fmtSignedNum(q.change, 2)} (${fmtSignedPct(q.changePct)})`;
       cEl.className = `mono ${chgClass(q.changePct)}`;
+    }
+    // Live-patch Deep Dive daily candlestick bar if currently viewing 1d
+    const dStr = String(q.date || "");
+    if (STATE.ddTf === "1d" && STATE.ddCandleSeries && dStr.length === 8 && STATE.ddData?.candles?.length) {
+      const isoDate = `${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}`;
+      const candles = STATE.ddData.candles;
+      const lastC = candles[candles.length - 1];
+      const liveBar = {
+        time: isoDate,
+        open: q.open || lastC.open || q.price,
+        high: Math.max(q.high || q.price, lastC.time === isoDate ? lastC.high : q.price, q.price),
+        low: Math.min(q.low || q.price, lastC.time === isoDate ? lastC.low : q.price, q.price),
+        close: q.price,
+        volume: q.volLots > 0 ? q.volLots * 1000 : lastC.volume || 0,
+        ma5: lastC.ma5,
+        ma20: lastC.ma20,
+        ma60: lastC.ma60,
+      };
+      if (isoDate > lastC.time) candles.push(liveBar);
+      else if (isoDate === lastC.time) Object.assign(lastC, liveBar);
+      try {
+        STATE.ddCandleSeries.update({
+          time: liveBar.time,
+          open: liveBar.open,
+          high: liveBar.high,
+          low: liveBar.low,
+          close: liveBar.close,
+        });
+        if (typeof STATE.ddShowLegend === "function") {
+          STATE.ddShowLegend(candles[candles.length - 1]);
+        }
+      } catch {}
     }
   }
 
@@ -837,13 +876,28 @@ function applyLiveQuotesPayload(data) {
   evaluateBrowserNotifications();
 }
 
-/* ---------- Unified Frontend Market Data Layer (MarketDataClient) ---------- */
+/* ---------- AbortController Timeout Helper & Unified MarketDataClient ---------- */
+async function fetchWithAbort(url, opts = {}, timeoutMs = 8500) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...opts, cache: "no-store", signal: ctrl.signal });
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error(`請求逾時 (${Math.round(timeoutMs / 1000)}秒)`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const MarketDataClient = {
   async fetchSnapshots() {
     const ts = Date.now();
     const [sumRes, allRes] = await Promise.all([
-      fetch(`/data/market_summary.json?t=${ts}`, { cache: "no-store" }),
-      fetch(`/data/all_stocks.json?t=${ts}`, { cache: "no-store" }),
+      fetchWithAbort(`/data/market_summary.json?t=${ts}`, {}, 10000),
+      fetchWithAbort(`/data/all_stocks.json?t=${ts}`, {}, 10000),
     ]);
     const summary = sumRes.ok ? await sumRes.json() : null;
     const all = allRes.ok ? await allRes.json() : null;
@@ -859,7 +913,7 @@ const MarketDataClient = {
       force: force ? "1" : "0",
       _t: String(Date.now()),
     });
-    const resp = await fetch(`/api/quotes?${qs.toString()}`, { cache: "no-store" });
+    const resp = await fetchWithAbort(`/api/quotes?${qs.toString()}`, {}, 8000);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     if (!data.ok) throw new Error(data.error || "報價回應為空");
@@ -868,7 +922,7 @@ const MarketDataClient = {
 
   async fetchSingleStock(params) {
     const qs = new URLSearchParams({ ...params, _t: String(Date.now()) });
-    const resp = await fetch(`/api/stock?${qs.toString()}`, { cache: "no-store" });
+    const resp = await fetchWithAbort(`/api/stock?${qs.toString()}`, {}, 10000);
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || "API 讀取失敗");
     return data;
@@ -1086,7 +1140,15 @@ async function refreshLiveQuotes(manual = false) {
     STATE.liveSource = data.source || "即時行情";
 
     const updEl = document.getElementById("updatedAtText");
-    if (updEl) updEl.textContent = `即時 ${shortClock}`;
+    const ds = data.dataStatus || (data.fallback ? "cache_fallback" : "realtime");
+    if (updEl) {
+      updEl.textContent =
+        ds === "realtime"
+          ? `即時 ${shortClock}`
+          : ds === "delayed_fallback"
+          ? `延遲備援 ${shortClock}`
+          : `快取 ${shortClock}`;
+    }
 
     // Subtle visual tick confirmation so user sees live movement without refreshing
     const newTaiex = Number(data.taiex?.price || 0);
@@ -1097,38 +1159,50 @@ async function refreshLiveQuotes(manual = false) {
     }
     flashElement(document.getElementById("liveRefreshStatus"), "pulse");
 
+    STATE.liveRetryCount = 0;
     const isComm = data.providerStatus?.mode === "commercial_api";
-    const mode = data.fallback ? "fallback" : "live";
-    const modeLabel = data.fallback
-      ? `快取 ${shortClock}`
-      : isComm
-      ? `API ${shortClock}`
-      : data.misLive
-      ? `即時 ${shortClock}`
-      : `報價 ${shortClock}`;
-    const marketNote = data.isMarketOpen ? "盤中即時" : "非交易時段（收盤／全球最新）";
-    const tip = `最後刷新：${data.fetchedAt}\n通道：${data.providerStatus?.label || data.source}\n狀態：${marketNote}\n已同步聚焦個股：${data.quoteCount || 0} 檔（免重載全市場大檔）`;
+    const mode = ds === "realtime" ? "live" : "fallback";
+    const modeLabel =
+      ds === "cache_fallback"
+        ? `快取 ${shortClock}`
+        : ds === "delayed_fallback"
+        ? `延遲 ${shortClock}`
+        : isComm
+        ? `API ${shortClock}`
+        : `即時 ${shortClock}`;
+    const marketNote = data.isMarketOpen ? "盤中交易中" : "非交易時段（最新收盤／全球）";
+    const tip =
+      `抓取時間：${data.fetchedAt}` +
+      `\n成交時間：${data.quoteTime || "--"}（回應 ${data.latencyMs || 0}ms）` +
+      `\n資料來源：${data.source}` +
+      `\n狀態：${marketNote} · 已同步 ${data.quoteCount || 0} 檔`;
     setLiveStatusUI(mode, modeLabel, tip);
     renderProviderStatusUI();
   } catch (err) {
     console.warn("[LiveRefresh] fallback to cached snapshot:", err.message);
+    STATE.liveRetryCount = (STATE.liveRetryCount || 0) + 1;
+    const willFastRetry = STATE.liveIntervalMs > 0 && STATE.liveRetryCount <= 2;
     STATE.providerStatus = {
       ...(STATE.providerStatus || {}),
       mode: "snapshot_fallback",
       label: "既有定時資料／快照（備援）",
-      fallbackReason: err.message,
+      fallbackReason: `${err.message}${willFastRetry ? "（4 秒後自動重試）" : ""}`,
       lastCheckedAt: STATE.summary?.updatedAt || "--",
     };
     setLiveStatusUI(
       "fallback",
-      "快取備援",
-      `即時端點暫時無法連線（${err.message}），已保留最新快取資料不中斷。`
+      willFastRetry ? "逾時重試中" : "快取備援",
+      `即時端點暫時無法連線（${err.message}），已保留既有快取資料不中斷。`
     );
     renderProviderStatusUI();
   } finally {
     STATE.liveFetching = false;
     if (STATE.liveIntervalMs > 0) {
-      STATE.liveNextAt = Date.now() + STATE.liveIntervalMs;
+      const delayMs =
+        STATE.liveRetryCount > 0 && STATE.liveRetryCount <= 2
+          ? 4000
+          : STATE.liveIntervalMs;
+      STATE.liveNextAt = Date.now() + delayMs;
     }
     updateLiveControlsUI();
   }
@@ -1154,9 +1228,13 @@ function scheduleLiveRefresh() {
   STATE.liveNextAt = Date.now() + ms;
   updateLiveControlsUI();
 
-  // 1-second countdown heartbeat that drives auto-refresh cleanly without drift
+  // 1-second countdown heartbeat + 12s anti-freeze watchdog so polling can never stall
   STATE.liveCountdownTimer = setInterval(() => {
     if (STATE.liveIntervalMs <= 0) return;
+    if (STATE.liveFetching && Date.now() - STATE.liveLastFetchTs > 12000) {
+      console.warn("[LiveRefresh] watchdog unlocked stalled fetch flag");
+      STATE.liveFetching = false;
+    }
     if (!document.hidden && !STATE.liveFetching && Date.now() >= STATE.liveNextAt) {
       STATE.liveNextAt = Date.now() + STATE.liveIntervalMs;
       refreshLiveQuotes(false);
@@ -2922,6 +3000,8 @@ function renderDeepDiveChart(candles, opts = {}) {
 
   chart.timeScale().fitContent();
   STATE.ddChart = chart;
+  STATE.ddCandleSeries = candleSeries;
+  STATE.ddShowLegend = showLegend;
 
   new ResizeObserver(() => {
     if (STATE.ddChart && box.clientWidth > 0) {
