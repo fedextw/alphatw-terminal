@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261130-live10" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261201-idx11" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -222,8 +222,34 @@
           </div>
         </div>
 
-        <!-- 8 Global Macro Cards -->
+        <!-- Independent Global & Foreign Indices Status + Control Bar -->
+        <div class="indices-bar" id="globalIndicesBar">
+          <div class="indices-bar-left">
+            <span style="font-weight:700;color:#e2e8f0;">🌍 國外大盤與全球總經指標</span>
+            <span class="badge badge-accent mono" style="font-size:10px;">獨立高頻 /api/indices</span>
+            <span class="live-dot" id="idxStatusDot"></span>
+            <span id="idxStatusText" class="mono" style="font-size:11.5px;color:#34d399;font-weight:700;">同步最新指數中...</span>
+          </div>
+          <div class="indices-bar-right">
+            <span id="idxCountdownBadge" class="mono live-countdown-badge" title="距離下次獨立更新國外大盤指數倒數">15s</span>
+            <button id="idxToggleBtn" class="live-toggle-btn" type="button" title="開啟或暫停國外大盤指數獨立自動刷新">自動中</button>
+            <select id="idxIntervalSelect" class="live-select mono" aria-label="國外大盤指數更新頻率">
+              <option value="10000">10秒</option>
+              <option value="15000" selected>15秒</option>
+              <option value="30000">30秒</option>
+              <option value="0">暫停</option>
+            </select>
+            <button id="idxRefreshNowBtn" class="live-refresh-btn" type="button" title="立即獨立刷新國外與亞歐大盤指數">
+              <i data-lucide="refresh-cw" style="width:13px;height:13px;"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- 8 Global Macro Cards (US + VIX + USD + Gold + Oil) -->
         <div id="globalMacroGrid" class="macro-grid"></div>
+
+        <!-- 5 Major Asia & Europe Indices Strip (Nikkei, KOSPI, HSI, DAX, FTSE) -->
+        <div id="asiaEuropeStrip" class="asia-eu-grid"></div>
 
         <!-- Market Regime & Suggested Equity Exposure Bar -->
         <div id="dashRegimeBanner" class="card" style="margin-bottom:16px;padding:13px 16px;border-color:rgba(56,189,248,0.34);background:linear-gradient(90deg,rgba(14,27,54,0.88),rgba(13,21,38,0.82));">
@@ -1911,6 +1937,6 @@
     </div>
   </div>
 
-  <script src="/assets/app.js?v=20261130-live10"></script>
+  <script src="/assets/app.js?v=20261201-idx11"></script>
 </body>
 </html>

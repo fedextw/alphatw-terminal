@@ -1535,6 +1535,55 @@ table.data-table tbody tr:hover {
 .tf-status-pill.warn {
   color: #fde68a;
 }
+
+/* Independent Global & Foreign Indices Control Bar + Asia/Europe Strip */
+.indices-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: rgba(11, 18, 34, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-size: 12px;
+}
+.indices-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.indices-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.asia-eu-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: -6px;
+  margin-bottom: 14px;
+}
+.asia-eu-card {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(12, 19, 36, 0.78);
+  border: 1px solid rgba(30, 41, 59, 0.85);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+@media (max-width: 1100px) {
+  .asia-eu-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .asia-eu-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .live-select {
   background: rgba(30, 41, 59, 0.85);
   border: 1px solid rgba(71, 85, 105, 0.7);

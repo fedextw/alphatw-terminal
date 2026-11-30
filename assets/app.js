@@ -63,6 +63,18 @@ const STATE = {
   liveRetryCount: 0,
   providerStatus: null,
 
+  // Independent Global & Foreign Indices Engine (/api/indices)
+  asiaEuropeMarkets: [],
+  idxIntervalMs: 15000,
+  idxLastActiveIntervalMs: 15000,
+  idxTimer: null,
+  idxNextAt: 0,
+  idxLastFetchTs: 0,
+  idxFetching: false,
+  idxRetryCount: 0,
+  idxLastFetchedAt: "",
+  idxDataStatus: "init",
+
   // Watchlist, Portfolio & Paper Trading (localStorage)
   watchlist: [],
   weights: {},
@@ -103,6 +115,7 @@ const STORAGE_LAST_NOTIF = "alphatw_last_notif_sig_v1";
 const STORAGE_LARGE_FONT = "alphatw_large_font_v1";
 const STORAGE_TG_TEST = "alphatw_tg_test_creds_v1";
 const STORAGE_LIVE_INTERVAL = "alphatw_live_interval_v1";
+const STORAGE_IDX_INTERVAL = "alphatw_idx_interval_v1";
 
 function renderRiskBadges(flags) {
   if (!Array.isArray(flags) || !flags.length) return "";
@@ -326,6 +339,7 @@ async function bootstrap() {
     renderDividendView();
     renderPriceAlertsList();
 
+    initGlobalIndicesEngine();
     initLiveRefreshEngine();
     loadAllStocks();
   } catch (err) {
@@ -440,6 +454,15 @@ function renderHeaderAndTicker() {
   (s.globalMarkets || []).forEach((g) => {
     items.push({
       key: `G:${g.symbol}`,
+      name: g.name,
+      price: fmtNum(g.price, 2),
+      pct: g.changePct,
+      onClick: "switchView('dashboard')",
+    });
+  });
+  (STATE.asiaEuropeMarkets || []).forEach((g) => {
+    items.push({
+      key: `AE:${g.symbol}`,
       name: g.name,
       price: fmtNum(g.price, 2),
       pct: g.changePct,
@@ -653,6 +676,9 @@ function patchLiveTickerDOM() {
   }
   (s.globalMarkets || []).forEach((g) => {
     updateKey(`G:${g.symbol}`, fmtNum(g.price, 2), g.changePct);
+  });
+  (STATE.asiaEuropeMarkets || []).forEach((g) => {
+    updateKey(`AE:${g.symbol}`, fmtNum(g.price, 2), g.changePct);
   });
   (s.picks?.alphaBuy || []).slice(0, 8).forEach((st) => {
     updateKey(`S:${st.code}`, fmtPrice(st.price), st.changePct);
@@ -942,6 +968,19 @@ const MarketDataClient = {
     if (!resp.ok) throw new Error(data.error || "API 讀取失敗");
     return data;
   },
+
+  async fetchGlobalIndices({ force = false, includeLeaders = true } = {}) {
+    const qs = new URLSearchParams({
+      includeLeaders: includeLeaders ? "1" : "0",
+      force: force ? "1" : "0",
+      _t: String(Date.now()),
+    });
+    const resp = await fetchWithAbort(`/api/indices?${qs.toString()}`, {}, 7500);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || "國外指數回應為空");
+    return data;
+  },
 };
 
 function renderProviderStatusUI() {
@@ -1144,7 +1183,7 @@ async function refreshLiveQuotes(manual = false) {
       tse,
       otc,
       scope: STATE.currentView === "portfolio" || STATE.currentView === "deepdive" ? "focus" : "screen",
-      includeGlobal: true,
+      includeGlobal: STATE.idxIntervalMs <= 0,
       force: manual,
     });
 
@@ -1323,6 +1362,301 @@ function initLiveRefreshEngine() {
     await refreshStaticSnapshotSilent();
     if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
   }, 5 * 60 * 1000);
+}
+
+/* ---------- Independent Global & Foreign Indices Engine (/api/indices) ---------- */
+function setGlobalIndicesStatusUI(mode, text, tooltip) {
+  const dot = document.getElementById("idxStatusDot");
+  const txt = document.getElementById("idxStatusText");
+  const btn = document.getElementById("idxRefreshNowBtn");
+  const bar = document.getElementById("globalIndicesBar");
+  if (dot) {
+    dot.classList.remove("syncing", "fallback", "paused");
+    if (mode === "syncing") dot.classList.add("syncing");
+    else if (mode === "fallback") dot.classList.add("fallback");
+    else if (mode === "paused") dot.classList.add("paused");
+  }
+  if (txt) {
+    txt.textContent = text;
+    txt.style.color =
+      mode === "live"
+        ? "#34d399"
+        : mode === "syncing"
+        ? "#7dd3fc"
+        : mode === "fallback"
+        ? "#fbbf24"
+        : "#94a3b8";
+  }
+  if (btn) btn.classList.toggle("spinning", mode === "syncing");
+  if (bar && tooltip) bar.title = tooltip;
+}
+
+function updateGlobalIndicesControlsUI() {
+  const isOn = Number(STATE.idxIntervalMs) > 0;
+  const toggleBtn = document.getElementById("idxToggleBtn");
+  const sel = document.getElementById("idxIntervalSelect");
+  const cdEl = document.getElementById("idxCountdownBadge");
+  if (toggleBtn) {
+    toggleBtn.textContent = isOn ? "自動中" : "已暫停";
+    toggleBtn.classList.toggle("off", !isOn);
+  }
+  if (sel && sel.value !== String(STATE.idxIntervalMs)) {
+    sel.value = String(STATE.idxIntervalMs);
+  }
+  if (cdEl) {
+    cdEl.classList.toggle("paused", !isOn);
+    if (!isOn) cdEl.textContent = "手動";
+    else if (STATE.idxFetching) cdEl.textContent = "同步";
+    else if (document.hidden) cdEl.textContent = "待命";
+    else cdEl.textContent = `${Math.max(1, Math.ceil((STATE.idxNextAt - Date.now()) / 1000))}s`;
+  }
+}
+
+function renderGlobalMacroCards(markets, prevMap = new Map()) {
+  const macroEl = document.getElementById("globalMacroGrid");
+  if (!macroEl || !Array.isArray(markets) || !markets.length) return;
+  macroEl.innerHTML = markets
+    .map((g) => {
+      const prevP = prevMap.get(g.symbol);
+      const flashCls =
+        prevP != null && prevP !== g.price ? (g.price > prevP ? "tick-flash-up" : "tick-flash-down") : "";
+      const fbBadge = g.fromFallback
+        ? `<span style="font-size:9.5px;color:#fbbf24;margin-left:4px;">備援</span>`
+        : "";
+      return `
+      <div class="macro-card">
+        <div class="macro-top">
+          <span>${escapeHtml(g.name)}${fbBadge}</span>
+          <span class="macro-group">${escapeHtml(g.group)}</span>
+        </div>
+        <div class="macro-price mono ${flashCls}">${fmtNum(g.price, 2)}</div>
+        <div class="macro-chg mono ${chgClass(g.changePct)}">
+          ${fmtSignedNum(g.change, 2)} (${fmtSignedPct(g.changePct)})
+        </div>
+        ${g.marketTime ? `<div class="mono text-muted" style="font-size:10px;margin-top:2px;">時間 ${escapeHtml(g.marketTime)}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+}
+
+function renderAsiaEuropeStrip(items, prevMap = new Map()) {
+  const strip = document.getElementById("asiaEuropeStrip");
+  if (!strip) return;
+  if (!Array.isArray(items) || !items.length) {
+    strip.innerHTML = "";
+    return;
+  }
+  strip.innerHTML = items
+    .map((it) => {
+      const prevP = prevMap.get(it.symbol);
+      const flashCls =
+        prevP != null && prevP !== it.price ? (it.price > prevP ? "tick-flash-up" : "tick-flash-down") : "";
+      return `
+      <div class="asia-eu-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:11.5px;">
+          <span style="font-weight:700;color:#cbd5e1;">${escapeHtml(it.name)}</span>
+          <span class="badge badge-muted" style="font-size:9.5px;padding:1px 5px;">${escapeHtml(it.group)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;" class="mono">
+          <span class="${flashCls}" style="font-size:14px;font-weight:800;color:#f8fafc;">${fmtNum(it.price, 2)}</span>
+          <span class="${chgClass(it.changePct)}" style="font-size:11.5px;font-weight:700;">${fmtSignedPct(it.changePct)}</span>
+        </div>
+        ${it.marketTime ? `<div class="mono text-muted" style="font-size:9.5px;">${escapeHtml(it.marketTime)}${it.fromFallback ? " · 備援" : ""}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+}
+
+function applyGlobalIndicesPayload(data) {
+  const s = STATE.summary;
+  if (!s || !data) return;
+
+  const prevGlobal = new Map((s.globalMarkets || []).map((g) => [g.symbol, g.price]));
+  const prevAe = new Map((STATE.asiaEuropeMarkets || []).map((g) => [g.symbol, g.price]));
+
+  if (Array.isArray(data.globalMarkets) && data.globalMarkets.length) {
+    s.globalMarkets = data.globalMarkets;
+    renderGlobalMacroCards(s.globalMarkets, prevGlobal);
+  }
+
+  if (Array.isArray(data.asiaEuropeMarkets) && data.asiaEuropeMarkets.length) {
+    const firstAeLoad = STATE.asiaEuropeMarkets.length === 0;
+    STATE.asiaEuropeMarkets = data.asiaEuropeMarkets;
+    renderAsiaEuropeStrip(STATE.asiaEuropeMarkets, prevAe);
+    if (firstAeLoad) {
+      // Rebuild ticker once to include newly loaded Asia/Europe indices, then patch in-place thereafter
+      renderHeaderAndTicker();
+    }
+  }
+
+  // Update VIX in Market Regime banner
+  const vixObj = (s.globalMarkets || []).find((g) => g.symbol === "^VIX");
+  if (vixObj && s.marketRegime) {
+    s.marketRegime.vix = vixObj.price;
+    renderMarketRegime();
+  }
+
+  // Update US Supply Chain & TSM ADR Premium independently
+  if (s.usSupplyChain) {
+    if (data.usdTwd && data.usdTwd > 20) s.usSupplyChain.usdTwd = data.usdTwd;
+    if (Array.isArray(data.usLeaders) && data.usLeaders.length) {
+      const uMap = new Map(data.usLeaders.map((u) => [u.symbol, u]));
+      (s.usSupplyChain.usLeaders || []).forEach((u) => {
+        const lu = uMap.get(u.symbol);
+        if (lu && lu.price > 0) {
+          u.price = lu.price;
+          u.change = lu.change;
+          u.changePct = lu.changePct;
+        }
+      });
+      const liveTsm = uMap.get("TSM");
+      if (liveTsm && s.usSupplyChain.tsmAdr) {
+        s.usSupplyChain.tsmAdr.usdPrice = liveTsm.price;
+        s.usSupplyChain.tsmAdr.changePct = liveTsm.changePct;
+      }
+    }
+    const tsm2330 = STATE.stockMap.get("2330");
+    if (tsm2330 && s.usSupplyChain.tsmAdr && s.usSupplyChain.tsmAdr.usdPrice > 0) {
+      const fx = s.usSupplyChain.usdTwd || 32.5;
+      const equiv = Math.round(((s.usSupplyChain.tsmAdr.usdPrice * fx) / 5) * 10) / 10;
+      s.usSupplyChain.tsmAdr.twEquivPrice = equiv;
+      s.usSupplyChain.tsmAdr.tw2330Price = tsm2330.price;
+      s.usSupplyChain.tsmAdr.premiumPct =
+        tsm2330.price > 0 ? Math.round(((equiv / tsm2330.price) - 1) * 10000) / 100 : 0;
+    }
+    renderUsSupplyChain();
+  }
+
+  patchLiveTickerDOM();
+}
+
+async function refreshGlobalIndices(manual = false) {
+  if (STATE.idxFetching) return;
+  if (!manual && document.hidden) return;
+  STATE.idxFetching = true;
+  STATE.idxLastFetchTs = Date.now();
+  setGlobalIndicesStatusUI("syncing", "同步國外大盤指數中...", "獨立向 /api/indices 查詢全球與亞歐指數...");
+  updateGlobalIndicesControlsUI();
+
+  try {
+    const data = await MarketDataClient.fetchGlobalIndices({ force: manual, includeLeaders: true });
+    applyGlobalIndicesPayload(data);
+
+    const shortClock = String(data.fetchedAt || "").slice(11, 19) || new Date().toTimeString().slice(0, 8);
+    STATE.idxLastFetchedAt = data.fetchedAt || shortClock;
+    STATE.idxDataStatus = data.dataStatus || "live";
+    STATE.idxRetryCount = 0;
+
+    const liveRatio = `${data.liveCount ?? 0}/${data.totalCount ?? 13}`;
+    const mode = data.dataStatus === "live" ? "live" : "fallback";
+    const statusLabel =
+      data.dataStatus === "live"
+        ? `最新快照 ${shortClock}（${liveRatio} 即時）`
+        : data.dataStatus === "partial_fallback"
+        ? `部分備援 ${shortClock}（${liveRatio} 即時）`
+        : `前次備援 ${shortClock}（快取兜底）`;
+    const tip = `最後更新：${data.fetchedAt}\n來源：${data.source}\n回應耗時：${data.latencyMs || 0}ms${data.fromCache ? "（6秒微快取）" : ""}`;
+    setGlobalIndicesStatusUI(mode, statusLabel, tip);
+    flashElement(document.getElementById("idxStatusText"), "pulse");
+  } catch (err) {
+    console.warn("[GlobalIndices] fallback to existing cache:", err.message);
+    STATE.idxRetryCount = (STATE.idxRetryCount || 0) + 1;
+    const willRetry = STATE.idxIntervalMs > 0 && STATE.idxRetryCount <= 2;
+    setGlobalIndicesStatusUI(
+      "fallback",
+      willRetry ? "逾時・4秒後重試（保留前次數據）" : `前次備援（${STATE.idxLastFetchedAt.slice(11, 19) || "靜態快照"}）`,
+      `國外指數端點暫時逾時（${err.message}），已保留既有數據不空白。`
+    );
+  } finally {
+    STATE.idxFetching = false;
+    if (STATE.idxIntervalMs > 0) {
+      const delayMs = STATE.idxRetryCount > 0 && STATE.idxRetryCount <= 2 ? 4000 : STATE.idxIntervalMs;
+      STATE.idxNextAt = Date.now() + delayMs;
+    }
+    updateGlobalIndicesControlsUI();
+  }
+}
+
+function scheduleGlobalIndicesRefresh() {
+  if (STATE.idxTimer) {
+    clearInterval(STATE.idxTimer);
+    STATE.idxTimer = null;
+  }
+  const ms = Number(STATE.idxIntervalMs) || 0;
+  if (ms <= 0) {
+    STATE.idxNextAt = 0;
+    setGlobalIndicesStatusUI("paused", "已暫停自動更新", "國外大盤指數自動刷新已暫停，可隨時手動刷新");
+    updateGlobalIndicesControlsUI();
+    return;
+  }
+  STATE.idxLastActiveIntervalMs = ms;
+  STATE.idxNextAt = Date.now() + ms;
+  updateGlobalIndicesControlsUI();
+
+  STATE.idxTimer = setInterval(() => {
+    if (STATE.idxIntervalMs <= 0) return;
+    if (STATE.idxFetching && Date.now() - STATE.idxLastFetchTs > 11000) {
+      STATE.idxFetching = false;
+    }
+    if (!document.hidden && !STATE.idxFetching && Date.now() >= STATE.idxNextAt) {
+      STATE.idxNextAt = Date.now() + STATE.idxIntervalMs;
+      refreshGlobalIndices(false);
+    }
+    updateGlobalIndicesControlsUI();
+  }, 1000);
+}
+
+function initGlobalIndicesEngine() {
+  const saved = localStorage.getItem(STORAGE_IDX_INTERVAL);
+  if (saved != null && ["0", "10000", "15000", "30000"].includes(saved)) {
+    STATE.idxIntervalMs = Number(saved);
+    if (STATE.idxIntervalMs > 0) STATE.idxLastActiveIntervalMs = STATE.idxIntervalMs;
+  } else {
+    STATE.idxIntervalMs = 15000;
+    STATE.idxLastActiveIntervalMs = 15000;
+  }
+
+  const sel = document.getElementById("idxIntervalSelect");
+  if (sel) {
+    sel.value = String(STATE.idxIntervalMs);
+    sel.addEventListener("change", (e) => {
+      STATE.idxIntervalMs = Number(e.target.value) || 0;
+      if (STATE.idxIntervalMs > 0) STATE.idxLastActiveIntervalMs = STATE.idxIntervalMs;
+      localStorage.setItem(STORAGE_IDX_INTERVAL, String(STATE.idxIntervalMs));
+      scheduleGlobalIndicesRefresh();
+      if (STATE.idxIntervalMs > 0) refreshGlobalIndices(false);
+    });
+  }
+
+  const toggleBtn = document.getElementById("idxToggleBtn");
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      if (STATE.idxIntervalMs > 0) {
+        STATE.idxLastActiveIntervalMs = STATE.idxIntervalMs;
+        STATE.idxIntervalMs = 0;
+      } else {
+        STATE.idxIntervalMs = STATE.idxLastActiveIntervalMs || 15000;
+      }
+      localStorage.setItem(STORAGE_IDX_INTERVAL, String(STATE.idxIntervalMs));
+      scheduleGlobalIndicesRefresh();
+      if (STATE.idxIntervalMs > 0) refreshGlobalIndices(true);
+    });
+  }
+
+  const btn = document.getElementById("idxRefreshNowBtn");
+  if (btn) {
+    btn.addEventListener("click", () => refreshGlobalIndices(true));
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && STATE.idxIntervalMs > 0 && Date.now() - STATE.idxLastFetchTs > 5000) {
+      refreshGlobalIndices(false);
+    }
+    updateGlobalIndicesControlsUI();
+  });
+
+  scheduleGlobalIndicesRefresh();
+  refreshGlobalIndices(false);
 }
 
 function renderDataHealth() {
