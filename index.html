@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261201-idx11" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261202-v12" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -928,6 +928,12 @@
         <!-- Loading / Error Banner -->
         <div id="ddStatusBanner" class="card" style="display:none;margin-bottom:16px;text-align:center;padding:24px;"></div>
 
+        <!-- Risk / Disposition / Attention / High Volatility Trading Restriction Alert -->
+        <div id="ddRiskAlertBox" class="card" style="display:none;margin-bottom:14px;padding:12px 15px;border-color:rgba(244,63,94,0.52);background:linear-gradient(90deg,rgba(127,29,29,0.34),rgba(15,23,42,0.85));"></div>
+
+        <!-- Ex-Dividend Schedule + Yield / Valuation Quick Summary Bar -->
+        <div id="ddExDivValuationBar" class="card" style="margin-bottom:14px;padding:11px 15px;border-color:rgba(245,158,11,0.34);background:rgba(13,21,38,0.84);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;font-size:12.5px;"></div>
+
         <!-- Main Deep Dive Grid -->
         <div class="grid grid-deep" style="margin-bottom:16px;">
           <!-- Left: TradingView Candlestick Chart + Technical Strip -->
@@ -1235,6 +1241,12 @@
               <i data-lucide="refresh-cw" style="width:14px;height:14px;"></i> 重新計算投組
             </button>
           </div>
+        </div>
+
+        <!-- Market Regime & Suggested Equity Exposure Bar for Builder -->
+        <div id="builderRegimeBanner" class="card" style="margin-bottom:14px;padding:11px 15px;border-color:rgba(56,189,248,0.34);background:linear-gradient(90deg,rgba(14,27,54,0.86),rgba(13,21,38,0.82));display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="font-size:12.5px;color:#cbd5e1;" id="builderRegimeText">載入大盤位階與建議持股水位參考...</div>
+          <span id="builderRegimeBadge" class="badge badge-gold mono">建議持股 --</span>
         </div>
 
         <!-- STEP 1 & STEP 2: INTERACTIVE CONFIGURATOR CARD -->
@@ -1937,6 +1949,6 @@
     </div>
   </div>
 
-  <script src="/assets/app.js?v=20261201-idx11"></script>
+  <script src="/assets/app.js?v=20261202-v12"></script>
 </body>
 </html>

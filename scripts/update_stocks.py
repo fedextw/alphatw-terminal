@@ -1632,6 +1632,17 @@ def main():
                 "shortDiff": ps.get("shortDiff", 0),
             }
         print("[FALLBACK] Margin balance restored from previous cache.")
+    if not notice_codes and not punish_map and prev_stocks_by_code:
+        prev_risk_cnt = ((prev_health_sources.get("riskWarnings") or {}).get("count")) or 0
+        if prev_risk_cnt > 0:
+            used_cache["riskWarnings"] = True
+            for c, ps in prev_stocks_by_code.items():
+                rf = ps.get("riskFlags") or []
+                if "🚨 處置股" in rf:
+                    punish_map[c] = ps.get("riskDetail") or "處置股（分盤撮合／預收款券／暫停當沖）"
+                if "⚠️ 注意股" in rf:
+                    notice_codes.add(c)
+            print(f"[FALLBACK] Risk warnings restored from previous cache (notice={len(notice_codes)}, punish={len(punish_map)}).")
 
     val_map = {}
     if prev_stocks_by_code and (not twse_pe or not tpex_pe):
@@ -1756,19 +1767,29 @@ def main():
         inst_net = inst.get("instNetLots", 0)
         inst_vol_ratio = round((inst_net / max(vol_lots, 1)) * 100.0, 1) if vol_lots > 0 else 0.0
 
-        # Risk Radar Flags (Official Notice/Punish + Fundamental/Overbought Risk Checks)
+        # Risk Radar Flags & Concrete Trading Restriction Details (Notice/Punish/Volatility)
         risk_flags = []
+        risk_details = []
         if code in punish_map:
             risk_flags.append("🚨 處置股")
+            raw_measure = str(punish_map.get(code) or "").strip()
+            if raw_measure and raw_measure != "處置股":
+                risk_details.append(f"處置交易限制：{raw_measure}（分盤撮合、多數須預收款券且無法當沖）")
+            else:
+                risk_details.append("處置交易限制：採人工管制分盤撮合（每 5 或 20 分鐘），多數須預收款券且暫停當沖")
         if code in notice_codes:
             risk_flags.append("⚠️ 注意股")
+            risk_details.append("證交所／櫃買注意股：短線價量或週轉率異常，留意劇烈波動及進入處置風險")
         if not is_etf:
             if rev.get("revYoY", 0.0) <= -25.0:
                 risk_flags.append("🚨 營收衰退警示")
-            if change_pct >= 8.5:
-                risk_flags.append("⚠️ 追高注意")
+                risk_details.append(f"基本面警訊：最新月營收年減 {rev.get('revYoY', 0.0):.1f}%，慎防基本面下修")
+            if abs(change_pct) >= 7.5:
+                risk_flags.append("⚠️ 高波動注意" if change_pct < 0 else "⚠️ 追高注意")
+                risk_details.append(f"短期波動偏大（單日 {change_pct:+.1f}%），請勿單筆重壓並嚴守停損")
             if val.get("pe", 0.0) >= 65.0:
                 risk_flags.append("⚠️ 高估值風險")
+                risk_details.append(f"本益比偏高（{val.get('pe', 0.0):.1f}x），市場預期已高須留意回檔")
 
         base_item = {
             "code": code,
@@ -1808,6 +1829,8 @@ def main():
             "shortDiff": mrg.get("shortDiff", 0),
             "chipSignals": [],
             "riskFlags": risk_flags[:3],
+            "riskDetail": "；".join(risk_details[:2]),
+            "nextExDiv": None,
         }
 
         scored = score_security(base_item, sox_pct)
@@ -1879,6 +1902,16 @@ def main():
         ex_dividend_calendar = prev_summary["exDividendCalendar"]
         used_cache["exDividend"] = True
         print("[FALLBACK] Ex-dividend calendar restored from previous cache.")
+    for ev in ex_dividend_calendar:
+        st = stock_by_code.get(ev.get("code"))
+        if st and not st.get("nextExDiv"):
+            st["nextExDiv"] = {
+                "exDate": ev.get("exDate", ""),
+                "exType": ev.get("exType", "息"),
+                "cashDividend": ev.get("cashDividend", 0.0),
+                "stockDividend": ev.get("stockDividend", 0.0),
+                "singleYieldPct": ev.get("singleYieldPct", 0.0),
+            }
 
     # 6. Smart Money Radar & Intraday Ignition
     smart_money_picks, smart_money_stats, ignition_picks = build_smart_money_and_ignition(normal_stocks, tdcc_date)
@@ -2238,6 +2271,8 @@ def main():
             "shortDiff": s["shortDiff"],
             "chipSignals": s["chipSignals"],
             "riskFlags": s.get("riskFlags", []),
+            "riskDetail": s.get("riskDetail", ""),
+            "nextExDiv": s.get("nextExDiv"),
             "fairValue": s.get("fairValue", s["price"]),
             "valStatus": s.get("valStatus", "合理估值區間"),
             "mosPct": s.get("mosPct", 6.0),

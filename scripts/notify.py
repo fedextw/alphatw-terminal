@@ -79,10 +79,20 @@ def build_daily_0800_report(summary):
 
     vix_price = g_map.get("^VIX", {}).get("price", regime.get("vix", 0))
     vix_note = "偏高警戒，宜分批低接" if vix_price >= 22 else "平穩健康"
+    dh_sources = dh.get("sources") or {}
+    ok_cnt = sum(1 for v in dh_sources.values() if v.get("ok"))
+    tot_cnt = len(dh_sources) or 13
+    dh_warns = dh.get("warnings") or []
+    health_line = (
+        f"{ok_cnt}/{tot_cnt} 全源正常"
+        if not dh_warns
+        else f"{ok_cnt}/{tot_cnt} 正常（{len(dh_warns)} 項啟用前次快取備援）"
+    )
 
     lines = [
         "☀️ 【AlphaTW 每日 08:00 免費公開數據・深度研究戰報】",
         f"🕒 數據基準：{updated_at}",
+        f"📊 資料狀態：{health_line}｜全市場 {dh.get('totalSecurities', 0):,} 檔",
         "",
         "📌 大盤與全球重點摘要",
         f"• 台股加權：{taiex.get('price', 0):,.2f} ({signed(taiex.get('changePct'))})｜漲 {breadth.get('up', 0)} / 跌 {breadth.get('down', 0)}",

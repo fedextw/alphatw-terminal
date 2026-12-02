@@ -117,12 +117,25 @@ const STORAGE_TG_TEST = "alphatw_tg_test_creds_v1";
 const STORAGE_LIVE_INTERVAL = "alphatw_live_interval_v1";
 const STORAGE_IDX_INTERVAL = "alphatw_idx_interval_v1";
 
-function renderRiskBadges(flags) {
-  if (!Array.isArray(flags) || !flags.length) return "";
-  return flags
-    .slice(0, 2)
-    .map((f) => `<span class="risk-badge">${escapeHtml(f)}</span>`)
-    .join(" ");
+function renderRiskBadges(flags, riskDetail = "", nextExDiv = null) {
+  const parts = [];
+  if (Array.isArray(flags) && flags.length) {
+    const tip = riskDetail
+      ? escapeHtml(riskDetail)
+      : "留意處置分盤撮合、預收款券、暫停當沖或短線劇烈波動風險";
+    flags.slice(0, 2).forEach((f) => {
+      parts.push(`<span class="risk-badge" title="${tip}">${escapeHtml(f)}</span>`);
+    });
+  }
+  if (nextExDiv && nextExDiv.exDate) {
+    const md = String(nextExDiv.exDate).slice(5);
+    const cashTxt = nextExDiv.cashDividend > 0 ? ` 現金 $${fmtNum(nextExDiv.cashDividend, 2)}` : "";
+    const tip = `預計 ${nextExDiv.exDate} 除${nextExDiv.exType || "息"}${cashTxt}${nextExDiv.singleYieldPct > 0 ? `（單次殖利率 ${fmtNum(nextExDiv.singleYieldPct, 2)}%）` : ""}`;
+    parts.push(
+      `<span class="badge badge-gold mono" style="font-size:10px;padding:1px 6px;" title="${escapeHtml(tip)}">📅 除${escapeHtml(nextExDiv.exType || "息")} ${escapeHtml(md)}</span>`
+    );
+  }
+  return parts.join(" ");
 }
 
 function updateMarketStatusIndicator() {
@@ -1874,6 +1887,7 @@ function renderFourPillarsHub() {
           <span class="${chgClass(st.changePct)}" style="font-weight:700;">${fmtSignedPct(st.changePct)}</span>
         </div>
         <div style="font-size:11.5px;color:#cbd5e1;">亮點：${escapeHtml(st.researchHighlight || `YoY ${fmtSignedPct(st.revYoY)} / PE ${fmtNum(st.pe, 1)}x`)}</div>
+        ${(st.riskFlags?.length || st.nextExDiv) ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${renderRiskBadges(st.riskFlags, st.riskDetail, st.nextExDiv)}</div>` : ""}
         <div class="mono" style="font-size:11px;padding:6px 8px;border-radius:7px;background:rgba(15,23,42,0.85);color:#94a3b8;line-height:1.5;">
           分批進場：<b style="color:#7dd3fc;">${escapeHtml(st.defensiveZone || st.buyZone || "--")}</b><br/>
           目標 <b class="text-up">${fmtPrice(st.targetPrice)}</b> ｜ 停損 <b class="text-down">${fmtPrice(st.stopLoss)}</b>
@@ -2022,6 +2036,15 @@ function renderMarketRegime() {
   }
   if (pBdg) {
     pBdg.textContent = `建議持股 ${reg.suggestedExposureRange}`;
+  }
+
+  const bTxt = document.getElementById("builderRegimeText");
+  const bBdg = document.getElementById("builderRegimeBadge");
+  if (bTxt) {
+    bTxt.innerHTML = `<b style="color:#7dd3fc;">🧭 大盤位階參考：${escapeHtml(reg.level)}</b>（VIX ${fmtNum(reg.vix, 2)} · 乖離 ${fmtSignedPct(reg.bias20Pct)}）— ${escapeHtml(reg.guidance || "")}`;
+  }
+  if (bBdg) {
+    bBdg.textContent = `建議持股 ${reg.suggestedExposureRange}`;
   }
 }
 
@@ -3133,6 +3156,7 @@ async function openStockDeepDive(code) {
   document.getElementById("ddAiOutput").textContent =
     `點擊上方「立即產生 AI 診斷」，Gemini 將結合 ${base.code} ${base.name} 的即時 6 個月 K 線均線、RSI/MACD、估值與營收 YoY 撰寫機構級多空分析報告。`;
 
+  renderDeepDiveRiskAndExDiv(base, null);
   const banner = document.getElementById("ddStatusBanner");
   banner.style.display = "block";
   banner.innerHTML = `<div class="mono text-accent">正在即時向雲端 API 抓取 ${escapeHtml(base.code)} ${escapeHtml(base.name)} 近 6 個月日 K 線與量化技術指標...</div>`;
@@ -3173,7 +3197,83 @@ async function openStockDeepDive(code) {
   refreshIcons();
 }
 
+function renderDeepDiveRiskAndExDiv(base, data = null) {
+  const riskBox = document.getElementById("ddRiskAlertBox");
+  const exBar = document.getElementById("ddExDivValuationBar");
+  if (!base) return;
+
+  // 1. Disposition / Attention / High Volatility Trading Restriction Alert Banner
+  if (riskBox) {
+    const flags = Array.isArray(base.riskFlags) ? base.riskFlags : [];
+    const alerts = [];
+    if (flags.includes("🚨 處置股")) {
+      alerts.push(
+        base.riskDetail ||
+          "🚨 <b>官方處置股交易限制：</b>採人工管制分盤撮合（每 5 或 20 分鐘撮合一次），多數須預收全部款券且<b>暫停當沖交易</b>，流動性受限請嚴控部位。"
+      );
+    }
+    if (flags.includes("⚠️ 注意股")) {
+      alerts.push("⚠️ <b>官方注意股警示：</b>短線漲跌幅、週轉率或券資比異常，須留意劇烈洗盤與後續列入處置股風險。");
+    }
+    const chgAbs = Math.abs(Number(data?.changePct ?? base.changePct ?? 0));
+    const dailyVol = Number(data?.indicators?.dailyVolPct || 0);
+    const rsi = Number(data?.indicators?.rsi14 || 0);
+    if (chgAbs >= 7.0 || dailyVol >= 4.2) {
+      alerts.push(
+        `⚡ <b>短期高波動提醒：</b>單日漲跌幅 ${fmtSignedPct(data?.changePct ?? base.changePct)}${dailyVol > 0 ? `、近 20 日日波動度 ${dailyVol.toFixed(1)}%` : ""}，建議改採分批小額布局，切勿追高重壓。`
+      );
+    }
+    if (rsi >= 78) {
+      alerts.push(`🔥 <b>技術面過熱：</b>RSI(14) 達 ${rsi.toFixed(1)} 進入超買區，短線回檔風險升高。`);
+    }
+    if (flags.includes("🚨 營收衰退警示")) {
+      alerts.push(`📉 <b>基本面警訊：</b>最新月營收 YoY ${fmtSignedPct(base.revYoY)}，留意獲利下修風險。`);
+    }
+
+    if (alerts.length) {
+      riskBox.style.display = "block";
+      riskBox.innerHTML = `
+        <div style="font-size:13px;font-weight:800;color:#fda4af;margin-bottom:5px;">🚨 交易限制與短線風險警示（僅供研究參考）</div>
+        <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#fecdd3;line-height:1.55;">
+          ${alerts.map((a) => `<div>• ${a}</div>`).join("")}
+        </div>`;
+    } else {
+      riskBox.style.display = "none";
+    }
+  }
+
+  // 2. Ex-Dividend Schedule + Yield & Valuation Quick Bar
+  if (exBar) {
+    const calHit =
+      base.nextExDiv ||
+      (STATE.summary?.exDividendCalendar || []).find((ev) => ev.code === base.code) ||
+      null;
+    const exHtml = calHit && calHit.exDate
+      ? `<span class="badge badge-gold mono" style="font-size:11.5px;padding:3px 8px;">📅 除${escapeHtml(calHit.exType || "息")}日 ${escapeHtml(calHit.exDate)}</span>
+         <span class="mono" style="color:#fde68a;font-weight:700;">配息 $${fmtNum(calHit.cashDividend, 2)}${calHit.singleYieldPct > 0 ? `（單次 ${fmtNum(calHit.singleYieldPct, 2)}%）` : ""}</span>`
+      : `<span class="badge badge-muted" style="font-size:11px;">近期尚無公告除權息日</span>`;
+
+    const fv = data?.strategy?.fairValue || base.fairValue || 0;
+    const valSt = data?.strategy?.valStatus || base.valStatus || "合理估值參考";
+    const yldTxt = base.yield > 0 ? `${fmtNum(base.yield, 2)}%` : "--";
+    const peTxt = base.pe > 0 ? `${fmtNum(base.pe, 1)}x` : "--";
+    const pbTxt = base.pb > 0 ? `${fmtNum(base.pb, 2)}x` : "--";
+    exBar.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <b style="color:#fbbf24;">💰 除權息與估值快覽</b>
+        ${exHtml}
+      </div>
+      <div class="mono" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:#cbd5e1;">
+        <span>年殖利率 <b class="text-gold">${yldTxt}</b>${base.estDividend > 0 ? ` (約$${fmtNum(base.estDividend, 2)})` : ""}</span>
+        <span>PE <b>${peTxt}</b></span>
+        <span>PB <b>${pbTxt}</b></span>
+        ${fv > 0 ? `<span>合理估值 <b style="color:#7dd3fc;">${fmtPrice(fv)}</b> (${escapeHtml(valSt)})</span>` : ""}
+      </div>`;
+  }
+}
+
 function renderDeepDiveData(data, base) {
+  renderDeepDiveRiskAndExDiv(base, data);
   // Header price
   const priceEl = document.getElementById("ddPrice");
   const chgEl = document.getElementById("ddChange");
@@ -4848,9 +4948,13 @@ function buildWatchlistSignalBadges(h) {
 
 function updateWatchGuard(code, field, val) {
   const cur = STATE.watchGuards[code] || {};
-  const num = Number(val);
-  cur[field] = num > 0 ? num : 0;
-  if (!cur.targetBuy && !cur.stopLoss) {
+  if (field === "note") {
+    cur.note = String(val || "").trim().slice(0, 60);
+  } else {
+    const num = Number(val);
+    cur[field] = num > 0 ? num : 0;
+  }
+  if (!cur.targetBuy && !cur.stopLoss && !cur.note) {
     delete STATE.watchGuards[code];
   } else {
     STATE.watchGuards[code] = cur;
@@ -4923,6 +5027,12 @@ function renderPortfolioView() {
                 value="${(STATE.watchGuards[h.code]?.stopLoss || "")}"
                 onchange="updateWatchGuard('${h.code}','stopLoss',this.value)"
                 style="width:66px;height:24px;padding:0 5px;font-size:11px;text-align:right;border-color:rgba(244,63,94,0.35);" />
+            </div>
+            <div style="margin-top:4px;">
+              <input type="text" class="input" placeholder="進場／觀察理由備註..." title="自訂進場理由或觀察筆記（隨 JSON 備份同步保存）"
+                value="${escapeHtml(STATE.watchGuards[h.code]?.note || "")}"
+                onchange="updateWatchGuard('${h.code}','note',this.value)"
+                style="width:136px;height:23px;padding:0 6px;font-size:10.5px;border-color:rgba(56,189,248,0.28);" />
             </div>
           </td>
           <td onclick="event.stopPropagation()">
