@@ -7,6 +7,11 @@ const STATE = {
   allStocks: [],
   stockMap: new Map(),
   allLoaded: false,
+  allLoading: null,
+  indexLoading: null,
+  quoteMeta: new Map(),
+  indexQuote: null,
+  breadthSnapshot: null,
   currentView: "dashboard",
   dashPillar: "early",
 
@@ -242,7 +247,7 @@ function refreshIcons() {
 function loadLocalWatchlist() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_WATCH) || "null");
-    STATE.watchlist = Array.isArray(saved) && saved.length ? saved : ["2330", "2317", "2454", "0050", "00878"];
+    STATE.watchlist = Array.isArray(saved) ? saved : ["2330", "2317", "2454", "0050", "00878"];
   } catch {
     STATE.watchlist = ["2330", "2317", "2454", "0050", "00878"];
   }
@@ -332,6 +337,7 @@ async function bootstrap() {
     const sumRes = await fetch(`/data/market_summary.json?t=${Date.now()}`, { cache: "no-store" });
     if (!sumRes.ok) throw new Error("無法讀取 market_summary.json");
     STATE.summary = await sumRes.json();
+    STATE.breadthSnapshot = {...STATE.summary.breadth};
     STATE.liveLastSnapshotAt = Date.now();
 
     const pickGroups = STATE.summary.picks || {};
@@ -347,6 +353,7 @@ async function bootstrap() {
     renderDataHealth();
     renderNotificationBell();
     renderDashboard();
+    renderResearchHome();
     renderSmartMoneyView();
     renderAlphaView();
     renderDividendView();
@@ -354,14 +361,36 @@ async function bootstrap() {
 
     initGlobalIndicesEngine();
     initLiveRefreshEngine();
-    loadAllStocks();
+    loadSearchIndex();
   } catch (err) {
     console.error(err);
     document.getElementById("updatedAtText").textContent = "載入失敗";
   }
 }
 
-async function loadAllStocks() {
+function loadSearchIndex() {
+  if (STATE.indexLoading) return STATE.indexLoading;
+  STATE.indexLoading = fetchWithAbort("/data/search_index.json", {}, 8000).then(async res => {
+    if (!res.ok) throw new Error("search index unavailable");
+    const { stocks } = await res.json();
+    if (!Array.isArray(stocks)) throw new Error("search index invalid");
+    for (const stock of stocks) {
+      if (!STATE.stockMap.has(stock.code)) STATE.stockMap.set(stock.code, stock);
+    }
+    if (document.getElementById("searchModal")?.classList.contains("open")) {
+      renderOmniResults(document.getElementById("omniSearchInput").value);
+    }
+  }).catch(() => { STATE.indexLoading = null; });
+  return STATE.indexLoading;
+}
+
+function loadAllStocks() {
+  if (STATE.allLoaded) return Promise.resolve();
+  if (!STATE.allLoading) STATE.allLoading = loadFullStockSnapshot().finally(() => { STATE.allLoading = null; });
+  return STATE.allLoading;
+}
+
+async function loadFullStockSnapshot() {
   try {
     const res = await fetch(`/data/all_stocks.json?t=${Date.now()}`, { cache: "no-store" });
     if (!res.ok) throw new Error("無法讀取 all_stocks.json");
@@ -398,6 +427,8 @@ async function loadAllStocks() {
 /* ---------- Navigation ---------- */
 function switchView(viewName) {
   STATE.currentView = viewName;
+  if (["screener", "portfolio", "builder", "pk"].includes(viewName)) loadAllStocks();
+  updateMobileNav(viewName);
   const pop = document.getElementById("notifPopover");
   const bell = document.getElementById("notifBellBtn");
   const dhPop = document.getElementById("dataHealthPopover");
@@ -446,6 +477,73 @@ function switchView(viewName) {
 }
 
 /* ---------- Header & Marquee Ticker ---------- */
+function updateMobileNav(viewName) {
+  document.querySelectorAll(".mobile-dock [data-mobile-view]").forEach(btn => {
+    if (btn.dataset.mobileView === viewName) btn.setAttribute("aria-current","page");
+    else btn.removeAttribute("aria-current");
+  });
+  document.getElementById("mobileMoreMenu").hidden = true;
+  document.getElementById("mobileMoreBtn").setAttribute("aria-expanded","false");
+}
+
+function setQuoteStatus(id, info, fallback) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = info ? info.label : fallback;
+  el.dataset.kind = info?.fresh ? "fresh" : "check";
+}
+function renderResearchQuoteStatus() {
+  const day = STATE.summary?.dataHealth?.tradeDate;
+  const fallback = day ? `盤後快照 · 交易日 ${day} · 非即時` : "報價時間未確認 · 非即時";
+  setQuoteStatus("researchQuoteStatus", STATE.indexQuote, fallback);
+  setQuoteStatus("taiexQuoteStatus", STATE.indexQuote, fallback);
+  setQuoteStatus("ddQuoteStatus", STATE.quoteMeta.get(STATE.ddCode), fallback);
+}
+
+function researchEvidence(st, list = "alphaBuy") {
+  const reasons = [];
+  if (st.market === "ETF") {
+    if (st.tradeValue > 0) reasons.push(`成交額 ${fmtNum(st.tradeValue, 2)} 億元`);
+    if (st.etfCategory) reasons.push(`分類：${st.etfCategory}`);
+  } else {
+    if (Number(st.revYoY) > 0) reasons.push(`月營收年增 ${fmtNum(st.revYoY,1)}%`);
+    if (st.pe > 0 && list === "hiddenGems") reasons.push(`本益比 ${fmtNum(st.pe,1)} 倍`);
+    else if (st.volLots > 0) reasons.push(`成交量 ${fmtInt(st.volLots)} 張`);
+  }
+  const flags = (st.riskFlags || []).map(x => String(x)).join("、");
+  const counter = flags || (st.revYoY > 100 ? AlphaTWResearch.revenueBase(st,fmtInt) :
+    st.market === "ETF" ? "成交熱度不等於報酬，請查折溢價與追蹤標的。" :
+    st.pe > 30 ? `本益比 ${fmtNum(st.pe,1)} 倍，估值風險需查證。` :
+    "排名未驗證未來報酬；須核對估值、流動性及最新公告。");
+  const date = STATE.summary?.dataHealth?.tradeDate || "未標記";
+  const esc = escapeHtml;
+  return `<p>篩選線索：${esc(reasons.join(" · ") || "資料不足")}</p>
+    <p>反證／風險：${esc(counter)}</p>
+    <p>名單交易日 ${esc(date)} · ${esc(st.exchange === "上櫃" ? "TPEx" : "TWSE")}／規則計算</p>`;
+}
+function renderResearchHome() {
+  renderResearchQuoteStatus();
+  const s = STATE.summary;
+  if (!s) return;
+  const b = STATE.breadthSnapshot || s.breadth || {};
+  const denom = (+b.up || 0) + (+b.down || 0) + (+b.flat || 0);
+  const breadth = denom ? Math.round(100 * (+b.up || 0) / denom) : null;
+  const pct = s.taiex?.changePct == null ? NaN : Number(s.taiex.changePct);
+  const status = Number.isFinite(pct) && breadth !== null ? (pct > 0 && breadth < 40 ? "指數上漲，個股偏弱" : pct < 0 && breadth > 60 ? "指數下跌，多數個股上漲" : "指數與市場廣度分開看") : "市場資料不足";
+  document.getElementById("researchMarketSummary").textContent = `${status}｜加權 ${Number.isFinite(pct) ? fmtSignedPct(pct) : "—"} · 快照上漲占比 ${breadth ?? "—"}${breadth === null ? "" : "%"}${s.dataHealth?.tradeDate ? "（"+s.dataHealth.tradeDate+"）" : ""}`;
+  const holder = document.getElementById("researchHomePicks");
+  const picks = s.picks?.alphaBuy || [];
+  const key = `${s.updatedAt || ""}:${picks.slice(0,3).map(x => x.code).join(",")}`;
+  if (holder.dataset.snapshot === key) return;
+  holder.dataset.snapshot = key;
+  holder.innerHTML = picks.slice(0,3).filter(st => /^[0-9A-Z]{4,6}$/.test(st.code)).map(st =>
+    `<article class="research-card">
+       <div class="research-kicker">規則選股 · 研究候選</div>
+       <button class="research-open" onclick="openStockDeepDive('${st.code}')">${st.code} ${escapeHtml(st.name)} ›</button>
+       <details><summary>為何上榜／風險</summary>${researchEvidence(st)}</details>
+     </article>`).join("") || '<p class="text-muted">目前沒有研究候選。</p>';
+}
+
 function renderHeaderAndTicker() {
   const s = STATE.summary;
   if (!s) return;
@@ -707,6 +805,7 @@ function applyLiveQuotesPayload(data) {
     const tx = data.taiex;
     s.taiex = s.taiex || {};
     s.taiex.price = tx.price;
+    STATE.indexQuote = AlphaTWResearch.quoteInfo(tx, data.dataStatus, ["trade","bidask"].includes(tx.quoteType) ? "TWSE MIS" : data.source);
     s.taiex.change = tx.change;
     s.taiex.changePct = tx.changePct;
 
@@ -801,6 +900,9 @@ function applyLiveQuotesPayload(data) {
   // 3. Patch Taiwan Stock Quotes atomically across stockMap, allStocks, picks, exDividendCalendar & Deep Dive
   const qMap = data.quotes || {};
   Object.entries(qMap).forEach(([code, q]) => {
+    const meta = AlphaTWResearch.quoteInfo(q, data.dataStatus, q.quoteType === "trade" || q.quoteType === "bidask" ? "TWSE MIS" : data.source);
+    if (!data.isMarketOpen) meta.fresh = false;
+    STATE.quoteMeta.set(code, meta);
     syncStockQuoteEverywhere(code, q);
   });
 
@@ -860,6 +962,8 @@ function applyLiveQuotesPayload(data) {
       )
       .join("");
   }
+
+  renderResearchHome();
 
   // 6. Synchronously refresh whichever view is currently active
   if (STATE.currentView === "dashboard") {
@@ -951,10 +1055,10 @@ const MarketDataClient = {
     const ts = Date.now();
     const [sumRes, allRes] = await Promise.all([
       fetchWithAbort(`/data/market_summary.json?t=${ts}`, {}, 10000),
-      fetchWithAbort(`/data/all_stocks.json?t=${ts}`, {}, 10000),
+      STATE.allLoaded ? fetchWithAbort(`/data/all_stocks.json?t=${ts}`, {}, 10000) : null,
     ]);
     const summary = sumRes.ok ? await sumRes.json() : null;
-    const all = allRes.ok ? await allRes.json() : null;
+    const all = allRes?.ok ? await allRes.json() : null;
     return { summary, all };
   },
 
@@ -1071,6 +1175,9 @@ async function refreshStaticSnapshotSilent() {
     const { summary: freshSum, all: freshAll } = await MarketDataClient.fetchSnapshots();
     if (freshSum && freshSum.taiex) {
       STATE.summary = freshSum;
+      STATE.indexQuote = null;
+      STATE.quoteMeta.clear();
+      STATE.breadthSnapshot = {...freshSum.breadth};
       STATE.liveLastSnapshotAt = Date.now();
       Object.values(freshSum.picks || {}).forEach((arr) =>
         (arr || []).forEach((s) => STATE.stockMap.set(s.code, s))
@@ -1083,6 +1190,7 @@ async function refreshStaticSnapshotSilent() {
       STATE.allStocks.forEach((s) => STATE.stockMap.set(s.code, s));
     }
     renderDataHealth();
+    renderResearchHome();
     renderProviderStatusUI();
   } catch {}
 }
@@ -2365,6 +2473,7 @@ function renderUsSupplyChain() {
 
 function filterScreenerBySector(sector) {
   switchView("screener");
+  loadAllStocks().then(() => {
   const sel = document.getElementById("scrSector");
   if (sel) {
     sel.value = sector;
@@ -2372,6 +2481,7 @@ function filterScreenerBySector(sector) {
     STATE.scrPage = 1;
     renderScreenerTable();
   }
+  });
 }
 
 /* ---------- SMART MONEY RADAR & NOTIFICATION BELL ---------- */
@@ -2512,7 +2622,8 @@ function renderSmartMoneyView() {
               </div>
             </div>
 
-            <div class="pick-metrics mono">
+            <details class="research-card" onclick="event.stopPropagation()"><summary>為何入選／反證</summary>${researchEvidence(s,STATE.alphaTab)}</details>
+          <div class="pick-metrics mono">
               <div>
                 <div class="pick-m-label">三大法人 (佔量)</div>
                 <div class="pick-m-val ${chgClass(s.instNetLots)}">${instSign}${fmtInt(s.instNetLots)}張 <span style="font-size:10px;opacity:0.85;">(${fmtNum(s.instVolRatio, 0)}%)</span></div>
@@ -2611,7 +2722,7 @@ function renderAlphaView() {
   const list = picks[STATE.alphaTab] || [];
 
   const descMap = {
-    alphaBuy: "【AI 全方位強勢買進榜】嚴選全台流動性充足、營收成長且價量動能與估值綜合評分最高的前 30 檔核心領漲股。",
+    alphaBuy: "【規則選股研究清單】嚴選全台流動性充足、營收成長且價量動能與估值綜合評分最高的前 30 檔核心領漲股。",
     hiddenGems: "【潛在資優股（價值黑馬）】鎖定月營收 YoY > 15%、本益比 8~22 倍低估合理區、基本面爆發力最強的上市櫃隱形冠軍。",
     hotEtfs: "【熱門台股 ETF 專區】涵蓋市值型、高股息、科技半導體與債券型四大領域成交最熱絡之 30 檔核心 ETF。",
   };
@@ -3088,8 +3199,17 @@ function updateDdStarButton() {
   }
 }
 
+let deepDiveRequest = 0;
 async function openStockDeepDive(code) {
   const clean = String(code || "2330").trim().toUpperCase();
+  if (!/^[0-9A-Z]{4,6}$/.test(clean)) return;
+  const request = ++deepDiveRequest;
+  const complete = loadAllStocks();
+  document.getElementById("ddBtAssumptions").textContent = "正在載入回測…";
+  document.getElementById("ddBtRecentList").textContent = "";
+  ["ddBtTotalRetBadge","ddBtWinRate","ddBtAvgRet","ddBtTrades","ddBtMdd"].forEach(id => {
+    document.getElementById(id).textContent = "—";
+  });
   STATE.ddCode = clean;
   const pop = document.getElementById("notifPopover");
   const bell = document.getElementById("notifBellBtn");
@@ -3108,6 +3228,14 @@ async function openStockDeepDive(code) {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  updateMobileNav("deepdive");
+  renderResearchQuoteStatus();
+  const cached = STATE.stockMap.get(clean);
+  document.getElementById("ddTitle").textContent = clean + (cached?.name ? " " + cached.name : "");
+  for (const id of ["ddPrice","ddChange"]) document.getElementById(id).textContent = "—";
+  updateDdStarButton();
+  if (!cached || !Object.hasOwn(cached,"pe")) await complete;
+  if (request !== deepDiveRequest) return;
   const base = STATE.stockMap.get(clean) || {
     code: clean,
     name: clean,
@@ -3172,13 +3300,17 @@ async function openStockDeepDive(code) {
       revYoY: String(base.revYoY || 0),
     });
 
-    // Propagate live Deep Dive price back into the unified stock store so all views stay 100% consistent
-    syncStockQuoteEverywhere(base.code, {
-      price: data.price,
-      change: data.change,
-      changePct: data.changePct,
-    });
-    patchLiveTickerDOM();
+    if (request !== deepDiveRequest) return;
+    // Historical API may return a delayed close. Do not overwrite a timestamped quote with it.
+    const current = STATE.stockMap.get(base.code);
+    if (STATE.quoteMeta.get(base.code) && Number(current?.price) > 0) {
+      data.price = current.price;
+      data.change = current.change;
+      data.changePct = current.changePct;
+    } else {
+      STATE.quoteMeta.set(base.code, {label:"個股 API 參考價 · 成交時間未驗證",fresh:false});
+      renderResearchQuoteStatus();
+    }
 
     STATE.ddData = { ...data, base };
     STATE.ddTf = data.effectiveTimeframe || "1d";
@@ -3191,6 +3323,8 @@ async function openStockDeepDive(code) {
     banner.style.display = "none";
     renderDeepDiveData(data, base);
   } catch (err) {
+    if (request !== deepDiveRequest) return;
+    document.getElementById("ddBtAssumptions").textContent = "回測資料暫時無法載入";
     banner.style.display = "block";
     banner.innerHTML = `<div class="text-up">無法載入 ${escapeHtml(clean)} 即時 K 線：${escapeHtml(err.message)}</div>`;
   }
@@ -3385,9 +3519,22 @@ function renderDeepDiveScalingLadder(data) {
 }
 
 function renderDeepDiveBacktest(bt) {
-  if (!bt) return;
+  const meta = document.getElementById("ddBtAssumptions");
+  if (!bt) {
+    meta.textContent = "沒有足夠的已完成日 K 可回測。";
+    return;
+  }
+  const c = bt.costs;
+  const rows = [];
+  if (bt.grossReturnPct != null) rows.push(`毛報酬 ${fmtSignedPct(bt.grossReturnPct)} ｜ 買進持有淨報酬 ${bt.benchmarkNetReturnPct == null ? "—" : fmtSignedPct(bt.benchmarkNetReturnPct)}`);
+  if (c) rows.push(`示例成本：買／賣費 ${c.buyFeePct}%／${c.sellFeePct}% · 賣出稅 ${c.sellTaxPct}% · 每邊滑價 ${c.slippagePerSidePct}%`);
+  if (bt.period?.start) rows.push(`${bt.period.start} 至 ${bt.period.end} · ${bt.period.bars} 根已完成日 K`);
+  if (bt.executionNote) rows.push(bt.executionNote);
+  if (bt.sampleWarning) rows.push(bt.sampleWarning);
+  if (bt.openPosition) rows.push("期末仍有持倉：按最後收盤估值，不計入勝率。");
+  meta.replaceChildren(...rows.map(t => { const div=document.createElement("div"); div.textContent=t; return div; }));
   const totalEl = document.getElementById("ddBtTotalRetBadge");
-  totalEl.textContent = `1年累計報酬 ${fmtSignedPct(bt.totalReturnPct)}`;
+  totalEl.textContent = `累計淨報酬 ${fmtSignedPct(bt.totalReturnPct)}`;
   totalEl.className = `badge mono ${bt.totalReturnPct >= 0 ? "badge-up" : "badge-down"}`;
 
   document.getElementById("ddBtWinRate").textContent = `${fmtNum(bt.winRate, 1)}%`;
@@ -3398,7 +3545,7 @@ function renderDeepDiveBacktest(bt) {
   document.getElementById("ddBtMdd").textContent = `${fmtNum(bt.maxDrawdownPct, 2)}%`;
 
   const listEl = document.getElementById("ddBtRecentList");
-  const recent = bt.recentTrades || [];
+  const recent = bt.tradeLog || bt.recentTrades || [];
   if (!recent.length) {
     listEl.innerHTML = `<div class="text-muted">近 1 年內無符合進場條件的回測交易紀錄</div>`;
     return;
@@ -3406,10 +3553,12 @@ function renderDeepDiveBacktest(bt) {
   listEl.innerHTML = recent
     .map(
       (t) => `
-      <div class="mono" style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;border-radius:6px;background:rgba(10,16,30,0.68);border:1px solid rgba(30,41,59,0.65);">
+      <div class="mono research-bt-trade">
         <span style="color:var(--text-secondary);">${t.entryDate} → ${t.exitDate} (${t.holdDays}日)</span>
-        <span>${fmtPrice(t.entryPrice)} → ${fmtPrice(t.exitPrice)}</span>
-        <span class="${chgClass(t.returnPct)}" style="font-weight:700;">${fmtSignedPct(t.returnPct)}</span>
+        <span>開盤 ${fmtPrice(t.entryPrice)} → ${fmtPrice(t.exitPrice)}</span>
+        ${t.entryFillPrice == null ? "" : `<span>含滑價成交 ${fmtNum(t.entryFillPrice,3)} → ${fmtNum(t.exitFillPrice,3)}</span>`}
+        ${t.grossReturnPct == null ? "" : `<span>毛 ${fmtSignedPct(t.grossReturnPct)} · 成本 ${fmtNum(t.costPct,3)} 個百分點</span>`}
+        <span class="${chgClass(t.returnPct)}" style="font-weight:700;">淨 ${fmtSignedPct(t.returnPct)}</span>
         <span class="badge badge-muted" style="font-size:10px;">${escapeHtml(t.exitReason)}</span>
       </div>`
     )
@@ -4968,6 +5117,9 @@ function renderPortfolioView() {
   renderMarketRegime();
   renderPaperTrades();
   const tbody = document.getElementById("portfolioTableBody");
+  if (STATE.currentView === "portfolio") window.AlphaTWEventRadar?.render(document.getElementById("eventRadar"), {
+    watchlist: STATE.watchlist, stocks: STATE.stockMap, summary: STATE.summary,
+  });
   if (!STATE.watchlist.length) {
     tbody.innerHTML = `<tr><td colspan="10" class="center" style="padding:36px;color:var(--text-muted);">尚未加入任何自選股，請按右上角「搜尋加入自選股」或在任意表格點擊 ★</td></tr>`;
     document.getElementById("portAvgScore").textContent = "--";
@@ -5452,9 +5604,13 @@ function updateWebNotifStatusUI() {
 
 function collectTriggeredAlerts() {
   const triggered = [];
+  const fresh = code => {
+    const meta = STATE.quoteMeta.get(code);
+    return meta?.fresh && Date.now()-meta.stamp <= 240000;
+  };
   (STATE.paperTrades || []).forEach((tr) => {
     const live = STATE.stockMap.get(tr.code);
-    if (!live || live.price <= 0) return;
+    if (!live || live.price <= 0 || !fresh(live.code)) return;
     if (tr.tp > 0 && live.price >= tr.tp) {
       triggered.push({
         code: tr.code,
@@ -5475,7 +5631,7 @@ function collectTriggeredAlerts() {
   // Custom Watchlist Price Guardrails
   Object.entries(STATE.watchGuards || {}).forEach(([code, g]) => {
     const live = STATE.stockMap.get(code);
-    if (!live || live.price <= 0) return;
+    if (!live || live.price <= 0 || !fresh(live.code)) return;
     if (g.targetBuy > 0 && live.price <= g.targetBuy) {
       triggered.push({
         code,
@@ -5496,7 +5652,7 @@ function collectTriggeredAlerts() {
 
   (STATE.priceAlerts || []).forEach((al) => {
     const live = STATE.stockMap.get(al.code);
-    if (!live || live.price <= 0) return;
+    if (!live || live.price <= 0 || !fresh(live.code)) return;
     const hit =
       (al.cond === "above" && live.price >= al.targetPrice) ||
       (al.cond === "below" && live.price <= al.targetPrice);
@@ -5525,7 +5681,7 @@ function evaluateBrowserNotifications() {
     new Notification(first.title, { body: first.detail, icon: "/assets/icon.svg" });
     playAlertBeep();
   } else if (topSmart) {
-    new Notification(`🎯 AlphaTW 大戶雷達更新：${topSmart.code} ${topSmart.name}`, {
+    new Notification(`🎯 AlphaTW 持股分布更新：${topSmart.code} ${topSmart.name}`, {
       body: `400張大戶 ${topSmart.major400Pct}%｜三大法人 +${fmtInt(topSmart.instNetLots)}張｜建議卡位 ${topSmart.entryZone}`,
       icon: "/assets/icon.svg",
     });
@@ -5574,101 +5730,6 @@ function removePriceAlert(id) {
   renderNotificationBell();
 }
 
-function loadSavedTgTestCreds() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_TG_TEST) || "{}") || {};
-    const tkEl = document.getElementById("tgTestTokenInput");
-    const cidEl = document.getElementById("tgTestChatIdInput");
-    if (tkEl && saved.token) tkEl.value = saved.token;
-    if (cidEl && saved.chatId) cidEl.value = saved.chatId;
-  } catch (_) {}
-}
-
-function buildTgTestPreviewText() {
-  const nowTw = new Date(Date.now() + 8 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
-  const s = STATE.summary || {};
-  const tx = s.taiex || {};
-  const b = s.breadth || {};
-  const adr = s.usSupplyChain?.tsmAdr || {};
-  const top3 = (s.picks?.alphaBuy || []).slice(0, 3);
-
-  const lines = [
-    "🧪 【AlphaTW Pro Max 推播測試成功】",
-    `🕒 測試時間：${nowTw} (台灣時間)`,
-    "━━━━━━━━━━━━━━━━━━",
-    `📊 加權指數：${fmtNum(tx.price, 2)} (${fmtSignedPct(tx.changePct)})｜漲 ${fmtInt(b.up)} / 跌 ${fmtInt(b.down)}`,
-  ];
-  if (adr.usdPrice) {
-    lines.push(`🇹🇼 台積電 ADR：$${fmtNum(adr.usdPrice, 2)} (${fmtSignedPct(adr.changePct)})｜溢價 ${fmtSignedPct(adr.premiumPct)}`);
-  }
-  if (top3.length) {
-    lines.push("");
-    lines.push("🎯 精選推薦股預覽（Top 3）：");
-    top3.forEach((st, idx) => {
-      lines.push(
-        `${idx + 1}. ${st.code} ${st.name}｜現價 ${fmtPrice(st.price)} (${fmtSignedPct(st.changePct)})｜${st.totalScore}分\n` +
-          `   買進 ${st.buyZone}｜目標 ${fmtPrice(st.targetPrice)}｜停損 ${fmtPrice(st.stopLoss)}｜風報 ${st.rrRatio}:1`
-      );
-    });
-  }
-  lines.push("━━━━━━━━━━━━━━━━━━");
-  lines.push("☀️ 每天固定 08:00 將自動推播每日全方面分析與推薦股");
-  lines.push("🔗 https://alphatw-terminal.vercel.app/");
-  return lines.join("\n");
-}
-
-async function sendTelegramTestMessage() {
-  const btn = document.getElementById("tgSendTestBtn");
-  const resBox = document.getElementById("tgTestResultBox");
-  const token = document.getElementById("tgTestTokenInput").value.trim();
-  const chatId = document.getElementById("tgTestChatIdInput").value.trim();
-
-  if (token || chatId) {
-    localStorage.setItem(STORAGE_TG_TEST, JSON.stringify({ token, chatId }));
-  }
-
-  btn.disabled = true;
-  btn.textContent = "⏳ 發送測試訊息中...";
-  resBox.style.display = "block";
-  resBox.style.background = "rgba(56,189,248,0.12)";
-  resBox.style.border = "1px solid rgba(56,189,248,0.35)";
-  resBox.style.color = "#bae6fd";
-  resBox.textContent = "正在連線 Telegram Bot API 發送即時測試戰報...";
-
-  try {
-    const resp = await fetch("/api/notify-test", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token,
-        chatId,
-        text: buildTgTestPreviewText(),
-      }),
-    });
-    const json = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
-    if (resp.ok && json.ok) {
-      playAlertBeep();
-      resBox.style.background = "rgba(16,185,129,0.14)";
-      resBox.style.border = "1px solid rgba(16,185,129,0.45)";
-      resBox.style.color = "#6ee7b7";
-      resBox.innerHTML = `<b>✅ 發送成功，請查看 Telegram！</b><div style="font-size:11.5px;margin-top:2px;color:#cbd5e1;">${escapeHtml(json.message || "測試訊息已送達")}</div>`;
-    } else {
-      resBox.style.background = "rgba(244,63,94,0.14)";
-      resBox.style.border = "1px solid rgba(244,63,94,0.45)";
-      resBox.style.color = "#fecdd3";
-      resBox.innerHTML = `<b>❌ 發送失敗：</b>${escapeHtml(json.error || "未知錯誤")}`;
-    }
-  } catch (err) {
-    resBox.style.background = "rgba(244,63,94,0.14)";
-    resBox.style.border = "1px solid rgba(244,63,94,0.45)";
-    resBox.style.color = "#fecdd3";
-    resBox.innerHTML = `<b>❌ 發送失敗：</b>${escapeHtml(err.message)}`;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "🧪 發送測試訊息";
-  }
-}
-
 /* ---------- OMNI SEARCH MODAL (Ctrl+K) ---------- */
 function openSearchModal() {
   const modal = document.getElementById("searchModal");
@@ -5677,6 +5738,7 @@ function openSearchModal() {
   input.value = "";
   input.focus();
   renderOmniResults("");
+  loadSearchIndex();
 }
 
 function closeSearchModal() {
@@ -5732,7 +5794,7 @@ function renderOmniResults(rawQuery) {
             <div style="font-weight:700;">${fmtPrice(s.price)}</div>
             <div class="${chgClass(s.changePct)}" style="font-size:11.5px;">${fmtSignedPct(s.changePct)}</div>
           </div>
-          <span class="badge badge-accent mono">${s.totalScore}分</span>
+          <span class="badge badge-accent mono">${s.totalScore == null ? "—" : s.totalScore+"分"}</span>
         </div>
       </div>`
     )
@@ -5885,16 +5947,29 @@ function bindGlobalEvents() {
     updateLiveControlsUI();
     updateWebNotifStatusUI();
     renderPriceAlertsList();
-    loadSavedTgTestCreds();
     nsModal.classList.add("open");
   });
-  document.getElementById("tgSendTestBtn").addEventListener("click", sendTelegramTestMessage);
-  document.getElementById("tgClearCredsBtn").addEventListener("click", () => {
-    localStorage.removeItem(STORAGE_TG_TEST);
-    document.getElementById("tgTestTokenInput").value = "";
-    document.getElementById("tgTestChatIdInput").value = "";
-    const resBox = document.getElementById("tgTestResultBox");
-    resBox.style.display = "none";
+  try { localStorage.removeItem(STORAGE_TG_TEST); } catch {}
+  document.querySelectorAll("[data-mobile-view]").forEach(btn => {
+    btn.addEventListener("click", () => switchView(btn.dataset.mobileView));
+  });
+  const mobileMore = document.getElementById("mobileMoreMenu");
+  const mobileMoreBtn = document.getElementById("mobileMoreBtn");
+  mobileMoreBtn.addEventListener("click", () => {
+    mobileMore.hidden = !mobileMore.hidden;
+    mobileMoreBtn.setAttribute("aria-expanded", String(!mobileMore.hidden));
+  });
+  document.getElementById("mobileNotifBtn").addEventListener("click", () => {
+    updateMobileNav(STATE.currentView);
+    document.getElementById("openNotifSettingsBtn").click();
+  });
+  document.getElementById("mobileAiBtn").addEventListener("click", () => {
+    updateMobileNav(STATE.currentView);
+    document.getElementById("openGlobalAiBtn").click();
+  });
+  document.getElementById("mobileFontBtn").addEventListener("click", () => {
+    updateMobileNav(STATE.currentView);
+    document.getElementById("fontSizeToggleBtn").click();
   });
   document.getElementById("closeNotifSettingsBtn").addEventListener("click", () => nsModal.classList.remove("open"));
   nsModal.addEventListener("click", (e) => {

@@ -8,3 +8,10 @@
 1. 登入 GitHub 建立新專案 `alphatw-terminal`，點擊 `uploading an existing file`，將解壓縮後的所有檔案與資料夾整批拖曳進去並按下 `Commit changes`。
 2. 到 GitHub 專案的 `Settings -> Actions -> General -> Workflow permissions` 勾選 `Read and write permissions` 並儲存，再到 `Actions` 點選 `Run workflow` 執行第一次抓資料。
 3. 登入 Vercel 點選 `Add New -> Project`，匯入 `alphatw-terminal`，在 `Environment Variables` 加入 `GEMINI_API_KEY`，按下 `Deploy` 即獲得專屬雲端網址。
+
+## 研究工作台測試版
+
+- 測試分支不發 Telegram／Discord，也不改用正式站的自選資料；自選依目前瀏覽器與網址儲存。「Telegram 測試」已改為 GitHub Actions 預演（不發送）。
+- 驗收動線：手機首頁資料時間 → 搜尋 2330 → 個股淨回測與逐筆成交 → 加入自選 → 事件雷達。
+- 用 `node --test tests/*.test.cjs`、`pip install -r requirements.txt` 安裝依賴，再用 `python -m unittest discover -s tests -p 'test_*.py'` 執行離線測試。
+- 試用版不自動下單。策略與成本為研究模型，不代表獲利。跨裝置同步、每日訊號成績簿及事件主動推播不在本版。

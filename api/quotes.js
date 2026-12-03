@@ -209,8 +209,10 @@ async function fetchYahooQuote(symbol) {
   const changePct = prevClose > 0 ? round2((change / prevClose) * 100) : 0;
   const ts = meta.regularMarketTime || 0;
   let twTime = "";
+  let twDate = "";
   if (ts > 0) {
     const d = new Date((ts + 8 * 3600) * 1000);
+    twDate = d.toISOString().slice(0,10).replace(/-/g,"");
     twTime = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(
       d.getUTCSeconds()
     ).padStart(2, "0")}`;
@@ -226,6 +228,7 @@ async function fetchYahooQuote(symbol) {
     open: parseNum(meta.regularMarketOpen) ?? round2(price),
     volLots: Math.round((Number(meta.regularMarketVolume) || 0) / 1000),
     time: twTime,
+    date: twDate,
     marketState: meta.marketState || "",
   };
 }

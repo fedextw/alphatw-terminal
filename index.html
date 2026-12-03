@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261202-v12" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261203-research1" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -109,7 +109,7 @@
           <div class="bell-pop-header">
             <div style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:13.5px;">
               <i data-lucide="radar" style="width:16px;height:16px;color:#f43f5e;"></i>
-              <span>今日主力大戶低檔吃貨快報</span>
+              <span>集保持股分布與法人動態</span>
             </div>
             <span id="bellTdccBadge" class="badge badge-gold mono" style="font-size:10px;">TDCC</span>
           </div>
@@ -146,7 +146,20 @@
     </div>
   </header>
 
-  <div class="app-shell">
+  <nav class="mobile-dock" aria-label="手機主導覽">
+      <button data-mobile-view="dashboard" aria-current="page">⌂<span>今日</span></button>
+      <button data-mobile-view="screener">☷<span>選股</span></button>
+      <button data-mobile-view="portfolio">☆<span>自選</span></button>
+      <button id="mobileNotifBtn">♧<span>通知</span></button>
+      <button id="mobileMoreBtn" aria-expanded="false" aria-controls="mobileMoreMenu">⋯<span>更多</span></button>
+    </nav>
+    <div id="mobileMoreMenu" class="mobile-more card" hidden>
+      <button data-mobile-view="alpha">規則選股</button><button data-mobile-view="smartmoney">持股分布</button>
+      <button data-mobile-view="dividend">存股與 ETF</button><button data-mobile-view="deepdive">個股診斷</button>
+      <button data-mobile-view="pk">個股比較</button><button data-mobile-view="builder">投組研究</button>
+      <button id="mobileAiBtn">AI 分析</button><button id="mobileFontBtn">切換大字</button>
+    </div>
+    <div class="app-shell">
     <!-- Left Navigation Sidebar (Bottom Nav on Mobile) -->
     <nav class="sidebar" aria-label="主導覽">
       <div class="nav-section-label">市場戰情與選股</div>
@@ -156,7 +169,7 @@
       </button>
       <button class="nav-item" data-view="smartmoney" type="button">
         <i data-lucide="radar" style="width:17px;height:17px;"></i>
-        <span>主力大戶雷達</span>
+        <span>持股分布雷達</span>
         <span class="nav-badge" id="navSmartCount" style="background:rgba(244,63,94,0.22);color:#fda4af;">30</span>
       </button>
       <button class="nav-item" data-view="alpha" type="button">
@@ -204,6 +217,17 @@
     <main class="main-content">
       <!-- ==================== VIEW 1: DASHBOARD ==================== -->
       <section id="view-dashboard" class="view-panel active">
+        <section class="research-home card" aria-label="今日研究工作台">
+          <div class="research-kicker">ALPHATW / 研究工作台 <span class="badge badge-accent">測試版</span></div>
+          <h1>今日台股研究</h1>
+          <div class="research-quote" id="researchQuoteStatus">正在讀取行情來源…</div>
+          <div class="research-summary" id="researchMarketSummary">正在讀取市場廣度…</div>
+          <div class="research-grid" id="researchHomePicks"></div>
+          <div class="research-links">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="switchView('alpha')">看完整規則選股 →</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="switchView('portfolio');document.getElementById('eventRadarPanel').scrollIntoView()">自選股事件雷達 →</button>
+          </div>
+        </section>
         <div class="page-header">
           <div>
             <h1 class="page-title">
@@ -214,7 +238,7 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-ghost btn-sm" onclick="switchView('alpha')">
-              <i data-lucide="zap" style="width:14px;height:14px;color:#f59e0b;"></i> 查看今日強勢買進榜
+              <i data-lucide="zap" style="width:14px;height:14px;color:#f59e0b;"></i> 查看規則選股清單
             </button>
             <button class="btn btn-primary btn-sm" onclick="switchView('screener')">
               <i data-lucide="filter" style="width:14px;height:14px;"></i> 全台 2,300+ 選股器
@@ -277,7 +301,7 @@
                 <div class="card-title">
                   <span>台灣加權指數 TAIEX (^TWII)</span>
                   <span id="taiexPriceBadge" class="mono" style="font-size:18px;font-weight:800;">--</span>
-                  <span id="taiexChgBadge" class="badge badge-muted mono">--</span>
+                  <span id="taiexChgBadge" class="badge badge-muted mono">--</span><span id="taiexQuoteStatus" class="research-quote">資料來源待確認</span>
                 </div>
                 <div class="card-subtitle" id="taiexChartSubtitle">支援 15分K / 60分K / 日K / 週K / 月K 互動切換 · 滾輪縮放與十字線查價</div>
               </div>
@@ -357,7 +381,7 @@
 
             <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
               <div style="font-size:12px;font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;">
-                <span>今日 AI 強勢買進 Top 5</span>
+                <span>規則選股 · 研究候選 Top 5</span>
                 <a href="javascript:void(0)" onclick="switchView('alpha')" style="color:var(--accent);text-decoration:none;font-size:11.5px;">全部 30 檔 →</a>
               </div>
               <div id="dashTop5List" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -414,7 +438,7 @@
             <div>
               <div class="card-title">
                 <i data-lucide="grid-2x2" style="width:17px;height:17px;color:#38bdf8;"></i>
-                台股 24 大產業資金流向熱力圖（Sector Heatmap）
+                台股 24 大產業成交比重與漲跌（Sector Heatmap）
               </div>
               <div class="card-subtitle">依產業總成交比重排序，顏色深淺代表類股平均漲跌幅（紅漲綠跌）· 點擊任一產業立即篩選該類股全部標的</div>
             </div>
@@ -903,7 +927,7 @@
               </div>
               <div style="display:flex;align-items:baseline;gap:12px;margin-top:4px;flex-wrap:wrap;">
                 <span id="ddPrice" class="mono" style="font-size:26px;font-weight:800;">--</span>
-                <span id="ddChange" class="mono" style="font-size:15px;font-weight:700;">--</span>
+                <span id="ddChange" class="mono" style="font-size:15px;font-weight:700;">--</span><span id="ddQuoteStatus" class="research-quote">資料來源待確認</span>
                 <span id="ddTagsWrap" style="display:inline-flex;gap:5px;flex-wrap:wrap;"></span>
               </div>
             </div>
@@ -1092,7 +1116,7 @@
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
                 <div style="font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:6px;">
                   <i data-lucide="history" style="width:15px;height:15px;color:#38bdf8;"></i>
-                  近 1 年策略歷史回測驗證（MA20 + RSI 50~70）
+                  近 1 年歷史回測（模型估算）（MA20 + RSI 50~70）
                 </div>
                 <span id="ddBtTotalRetBadge" class="badge badge-accent mono">累計報酬 --</span>
               </div>
@@ -1101,11 +1125,11 @@
               </div>
               <div class="grid grid-4" style="gap:8px;margin-bottom:10px;">
                 <div class="stat-box">
-                  <div class="stat-label">歷史勝率</div>
+                  <div class="stat-label">淨勝率</div>
                   <div class="stat-val mono text-up" id="ddBtWinRate" style="font-size:15px;">--</div>
                 </div>
                 <div class="stat-box">
-                  <div class="stat-label">平均單筆報酬</div>
+                  <div class="stat-label">平均單筆淨報酬</div>
                   <div class="stat-val mono" id="ddBtAvgRet" style="font-size:15px;">--</div>
                 </div>
                 <div class="stat-box">
@@ -1117,6 +1141,7 @@
                   <div class="stat-val mono text-down" id="ddBtMdd" style="font-size:15px;">--</div>
                 </div>
               </div>
+              <div id="ddBtAssumptions" class="research-bt-meta"></div>
               <div id="ddBtRecentList" style="display:flex;flex-direction:column;gap:5px;font-size:11.5px;"></div>
             </div>
           </div>
@@ -1507,6 +1532,10 @@
 
       <!-- ==================== VIEW 6: PORTFOLIO, PAPER TRADING & WATCHLIST ==================== -->
       <section id="view-portfolio" class="view-panel">
+        <section class="card" id="eventRadarPanel" style="margin-bottom:16px;scroll-margin-top:112px;">
+          <div class="card-title">自選股事件雷達</div>
+          <div id="eventRadar"></div>
+        </section>
         <div class="page-header">
           <div>
             <h1 class="page-title">
@@ -1872,47 +1901,16 @@
       <!-- Tab 2: Telegram One-Click Test & Daily 08:00 Push Setup -->
       <div id="nsTabMobile" style="display:none;">
         <div style="display:flex;flex-direction:column;gap:12px;">
-          <!-- Interactive One-Click Telegram Test Box -->
-          <div class="guide-step" style="border-color:rgba(56,189,248,0.48);background:linear-gradient(135deg,rgba(14,27,54,0.88),rgba(15,23,42,0.82));">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
-              <b style="color:#7dd3fc;font-size:13.5px;">🧪 網頁端一鍵測試 Telegram 推播</b>
-              <span class="badge badge-accent" style="font-size:10.5px;">POST /api/notify-test</span>
-            </div>
-            <div class="text-secondary" style="font-size:12px;margin-bottom:10px;">
-              可在此暫存輸入您的 Bot Token 與 Chat ID 立即測試（留空則自動使用 Vercel 環境變數預設值），系統將發送包含即時時間、大盤摘要與精選推薦股預覽的測試訊息。
-            </div>
-            <div class="grid grid-2" style="gap:8px;margin-bottom:10px;">
-              <div class="field">
-                <label>Telegram Bot Token（選填，留空用系統預設）</label>
-                <input id="tgTestTokenInput" type="password" class="input mono" placeholder="123456:ABC-DEF..." autocomplete="off" />
-              </div>
-              <div class="field">
-                <label>Telegram Chat ID（選填，留空用系統預設）</label>
-                <input id="tgTestChatIdInput" type="text" class="input mono" placeholder="純數字 ID（如 987654321）" autocomplete="off" />
-              </div>
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button id="tgSendTestBtn" class="btn btn-primary btn-sm" type="button">
-                🧪 發送測試訊息
-              </button>
-              <button id="tgClearCredsBtn" class="btn btn-ghost btn-sm" type="button">
-                清除暫存金鑰
-              </button>
-              <span class="text-muted" style="font-size:11px;">僅暫存於您的瀏覽器本機，不會上傳至公開儲存庫</span>
-            </div>
-            <div id="tgTestResultBox" style="display:none;margin-top:10px;padding:9px 11px;border-radius:8px;font-size:12.5px;line-height:1.5;"></div>
+          <div class="guide-step">
+            <b>Telegram 早報設定</b><br/>
+            測試站不會發送訊息。網頁不接收或暫存 Bot Token。排程變更合併後，可到 GitHub Actions 手動預演（不發送）；正式排程只在台灣時間 08:00～08:45 嘗試發送。
+            <a href="https://github.com/fedextw/alphatw-terminal/actions/workflows/update.yml" target="_blank" rel="noopener noreferrer">查看 GitHub Actions</a>
           </div>
-
-          <div class="guide-step" style="border-color:rgba(245,158,11,0.38);">
-            <b>☀️ 每日固定 08:00 台灣時間（UTC 00:00）全方面分析與推薦股票推播</b><br/>
-            每天早上 08:00 自動由 GitHub Actions 抓取最新全球美股、台積電 ADR 溢價率與全台 2,300+ 檔收盤／籌碼數據，固定發送一封完整日報（含大盤聯動分析、大戶／存股／資優摘要，以及 Top 5 精選推薦股之現價、評分、買進區間、目標價、停損點與風報比）。
-          </div>
-
           <div class="guide-step">
             <b>設定自動推播步驟（Telegram / Discord）</b><br/>
             1. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@BotFather</code> 輸入 <code class="mono">/newbot</code> 取得 <b>Bot Token</b>，並記得點進您的新 Bot 按下 <b>Start (/start)</b>。<br/>
             2. 在 Telegram 搜尋 <code class="mono" style="color:#7dd3fc;">@userinfobot</code> 取得您的數字 <b>Chat ID</b>。<br/>
-            3. 先用上方「🧪 發送測試訊息」驗證成功後，再到 GitHub Secrets 新增 <code class="mono" style="color:#fcd34d;">TELEGRAM_BOT_TOKEN</code> 與 <code class="mono" style="color:#fcd34d;">TELEGRAM_CHAT_ID</code>（或 <code class="mono" style="color:#fcd34d;">DISCORD_WEBHOOK_URL</code>），每天 08:00 就會自動推播到手機！
+            3. 僅在 GitHub Secrets 設定 <code>TELEGRAM_BOT_TOKEN</code> 與 <code>TELEGRAM_CHAT_ID</code>，勿貼到網站或聊天。
           </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;flex-wrap:wrap;gap:8px;">
@@ -1949,6 +1947,8 @@
     </div>
   </div>
 
-  <script src="/assets/app.js?v=20261202-v12"></script>
+  <script src="/assets/event-radar.js?v=20261203-research1"></script>
+  <script src="/assets/research.js?v=20261203-research1"></script>
+  <script src="/assets/app.js?v=20261203-research1"></script>
 </body>
 </html>

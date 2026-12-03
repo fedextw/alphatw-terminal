@@ -1690,6 +1690,7 @@ def main():
             rev_map[c] = {
                 "revYoY": safe_round(ps.get("revYoY"), 2),
                 "revMoM": safe_round(ps.get("revMoM"), 2),
+                "revenueLastYear": ps.get("revenueLastYear"),
                 "cumRevYoY": 0.0,
             }
         print("[FALLBACK] Revenue & sector map seeded from previous cache.", flush=True)
@@ -1703,6 +1704,7 @@ def main():
         rev_map[code] = {
             "revYoY": safe_round(row.get("營業收入-去年同月增減(%)"), 2),
             "revMoM": safe_round(row.get("營業收入-上月比較增減(%)"), 2),
+            "revenueLastYear": safe_round(row.get("營業收入-去年當月營收"), 0) or None,
             "cumRevYoY": safe_round(row.get("累計營業收入-前期比較增減(%)"), 2),
         }
 
@@ -1815,6 +1817,7 @@ def main():
             "dps": val.get("dps", 0.0),
             "revYoY": rev.get("revYoY", 0.0),
             "revMoM": rev.get("revMoM", 0.0),
+            "revenueLastYear": rev.get("revenueLastYear"),
             "cumRevYoY": rev.get("cumRevYoY", 0.0),
             "major400Pct": cur_m400,
             "major1000Pct": tdcc.get("major1000Pct", 0.0),
@@ -2252,6 +2255,7 @@ def main():
             "estDividend": s["estDividend"],
             "revYoY": s["revYoY"],
             "revMoM": s["revMoM"],
+            "revenueLastYear": s.get("revenueLastYear"),
             "totalScore": s["totalScore"],
             "valueGrowthScore": s["valueGrowthScore"],
             "dividendScore": s["dividendScore"],
@@ -2312,6 +2316,11 @@ def main():
 
     with open("data/all_stocks.json", "w", encoding="utf-8") as f:
         json.dump(clean_all_payload, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+    index_keys = ("code", "name", "market", "exchange", "sector", "etfCategory", "price", "changePct", "tradeValue")
+    with open("data/search_index.json", "w", encoding="utf-8") as f:
+        json.dump({"stocks": [{k: stock.get(k) for k in index_keys} for stock in clean_all_payload["stocks"]]},
+                  f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
     summary_kb = os.path.getsize("data/market_summary.json") / 1024
     all_kb = os.path.getsize("data/all_stocks.json") / 1024

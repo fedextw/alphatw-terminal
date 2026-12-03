@@ -2,12 +2,16 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from datetime import datetime, timezone, timedelta
 import requests
 
 TW_TZ = timezone(timedelta(hours=8))
 SITE_URL = os.environ.get("ALPHATW_SITE_URL", "https://alphatw-terminal.vercel.app/")
 STATE_PATH = "data/notify_state.json"
+MORNING_CRONS = {"0 0 * * *", "10 0 * * *"}
+WINDOW_START = 8 * 60
+WINDOW_END = 8 * 60 + 45
 
 
 def load_summary(path="data/market_summary.json"):
@@ -19,24 +23,49 @@ def load_summary(path="data/market_summary.json"):
 
 
 def load_notify_state():
-    if not os.path.exists(STATE_PATH):
-        return {}
     try:
         with open(STATE_PATH, "r", encoding="utf-8") as f:
-            return json.load(f) or {}
-    except Exception:
+            result = json.load(f)
+        if not isinstance(result, dict):
+            raise ValueError("invalid notification state")
+        return result
+    except FileNotFoundError:
         return {}
 
 
-def save_notify_state(date_str, channel_list):
-    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-    payload = {
-        "lastSentDate": date_str,
-        "lastSentAt": datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S (台灣時間)"),
-        "channels": channel_list,
-    }
-    with open(STATE_PATH, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+def update_notify_state(state, date_str, statuses, now):
+    completed = sorted(channel for channel, status in statuses.items() if status == "accepted")
+    payload = dict(state)
+    payload.update({"attemptDate": date_str, "channelStatus": statuses})
+    if completed:
+        accepted_before = set(state.get("channels") or []) if state.get("lastSentDate") == date_str else set()
+        payload.update({"lastSentDate": date_str, "channels": completed})
+        if set(completed) - accepted_before:
+            payload["lastSentAt"] = now.strftime("%Y-%m-%d %H:%M:%S (台灣時間)")
+    parent = os.path.dirname(os.path.abspath(STATE_PATH))
+    os.makedirs(parent, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=parent, delete=False) as f:
+        tmp_path = f.name
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, STATE_PATH)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+    return payload
+
+
+def status_for_day(state, date_str):
+    if state.get("attemptDate") == date_str:
+        statuses = state.get("channelStatus")
+        if not isinstance(statuses, dict) or any(v not in ("accepted", "uncertain") for v in statuses.values()):
+            raise ValueError("invalid channel notification state")
+        return dict(statuses)
+    if state.get("lastSentDate") == date_str:
+        return {channel: "accepted" for channel in (state.get("channels") or [])}
+    return {}
 
 
 def signed(val, fmt=".2f", suffix="%"):
@@ -185,117 +214,125 @@ def build_daily_0800_report(summary):
     return "\n".join(lines)
 
 
-def should_send_now(mode, today_tw):
-    if mode in ("daily", "force"):
-        return True, "manual-flag"
-    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
-    event_sched = os.environ.get("GITHUB_EVENT_SCHEDULE", "").strip()
+def scheduled_window(now, env):
+    if env.get("GITHUB_EVENT_NAME") != "schedule" or env.get("GITHUB_EVENT_SCHEDULE") not in MORNING_CRONS:
+        return False, "not-morning-schedule"
+    default_branch = env.get("ALPHATW_DEFAULT_BRANCH", "").strip()
+    if not default_branch or env.get("GITHUB_REF") != f"refs/heads/{default_branch}":
+        return False, "not-default-branch"
+    now_tw = now.astimezone(TW_TZ)
+    minutes = now_tw.hour * 60 + now_tw.minute
+    if not WINDOW_START <= minutes <= WINDOW_END:
+        return False, f"outside-taiwan-morning-window ({now_tw:%H:%M})"
+    return True, "morning-schedule"
 
-    # Manual GitHub Actions run always sends so user can test anytime
-    if event_name == "workflow_dispatch":
-        return True, "workflow_dispatch"
 
-    # Scheduled morning crons (08:00 TW primary + 08:10 TW backup) with daily dedup
-    state = load_notify_state()
-    already_sent_today = state.get("lastSentDate") == today_tw
+class DeliveryRejected(Exception):
+    """The provider explicitly refused the attempt; backup may retry."""
 
-    if event_sched in ("0 0 * * *", "10 0 * * *"):
-        if already_sent_today:
-            return False, f"already-sent-today ({today_tw})"
-        return True, f"schedule ({event_sched})"
 
-    # Local / fallback Taiwan time window check (07:45 ~ 08:45)
-    now_tw = datetime.now(TW_TZ)
-    hm = now_tw.hour * 100 + now_tw.minute
-    if not event_name and 745 <= hm <= 845 and not already_sent_today:
-        return True, f"local-morning-window ({hm})"
+class DeliveryUncertain(Exception):
+    """The request may already have been accepted; don't risk duplicate delivery."""
 
-    return False, f"non-0800-run (event={event_name}, schedule={event_sched})"
+
+def post_notification(url, body):
+    try:
+        resp = requests.post(url, json=body, timeout=(5, 15), allow_redirects=False)
+    except (requests.exceptions.ConnectTimeout, requests.exceptions.InvalidURL):
+        raise DeliveryRejected("connection was not established") from None
+    except requests.exceptions.RequestException:
+        raise DeliveryUncertain("network error; delivery not confirmed") from None
+    if 400 <= resp.status_code < 500:
+        raise DeliveryRejected(f"provider rejected HTTP {resp.status_code}")
+    if not 200 <= resp.status_code < 300:
+        raise DeliveryUncertain(f"provider returned HTTP {resp.status_code}; delivery not confirmed")
+    return resp
 
 
 def send_telegram(token, chat_id, text):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    resp = requests.post(
-        url,
-        json={"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True},
-        timeout=20,
-    )
-    if not resp.ok:
-        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-    j = resp.json()
-    if not j.get("ok"):
-        raise RuntimeError(f"Telegram API error: {j.get('description')}")
-    print(f"[OK] Telegram daily 08:00 briefing sent (message_id={j.get('result', {}).get('message_id')}).")
+    resp = post_notification(url, {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True})
+    try:
+        payload = resp.json()
+    except ValueError:
+        raise DeliveryUncertain("provider response could not be read") from None
+    if not isinstance(payload, dict) or "ok" not in payload:
+        raise DeliveryUncertain("provider response did not confirm delivery")
+    if payload["ok"] is not True:
+        raise DeliveryRejected("provider rejected the message")
 
 
 def send_discord(webhook_url, text):
-    resp = requests.post(webhook_url, json={"content": text[:1990]}, timeout=20)
-    if not resp.ok:
-        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
-    print("[OK] Discord daily 08:00 briefing sent.")
+    post_notification(webhook_url, {"content": text[:1990]})
 
 
-def main():
-    parser = argparse.ArgumentParser(description="AlphaTW Daily 08:00 Comprehensive Stock Push Notifier")
-    parser.add_argument("--mode", choices=["auto", "daily", "force"], default="auto")
-    parser.add_argument("--dry-run", action="store_true", help="Print briefing without sending")
-    args = parser.parse_args()
+def run_delivery(now, env, *, dry_run=False):
+    now_tw = now.astimezone(TW_TZ)
+    today = now_tw.date().isoformat()
+    if not dry_run:
+        allowed, reason = scheduled_window(now_tw, env)
+        if not allowed:
+            print(f"[SKIP] {reason}; notification state untouched")
+            return 0
 
     summary = load_summary()
     if not summary:
+        print("[ERROR] No market summary available")
+        return 1
+    report = build_daily_0800_report(summary)
+    if dry_run:
+        print(f"=== DRY RUN (no messages, no state changes) | {now_tw:%Y-%m-%d %H:%M} Asia/Taipei ===")
+        print(report)
         return 0
 
-    today_tw = datetime.now(TW_TZ).strftime("%Y-%m-%d")
-    dh = summary.get("dataHealth") or {}
-    print(
-        f"[INFO] Loaded market_summary.json | updatedAt={summary.get('updatedAt')} | "
-        f"health={dh.get('status', 'unknown')} | total={dh.get('totalSecurities', 0)}"
-    )
+    token = (env.get("TELEGRAM_BOT_TOKEN") or env.get("TELEGRAM") or "").strip()
+    chat = env.get("TELEGRAM_CHAT_ID", "").strip()
+    discord = env.get("DISCORD_WEBHOOK_URL", "").strip()
+    senders = {}
+    if token and chat:
+        senders["telegram"] = lambda: send_telegram(token, chat, report)
+    if discord:
+        senders["discord"] = lambda: send_discord(discord, report)
+    if not senders:
+        print("[ERROR] No delivery destination configured")
+        return 1
 
-    text = build_daily_0800_report(summary)
-    if args.dry_run:
-        print(f"=== DRY RUN [daily 08:00] (len={len(text)} chars) ===")
-        print(text)
-        return 0
+    try:
+        state = load_notify_state()
+        statuses = status_for_day(state, today)
+    except (OSError, ValueError):
+        print("[ERROR] Unreadable delivery state; no message was sent")
+        return 1
 
-    allowed, reason = should_send_now(args.mode, today_tw)
-    if not allowed:
-        print(f"[SKIP] Push skipped: {reason}")
-        return 0
-
-    tg_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM") or "").strip()
-    tg_chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
-    discord_url = (os.environ.get("DISCORD_WEBHOOK_URL") or "").strip()
-
-    print(
-        f"[INFO] Trigger reason={reason} | tg_token_set={bool(tg_token)} | "
-        f"tg_chat_set={bool(tg_chat)} | discord_set={bool(discord_url)}"
-    )
-
-    if not ((tg_token and tg_chat) or discord_url):
-        print("[SKIP] No Telegram/Discord credentials configured in environment. Skipping cleanly.")
-        return 0
-
-    sent_channels = []
-    if tg_token and tg_chat:
+    failures = False
+    for channel, send in senders.items():
+        previous = statuses.get(channel)
+        if previous:
+            print(f"[SKIP] {channel}: {previous} today ({today})")
+            failures |= previous == "uncertain"
+            continue
         try:
-            send_telegram(tg_token, tg_chat, text)
-            sent_channels.append("telegram")
-        except Exception as e:
-            print(f"[ERROR] Telegram send failed: {e}")
+            send()
+        except DeliveryRejected as exc:
+            print(f"[ERROR] {channel}: {exc}; backup may retry")
+            failures = True
+            continue
+        except DeliveryUncertain as exc:
+            print(f"[ERROR] {channel}: {exc}; backup will not duplicate")
+            statuses[channel] = "uncertain"
+            failures = True
+        else:
+            print(f"[OK] {channel}: accepted ({today}); handset receipt not verified")
+            statuses[channel] = "accepted"
+        state = update_notify_state(state, today, statuses, now_tw)
+    return int(failures)
 
-    if discord_url:
-        try:
-            send_discord(discord_url, text)
-            sent_channels.append("discord")
-        except Exception as e:
-            print(f"[ERROR] Discord send failed: {e}")
 
-    if sent_channels:
-        save_notify_state(today_tw, sent_channels)
-        print(f"[OK] Recorded notify state for {today_tw} ({', '.join(sent_channels)}).")
-
-    return 0
+def main():
+    parser = argparse.ArgumentParser(description="AlphaTW Taiwan Morning Briefing")
+    parser.add_argument("--dry-run", action="store_true", help="Print briefing without sending or updating state")
+    args = parser.parse_args()
+    return run_delivery(datetime.now(TW_TZ), os.environ, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

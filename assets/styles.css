@@ -1684,3 +1684,47 @@ table.data-table tbody tr:hover {
   .grid-2, .grid-4 { grid-template-columns: 1fr; }
   .tv-chart-box { height: 290px; }
 }
+
+/* AlphaTW research workspace */
+.research-home {margin-bottom:16px;padding:20px;background:linear-gradient(145deg,#122338,#0e1726 75%);border-color:#31506a}
+.research-kicker {color:#82e5dd;font-size:.8rem;letter-spacing:.08em;font-weight:700;display:flex;gap:.65rem;align-items:center}
+.research-home h1 {margin:8px 0;font-size:clamp(22px,4vw,32px)}
+.research-quote {display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;background:#30261a;color:#ffd496;border:1px solid #796034;border-radius:8px;padding:4px 8px;font-size:12px;line-height:1.45;max-width:100%}
+.research-quote[data-kind="fresh"] {background:#15312f;color:#9ae6d0;border-color:#377465}
+.research-summary{margin:12px 0;line-height:1.55;color:#c3d4e3;font-size:14px}
+.research-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.research-card {padding:10px 12px;background:#101b2c;border:1px solid #2f4559;border-radius:10px;line-height:1.5}
+.research-card a,.research-card button{color:#93eee1}
+.research-card summary {cursor:pointer;font-weight:700;color:#b7dce5}
+.research-card p {margin:6px 0}
+.research-card .research-open {text-align:left;background:none;border:0;padding:3px 0;font:inherit;font-weight:700;min-height:32px;cursor:pointer}
+.research-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.research-bt-meta {display:grid;gap:5px;margin:8px 0;color:#b8cbdc;line-height:1.6;font-size:12px}
+.research-bt-trade {display:flex;flex-wrap:wrap;gap:6px 12px;padding:8px;border:1px solid #30465d;border-radius:8px;font-size:12px;overflow-wrap:anywhere}
+.mobile-dock,.mobile-more{display:none}
+@media (max-width:860px) {
+  :root {--ticker-h:0px;--topbar-h:59px}
+  .ticker-strip,.sidebar,.topbar-actions,.kbd-badge {display:none}
+  .topbar {padding:0 11px;gap:9px}
+  .brand-title {font-size:14px;white-space:nowrap}
+  .brand-block {gap:5px;min-width:auto}
+  .brand-logo{width:27px;height:27px;font-size:13px}
+  .brand-title .pro-badge{display:none}
+  .omni-search-wrap{min-width:0;max-width:460px}
+  .omni-search-btn{min-height:42px;padding:0 7px}
+  .omni-search-btn span:not(.kbd-badge){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+  .mobile-dock{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;bottom:0;left:0;right:0;z-index:75;background:#101c2a;border-top:1px solid #38556e;padding:4px 4px max(4px,env(safe-area-inset-bottom));box-shadow:0 -4px 16px #050b1355}
+  .mobile-dock button,.mobile-more button{background:none;border:0;color:#b4c9d9;font:inherit;min-height:48px;cursor:pointer}
+  .mobile-dock button{font-size:18px;line-height:1.15}
+  .mobile-dock span{display:block;font-size:12px}
+  .mobile-dock button[aria-current],.mobile-dock button[aria-expanded=true]{color:#8ceee3;background:#21394a;border-radius:8px}
+  .mobile-more:not([hidden]){position:fixed;bottom:calc(68px + env(safe-area-inset-bottom));left:12px;right:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));z-index:76;box-shadow:0 4px 24px #000}
+  .mobile-more button{text-align:left;padding:8px;border-radius:6px;background:#1b2d3e;margin:3px}
+  .main-content {padding-bottom:calc(86px + env(safe-area-inset-bottom))}
+  .research-home{padding:14px}
+  .research-grid{grid-template-columns:1fr}
+  .research-card:nth-child(n+3){display:none}
+}
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track {animation:none}
+}

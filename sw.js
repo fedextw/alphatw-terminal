@@ -1,8 +1,10 @@
-const CACHE_NAME = "alphatw-promax-v12";
+const CACHE_NAME = "alphatw-research-v1";
 const SHELL_ASSETS = [
   "/",
   "/assets/styles.css",
   "/assets/app.js",
+  "/assets/research.js",
+  "/assets/event-radar.js",
   "/assets/icon.svg",
   "/manifest.json",
 ];

@@ -109,88 +109,137 @@ function calcATR(candles, period = 14) {
   return slice.reduce((a, b) => a + b, 0) / Math.max(slice.length, 1);
 }
 
+// Simulation assumptions, not a quote for the user's broker or a statutory rate.
+const BACKTEST_DEFAULTS = Object.freeze({
+  buyFeePct: 0.1425,
+  sellFeePct: 0.1425,
+  sellTaxPct: 0.3,
+  slippagePerSidePct: 0.1,
+});
+
+function completedDailyBars(candles, now = new Date()) {
+  // Daily Yahoo bars may still be partial during the trading session. Never use the
+  // live MIS merge here. Leave a post-close buffer for the upstream daily feed.
+  const local = new Date(now.getTime() + 8 * 3600 * 1000);
+  const today = local.toISOString().slice(0, 10);
+  const ready = local.getUTCHours() >= 14;
+  return candles.filter((c) => c.time < today || (ready && c.time === today));
+}
+
 /**
- * 1-Year Strategy Backtest:
- * Buy when Close > MA20 AND 50 <= RSI(14) <= 70 (when not holding).
- * Exit when Close < MA20 (stop-loss/trend-break) OR held >= 20 trading days.
+ * Evaluate signals on completed daily closes, execute at a later eligible open.
+ * Position sizing: 100% of simulated equity per trade, fractional units allowed.
+ * An open trade is marked at the last close with estimated sale costs, not counted
+ * as a completed trade. Drawdown is observed at fills and daily closes only.
  */
-function runStrategyBacktest(candles, ma20Arr, rsiArr) {
+function runStrategyBacktest(candles, ma20Arr, rsiArr, assumptions = {}) {
+  const costs = { ...BACKTEST_DEFAULTS, ...assumptions };
+  const buyFee = costs.buyFeePct / 100;
+  const sellFee = costs.sellFeePct / 100;
+  const sellTax = costs.sellTaxPct / 100;
+  const slip = costs.slippagePerSidePct / 100;
+  const validPrice = (x) => Number.isFinite(x) && x > 0;
+  const tradable = (c) => c.hasReportedOpen !== false && validPrice(c.open) && c.volume > 0;
+  const closeAvailable = (c) => validPrice(c.close) && c.volume > 0;
+  const entryCashPerShare = (px) => px * (1 + slip) * (1 + buyFee);
+  const exitCashPerShare = (px) => px * (1 - slip) * (1 - sellFee - sellTax);
+  const metrics = (entry, exit) => {
+    const gross = exit / entry;
+    const net = exitCashPerShare(exit) / entryCashPerShare(entry);
+    return { gross, net };
+  };
+  const pct = (multiplier) => round2((multiplier - 1) * 100);
   const trades = [];
-  let inPosition = false;
-  let entryIdx = -1;
-  let entryPrice = 0;
+  const rawReturns = [];
+  let pending = null, position = null;
+  let netCash = 1, grossCash = 1, peak = 1, maxDrawdown = 0;
+  let mark = null;
+  let tradedSessions = 0;
+  const firstSignalIdx = 19;
+  const observe = (equity) => {
+    peak = Math.max(peak, equity);
+    maxDrawdown = Math.min(maxDrawdown, (equity / peak - 1) * 100);
+  };
 
-  let equity = 1.0;
-  let peakEquity = 1.0;
-  let maxDrawdown = 0.0;
-
-  for (let i = 20; i < candles.length; i++) {
+  for (let i = firstSignalIdx; i < candles.length; i++) {
     const c = candles[i];
-    const ma20 = ma20Arr[i];
-    const rsi = rsiArr[i];
-    if (ma20 == null || rsi == null) continue;
-
-    if (!inPosition) {
-      if (c.close > ma20 && rsi >= 50 && rsi <= 70) {
-        inPosition = true;
-        entryIdx = i;
-        entryPrice = c.close;
-      }
-    } else {
-      const holdDays = i - entryIdx;
-      const unrealized = c.close / entryPrice;
-      const curEquity = equity * unrealized;
-      if (curEquity > peakEquity) peakEquity = curEquity;
-      const dd = ((curEquity - peakEquity) / peakEquity) * 100;
-      if (dd < maxDrawdown) maxDrawdown = dd;
-
-      let exitReason = "";
-      if (c.close < ma20) exitReason = "跌破MA20停損";
-      else if (holdDays >= 20) exitReason = "持有滿20日出場";
-      else if (i === candles.length - 1) exitReason = "期末結算";
-
-      if (exitReason) {
-        const retPct = ((c.close - entryPrice) / entryPrice) * 100;
-        equity *= c.close / entryPrice;
-        if (equity > peakEquity) peakEquity = equity;
-        const ddAfter = ((equity - peakEquity) / peakEquity) * 100;
-        if (ddAfter < maxDrawdown) maxDrawdown = ddAfter;
-
+    // Evaluate pending orders before using any information from today's close.
+    if (tradable(c) && pending) {
+      if (pending.side === "buy") {
+        position = { entry: c.open, entryDate: c.time, entrySignalDate: pending.date, session: tradedSessions };
+        observe(netCash * metrics(position.entry, c.open).net);
+      } else {
+        const m = metrics(position.entry, c.open);
+        netCash *= m.net;
+        grossCash *= m.gross;
+        observe(netCash);
+        rawReturns.push((m.net - 1) * 100);
         trades.push({
-          entryDate: candles[entryIdx].time,
-          exitDate: c.time,
-          entryPrice: round2(entryPrice),
-          exitPrice: round2(c.close),
-          holdDays,
-          returnPct: round2(retPct),
-          exitReason,
+          entryDate: position.entryDate, exitDate: c.time, entrySignalDate: position.entrySignalDate,
+          exitSignalDate: pending.date, holdDays: tradedSessions - position.session,
+          entryPrice: position.entry, exitPrice: c.open,
+          entryFillPrice: round2(position.entry * (1 + slip)), exitFillPrice: round2(c.open * (1 - slip)),
+          returnPct: pct(m.net), grossReturnPct: pct(m.gross), netReturnPct: pct(m.net),
+          // Cost drag in percentage points of return (not a broker commission rate).
+          costPct: round2((m.gross - m.net) * 100),
+          costsPerShare: {
+            buyFee: round2(position.entry * (1 + slip) * buyFee),
+            sellFee: round2(c.open * (1 - slip) * sellFee),
+            sellTax: round2(c.open * (1 - slip) * sellTax),
+            slippage: round2((position.entry + c.open) * slip),
+          },
+          exitReason: pending.reason,
         });
-        inPosition = false;
-        entryIdx = -1;
+        position = null;
+        mark = null;
       }
+      pending = null;
+    }
+    if (closeAvailable(c)) tradedSessions++;
+    if (position && closeAvailable(c)) {
+      mark = { date: c.time, price: c.close };
+      observe(netCash * metrics(position.entry, mark.price).net);
+    }
+    if (pending || !closeAvailable(c)) continue;
+    const ma20 = ma20Arr[i], rsi = rsiArr[i];
+    if (!position && Number.isFinite(ma20) && Number.isFinite(rsi) && c.close > ma20 && rsi >= 50 && rsi <= 70) {
+      pending = { side: "buy", date: c.time };
+    } else if (position) {
+      const reason = Number.isFinite(ma20) && c.close < ma20 ? "收盤跌破 MA20" :
+        tradedSessions - position.session >= 20 ? "持有滿 20 個交易日" : null;
+      if (reason) pending = { side: "sell", date: c.time, reason };
     }
   }
 
   const totalTrades = trades.length;
-  const winCount = trades.filter((t) => t.returnPct > 0).length;
-  const winRate = totalTrades ? round2((winCount / totalTrades) * 100) : 0;
-  const avgReturnPct = totalTrades
-    ? round2(trades.reduce((a, t) => a + t.returnPct, 0) / totalTrades)
-    : 0;
-  const totalReturnPct = round2((equity - 1.0) * 100);
-  const bestTradePct = totalTrades ? Math.max(...trades.map((t) => t.returnPct)) : 0;
-  const worstTradePct = totalTrades ? Math.min(...trades.map((t) => t.returnPct)) : 0;
-
+  const winCount = rawReturns.filter((r) => r > 0).length;
+  const openMetrics = position && mark ? metrics(position.entry, mark.price) : null;
+  const netReturnPct = pct(netCash * (openMetrics?.net ?? 1));
+  const grossReturnPct = pct(grossCash * (openMetrics?.gross ?? 1));
+  const benchmarkStart = candles.slice(firstSignalIdx + 1).find(tradable);
+  const benchmarkEnd = candles.findLast(closeAvailable);
+  const benchmark = benchmarkStart && benchmarkEnd && benchmarkStart.time <= benchmarkEnd.time
+    ? metrics(benchmarkStart.open, benchmarkEnd.close) : null;
   return {
-    ruleSummary: "站上 MA20 且 RSI 50~70 買進；跌破 MA20 停損或滿 20 日出場（近 1 年日線）",
-    trades: totalTrades,
-    winCount,
-    winRate,
-    avgReturnPct,
-    totalReturnPct,
+    ruleSummary: "日線收盤站上 MA20 且 RSI 50～70 產生買進訊號；收盤跌破 MA20 或持有滿 20 個交易日產生出場訊號。",
+    executionNote: "訊號於收盤確認，下一個具有有效開盤價與成交量的交易日開盤模擬成交。未平倉以最後收盤估算，含假設賣出成本；基準同標的買入持有。未模擬漲跌停排隊、未計現金配息，回撤僅按成交與收盤估算。",
+    costs,
+    period: { start: candles[firstSignalIdx + 1]?.time ?? null, end: candles.at(-1)?.time ?? null, bars: candles.length },
+    trades: totalTrades, winCount, winRate: totalTrades ? round2((winCount / totalTrades) * 100) : 0,
+    avgReturnPct: totalTrades ? round2(rawReturns.reduce((a, b) => a + b, 0) / totalTrades) : 0,
+    totalReturnPct: netReturnPct, netReturnPct, grossReturnPct,
+    benchmarkNetReturnPct: benchmark ? pct(benchmark.net) : null,
+    benchmarkGrossReturnPct: benchmark ? pct(benchmark.gross) : null,
     maxDrawdownPct: round2(maxDrawdown),
-    bestTradePct: round2(bestTradePct),
-    worstTradePct: round2(worstTradePct),
+    bestTradePct: totalTrades ? round2(Math.max(...rawReturns)) : 0,
+    worstTradePct: totalTrades ? round2(Math.min(...rawReturns)) : 0,
+    sampleWarning: candles.length < 21 ? "可用日線不足，尚無可回測區間" :
+      totalTrades < 10 ? "已完成交易少於 10 筆，樣本不足，請勿以勝率下結論" : null,
+    openPosition: openMetrics ? { entryDate: position.entryDate, entryPrice: position.entry,
+      entrySignalDate: position.entrySignalDate, markDate: mark.date, markPrice: mark.price,
+      grossReturnPct: pct(openMetrics.gross), netReturnPct: pct(openMetrics.net) } : null,
+    pendingOrder: pending,
+    tradeLog: trades,
     recentTrades: trades.slice(-5).reverse(),
   };
 }
@@ -337,6 +386,7 @@ async function fetchYahooChart(symbol, timeframe = "1d") {
           byDate.set(time, {
             time,
             open: round2(open),
+            hasReportedOpen: Number.isFinite(quote.open?.[i]) && quote.open[i] > 0,
             high: round2(high),
             low: round2(low),
             close: round2(close),
@@ -487,7 +537,8 @@ module.exports = async (req, res) => {
 
   const tfMeta = TIMEFRAME_CONFIG[effectiveTf] || TIMEFRAME_CONFIG["1d"];
   const { symbol, meta } = chartData;
-  let candles = chartData.candles;
+  // Keep the original history intact for the backtest: live chart merge mutates.
+  let candles = chartData.candles.map((c) => ({ ...c }));
   const liveTick = await liveTickPromise;
 
   if (!tfMeta.isIntraday) {
@@ -562,8 +613,14 @@ module.exports = async (req, res) => {
     });
   }
 
-  // 1-Year Strategy Backtest (for full stock Deep Dive load)
-  const backtest = runStrategyBacktest(candles, ma20Arr, rsiArr);
+  // Backtest always uses independent completed daily history, never the chart
+  // range/timeframe or live-merged chart candles.
+  const dailyHistory = effectiveTf === "1d" ? chartData.candles :
+    (await fetchYahooChart(symbol, "1d"))?.candles ?? [];
+  const backtestCandles = completedDailyBars(dailyHistory);
+  const backtestCloses = backtestCandles.map((c) => c.close);
+  const backtest = runStrategyBacktest(backtestCandles, calcSMA(backtestCloses, 20),
+    calcRSISeries(backtestCloses, 14), isEtf ? { sellTaxPct: 0.1 } : {});
 
   const ma5 = last.ma5 ?? price;
   const ma20 = last.ma20 ?? price;
@@ -837,3 +894,7 @@ module.exports = async (req, res) => {
     candles: enrichedCandles,
   });
 };
+
+// Export pure simulation for deterministic tests without invoking upstream APIs.
+module.exports.runStrategyBacktest = runStrategyBacktest;
+module.exports.completedDailyBars = completedDailyBars;
