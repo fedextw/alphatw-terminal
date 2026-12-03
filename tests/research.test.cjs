@@ -5,7 +5,7 @@ const now = Date.parse("2026-12-03T10:29:10+08:00");
 const q = {time:"10:28:00",date:"20261203",quoteType:"trade"};
 test("accepts timestamped official trades only when fresh, never stale, future or indicative",()=>{
   assert.equal(quoteInfo(q,"realtime","TWSE MIS",now).fresh,true);
-  for (const x of [{time:"10:23:00"},{time:"10:30:10"},{date:"20261202"},{quoteType:"bidask"},{quoteType:"prev"},{time:""},{quoteType:"commercial_api"}]) 
+  for (const x of [{time:"10:23:00"},{time:"10:30:10"},{date:"20261202"},{quoteType:"bidask"},{quoteType:"prev"},{time:""},{quoteType:"commercial_api"}])
     assert.equal(quoteInfo({...q,...x},"realtime","TWSE MIS",now).fresh,false);
 });
 test("delayed and cache statuses remain non-triggerable and do not label fetch time as execution",()=>{
