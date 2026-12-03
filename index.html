@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261203-journal1" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261203-news1" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -154,7 +154,7 @@
       <button id="mobileMoreBtn" aria-expanded="false" aria-controls="mobileMoreMenu">⋯<span>更多</span></button>
     </nav>
     <div id="mobileMoreMenu" class="mobile-more card" hidden>
-      <button data-mobile-view="journal">選股成績簿</button><button data-mobile-view="alpha">規則選股</button><button data-mobile-view="smartmoney">持股分布</button>
+      <button data-mobile-view="news">全球新聞影響</button><button data-mobile-view="journal">選股成績簿</button><button data-mobile-view="alpha">規則選股</button><button data-mobile-view="smartmoney">持股分布</button>
       <button data-mobile-view="dividend">存股與 ETF</button><button data-mobile-view="deepdive">個股診斷</button>
       <button data-mobile-view="pk">個股比較</button><button data-mobile-view="builder">投組研究</button>
       <button id="mobileAiBtn">AI 分析</button><button id="mobileFontBtn">切換大字</button>
@@ -187,6 +187,7 @@
         <span class="nav-badge" id="navTotalCount">2.3K</span>
       </button>
 
+      <button class="nav-item" data-view="news" type="button"><i data-lucide="newspaper" style="width:17px;height:17px;"></i><span>全球新聞影響</span></button>
       <button class="nav-item" data-view="journal" type="button">
         <i data-lucide="notebook-pen" style="width:17px;height:17px;"></i><span>選股成績簿</span>
       </button>
@@ -227,7 +228,7 @@
             <div class="research-quote" id="researchQuoteStatus">正在讀取行情來源…</div>
             <div class="research-summary" id="researchMarketSummary">正在讀取市場廣度…</div>
             <div class="research-links">
-              <button type="button" class="btn btn-primary" onclick="switchView('journal')">查看選股成績簿</button>
+              <button type="button" class="btn btn-primary" onclick="switchView('news')">全球新聞影響</button><button type="button" class="btn btn-ghost" onclick="switchView('journal')">查看選股成績簿</button>
               <button type="button" class="btn btn-ghost" onclick="openWatchlistEvents()">自選股事件</button>
             </div>
           </div>
@@ -1759,6 +1760,42 @@
         </details>
       </section>
 
+      <section id="view-news" class="view-panel">
+        <header class="page-header news-header">
+          <div><div class="research-kicker">ALPHATW / 全球大事到台股</div>
+            <h1 class="page-title">全球新聞影響雷達</h1>
+            <p class="page-desc">先看受影響對象、可能方向和原因，再決定要不要追原文。僅涵蓋下方列出的來源，不是全網快訊。</p>
+          </div>
+          <button class="btn btn-ghost" id="newsRefresh" type="button">更新新聞</button>
+        </header>
+        <section class="card news-controls" aria-label="篩選新聞">
+          <div class="news-filters">
+            <label>主題<select class="input" id="newsTopic"><option value="">全部主題</option></select></label>
+            <label>影響方向<select class="input" id="newsDirection">
+              <option value="">全部方向</option><option value="up">可能偏多</option><option value="down">可能偏空</option>
+              <option value="mixed">多空皆有</option><option value="unknown">待確認</option>
+            </select></label>
+            <label>公司／代號<input class="input" type="search" id="newsQuery" placeholder="例：2330、台積電" maxlength="50"></label>
+            <label class="news-watch"><input type="checkbox" id="newsWatch"> 只看自選股</label>
+          </div>
+          <p id="newsStatus" class="journal-status" role="status">尚未讀取來源。</p>
+          <details><summary>涵蓋來源與更新狀態</summary><ul id="newsSources"></ul></details>
+        </section>
+        <details class="card news-try">
+          <summary>試分析一則標題</summary>
+          <p>僅在這個頁面判讀你貼的文字，不會上傳，也不查證內容。</p>
+          <form id="newsTryForm">
+            <label for="newsTryTitle">新聞標題</label>
+            <input class="input" id="newsTryTitle" maxlength="300" placeholder="例：晶片開發訂單由台積電取得" required>
+            <button class="btn btn-primary" type="submit">看影響</button>
+            <button class="btn btn-ghost" type="button" id="newsTryExample">填入示例</button>
+          </form>
+          <div id="newsTryResult" class="news-try-result" aria-live="polite"></div>
+        </details>
+        <div id="newsFeed" class="news-feed"></div>
+        <button class="btn btn-ghost news-more" id="newsMore" type="button" hidden>看更多新聞</button>
+      </section>
+
       <!-- Professional Compliance Footer -->
       <footer class="compliance-footer">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
@@ -1984,9 +2021,11 @@
     </div>
   </div>
 
-  <script src="/assets/event-radar.js?v=20261203-journal1"></script>
-  <script src="/assets/research.js?v=20261203-journal1"></script>
-  <script src="/assets/pick-journal.js?v=20261203-journal1"></script>
-  <script src="/assets/app.js?v=20261203-journal1"></script>
+  <script src="/assets/event-radar.js?v=20261203-news1"></script>
+  <script src="/assets/research.js?v=20261203-news1"></script>
+  <script src="/assets/pick-journal.js?v=20261203-news1"></script>
+  <script src="/assets/news-impact-rules.js?v=20261203-news1"></script>
+  <script src="/assets/news-impact.js?v=20261203-news1"></script>
+  <script src="/assets/app.js?v=20261203-news1"></script>
 </body>
 </html>

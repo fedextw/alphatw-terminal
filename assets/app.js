@@ -333,10 +333,13 @@ async function bootstrap() {
   bindGlobalEvents();
   updateWebNotifStatusUI();
   refreshIcons();
-  if (location.hash === "#journal") switchView("journal", false);
-  window.addEventListener("popstate", () => {
-    if (location.hash === "#journal" || STATE.currentView === "journal") switchView(location.hash === "#journal" ? "journal" : "dashboard", false);
-  });
+  const goHash = () => {
+    const page = location.hash.slice(1);
+    if (["journal","news"].includes(page)) switchView(page, false);
+    else if (["journal","news"].includes(STATE.currentView)) switchView("dashboard", false);
+  };
+  goHash();
+  window.addEventListener("popstate", goHash);
 
   try {
     const sumRes = await fetch(`/data/market_summary.json?t=${Date.now()}`, { cache: "no-store" });
@@ -440,8 +443,9 @@ async function loadFullStockSnapshot() {
 /* ---------- Navigation ---------- */
 function setJournalRoute(viewName) {
   const hash = location.hash;
-  if (viewName === "journal" && hash !== "#journal") history.pushState(null,"","#journal");
-  if (viewName !== "journal" && hash === "#journal") history.pushState(null,"",location.pathname+location.search);
+  const routed = ["journal","news"];
+  if (routed.includes(viewName) && hash !== "#"+viewName) history.pushState(null,"","#"+viewName);
+  if (!routed.includes(viewName) && routed.includes(hash.slice(1))) history.pushState(null,"",location.pathname+location.search);
 }
 
 function openWatchlistEvents() {
@@ -500,8 +504,10 @@ function switchView(viewName, updateRoute = true, scroll = true) {
     renderPortfolioView();
   } else if (viewName === "journal") {
     window.AlphaTWJournal?.open(document.getElementById("view-journal"), openStockDeepDive);
+  } else if (viewName === "news") {
+    window.AlphaTWNews?.open(target, {watchlist:()=>STATE.watchlist, openStock:openStockDeepDive});
   }
-  if (viewName !== "journal") triggerViewLiveSync();
+  if (!["news","journal"].includes(viewName)) triggerViewLiveSync();
   refreshIcons();
 }
 

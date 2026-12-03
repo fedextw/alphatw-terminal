@@ -1788,3 +1788,32 @@ table.data-table tbody tr:hover {
  .journal-row details{grid-row:2}
  .journal-row .btn{min-height:42px}
 }
+
+.news-controls{margin-bottom:14px}.news-controls summary,.news-try summary{cursor:pointer;color:#a5dcdf;padding:8px 0}
+.news-controls ul{padding-left:24px;color:#c1cfe0;font-size:13px;line-height:1.8}
+.news-controls a,.news-card a{color:#8be9de;text-decoration:underline}
+.news-header p{line-height:1.6}
+.news-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:12px;align-items:end}
+.news-filters label{display:grid;gap:5px;font-size:13px;color:#c9d7e5}
+.news-filters .input,.news-try .input{min-height:42px;width:100%}
+.news-filters .news-watch{display:flex;align-items:center;min-height:42px}
+.news-feed{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.news-card{background:#101c2b;border:1px solid #334a61;border-radius:11px;padding:14px;overflow-wrap:anywhere;display:grid;gap:7px;align-content:start}
+.news-card h2{font-size:17px;line-height:1.4;color:#eef6fd}
+.news-card p,.news-card details,.news-try p{font-size:13px;line-height:1.6;color:#c3d0de}
+.news-card summary{cursor:pointer;color:#a9e8e0}
+.news-card-meta,.news-stocks{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:#c6d2df}
+.news-card .news-stocks .btn{font-size:12px;min-height:34px}
+.news-dir{font-weight:700;padding:3px 7px;border-radius:6px;background:#263245;color:#e1e8f2}
+.news-dir.up{color:#ffb8bc;background:#492632}.news-dir.down{color:#abedc6;background:#1e3c32}
+.news-dir.mixed,.news-dir.unknown{color:#ffe0a6;background:#453721}
+.news-more{margin:12px 0}.news-more[hidden]{display:none}
+.news-try{margin-bottom:14px}
+.news-try form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
+.news-try form label{font-size:13px}.news-try .input{flex:1 1 230px}
+.news-try-result:not(:empty){margin-top:12px}
+@media(max-width:767px){
+  .news-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .news-feed{grid-template-columns:1fr}
+  .news-card{padding:12px}
+}
