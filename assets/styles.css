@@ -1728,3 +1728,63 @@ table.data-table tbody tr:hover {
 @media (prefers-reduced-motion: reduce) {
   .ticker-track {animation:none}
 }
+
+/* Research home and original-rank performance journal */
+.research-home {display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:24px;padding:24px}
+.research-candidates {min-width:0}
+.research-section-title{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px}
+.research-section-title h2{font-size:17px;font-weight:700}
+.research-grid{grid-template-columns:minmax(0,1fr);gap:7px}
+.research-grid .research-card{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:7px;padding:6px 10px;overflow-wrap:anywhere}
+.research-grid .research-card summary{min-height:32px;display:flex;cursor:pointer;align-items:center;font-size:.86rem}
+.research-grid .research-card summary::after{content:"+";margin-left:5px;color:#82e5dd}
+.research-grid .research-card [open] summary::after{content:"−"}
+.research-grid .research-card:has(details[open]){grid-template-columns:1fr}
+.research-links .btn{min-height:42px}
+.journal-header{margin-bottom:16px}
+.journal-header h1{margin:7px 0 4px;font-size:clamp(23px,3.6vw,32px)}
+.journal-control{margin-bottom:14px}
+.journal-controls{display:flex;align-items:end;gap:12px;flex-wrap:wrap}
+.journal-controls label{display:grid;gap:5px;color:#bbccde;font-size:13px}
+.journal-controls input,.journal-controls select{min-height:42px;max-width:100%}
+.journal-horizons{display:flex;gap:4px}
+.journal-horizons .btn{min-height:42px;background:#101e2c;border:1px solid #43576e;color:#cbdaec}
+.journal-horizons .btn[aria-pressed=true]{background:#214740;border-color:#5fa89e;color:#c0faea}
+.journal-status{min-height:21px;margin-top:10px;color:#c4d4e2;font-size:13px;line-height:1.6}
+.journal-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.journal-kpi{padding:12px;background:#132235;border:1px solid #334b64;border-radius:10px;color:#c6d5e3;font-size:13px}
+.journal-kpi strong{display:block;font:600 clamp(17px,3vw,23px) var(--font-mono);color:#f0f7fd;margin-top:5px}
+.journal-rows{display:grid;gap:9px}
+.journal-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.4fr) minmax(0,1fr);align-items:start;gap:10px;background:#101b2a;border:1px solid #33485e;border-radius:11px;padding:12px}
+.journal-row .btn{font-weight:700;min-height:38px;text-align:left;padding-left:0;color:#8be9de}
+.journal-row p,.journal-row details,.journal-method div{font-size:13px;line-height:1.6;color:#becddd}
+.journal-row summary,.journal-method summary{cursor:pointer;min-height:36px;padding-block:6px;color:#a5dcdf;font-weight:600}
+.journal-result{font-family:var(--font-mono);font-size:16px;font-weight:700}
+.journal-result.positive{color:#ffa4ac}.journal-result.negative{color:#8be5b0}.journal-result.pending{color:#ffd397}
+.journal-method{margin-top:14px}
+:where(button,select,summary,a,input):focus-visible{outline:2px solid #77e7db;outline-offset:3px}
+@media(max-width:900px){
+ .research-home{grid-template-columns:1fr;gap:16px;padding:16px}
+ .research-candidates{padding-top:10px;border-top:1px solid #35485d}
+ .journal-row{grid-template-columns:1fr 1fr;gap:4px 10px}
+ .journal-row details{grid-column:1/-1}
+}
+@media(max-width:420px){
+ .journal-controls{gap:8px}
+ .journal-controls label{min-width:0;flex:1 1 120px}
+ .journal-kpis{gap:6px}
+ .journal-kpi{padding:8px}
+ .journal-kpi strong{font-size:16px;overflow-wrap:anywhere}
+}
+.research-search-empty{padding:24px;text-align:center;color:#b7c8da;font-size:14px}
+.research-search-empty button{margin-left:8px;min-height:40px}
+#journalRetry[hidden]{display:none}
+.omni-search-btn{min-width:0;text-align:left}
+.omni-search-btn>span:not(.kbd-badge){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.omni-search-btn>.kbd-badge{white-space:nowrap;flex:0 0 auto}
+.journal-method a{color:#8be9de;text-decoration:underline}
+@media(max-width:900px){
+ .journal-row > div:last-child{grid-column:2;grid-row:1}
+ .journal-row details{grid-row:2}
+ .journal-row .btn{min-height:42px}
+}

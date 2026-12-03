@@ -9,6 +9,7 @@ const STATE = {
   allLoaded: false,
   allLoading: null,
   indexLoading: null,
+  indexState: "idle",
   quoteMeta: new Map(),
   indexQuote: null,
   breadthSnapshot: null,
@@ -332,6 +333,10 @@ async function bootstrap() {
   bindGlobalEvents();
   updateWebNotifStatusUI();
   refreshIcons();
+  if (location.hash === "#journal") switchView("journal", false);
+  window.addEventListener("popstate", () => {
+    if (location.hash === "#journal" || STATE.currentView === "journal") switchView(location.hash === "#journal" ? "journal" : "dashboard", false);
+  });
 
   try {
     const sumRes = await fetch(`/data/market_summary.json?t=${Date.now()}`, { cache: "no-store" });
@@ -370,17 +375,25 @@ async function bootstrap() {
 
 function loadSearchIndex() {
   if (STATE.indexLoading) return STATE.indexLoading;
+  STATE.indexState = "loading";
   STATE.indexLoading = fetchWithAbort("/data/search_index.json", {}, 8000).then(async res => {
     if (!res.ok) throw new Error("search index unavailable");
     const { stocks } = await res.json();
     if (!Array.isArray(stocks)) throw new Error("search index invalid");
+    STATE.indexState = "ready";
     for (const stock of stocks) {
       if (!STATE.stockMap.has(stock.code)) STATE.stockMap.set(stock.code, stock);
     }
     if (document.getElementById("searchModal")?.classList.contains("open")) {
       renderOmniResults(document.getElementById("omniSearchInput").value);
     }
-  }).catch(() => { STATE.indexLoading = null; });
+  }).catch(() => {
+    STATE.indexLoading = null;
+    STATE.indexState = "failed";
+    if (document.getElementById("searchModal")?.classList.contains("open")) {
+      renderOmniResults(document.getElementById("omniSearchInput").value);
+    }
+  });
   return STATE.indexLoading;
 }
 
@@ -425,7 +438,21 @@ async function loadFullStockSnapshot() {
 }
 
 /* ---------- Navigation ---------- */
-function switchView(viewName) {
+function setJournalRoute(viewName) {
+  const hash = location.hash;
+  if (viewName === "journal" && hash !== "#journal") history.pushState(null,"","#journal");
+  if (viewName !== "journal" && hash === "#journal") history.pushState(null,"",location.pathname+location.search);
+}
+
+function openWatchlistEvents() {
+  switchView("portfolio", true, false);
+  const heading = document.getElementById("eventRadarHeading");
+  heading?.focus({preventScroll:true});
+  document.getElementById("eventRadarPanel")?.scrollIntoView({block:"start"});
+}
+
+function switchView(viewName, updateRoute = true, scroll = true) {
+  if (updateRoute) setJournalRoute(viewName);
   STATE.currentView = viewName;
   if (["screener", "portfolio", "builder", "pk"].includes(viewName)) loadAllStocks();
   updateMobileNav(viewName);
@@ -444,7 +471,7 @@ function switchView(viewName) {
     btn.classList.toggle("active", btn.dataset.view === viewName);
   });
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (scroll) window.scrollTo({ top: 0, behavior: "instant" });
 
   if (viewName === "dashboard" && STATE.taiexChart) {
     setTimeout(() => STATE.taiexChart.timeScale().fitContent(), 60);
@@ -471,8 +498,10 @@ function switchView(viewName) {
     renderBuilderView();
   } else if (viewName === "portfolio") {
     renderPortfolioView();
+  } else if (viewName === "journal") {
+    window.AlphaTWJournal?.open(document.getElementById("view-journal"), openStockDeepDive);
   }
-  triggerViewLiveSync();
+  if (viewName !== "journal") triggerViewLiveSync();
   refreshIcons();
 }
 
@@ -529,7 +558,8 @@ function renderResearchHome() {
   const denom = (+b.up || 0) + (+b.down || 0) + (+b.flat || 0);
   const breadth = denom ? Math.round(100 * (+b.up || 0) / denom) : null;
   const pct = s.taiex?.changePct == null ? NaN : Number(s.taiex.changePct);
-  const status = Number.isFinite(pct) && breadth !== null ? (pct > 0 && breadth < 40 ? "指數上漲，個股偏弱" : pct < 0 && breadth > 60 ? "指數下跌，多數個股上漲" : "指數與市場廣度分開看") : "市場資料不足";
+  const comparable = !STATE.indexQuote && Boolean(s.dataHealth?.tradeDate && s.taiex?.candles?.at(-1)?.time === s.dataHealth.tradeDate);
+  const status = !comparable ? "加權報價與全市場快照分開看" : Number.isFinite(pct) && breadth !== null ? (pct > 0 && breadth < 40 ? "指數上漲，個股偏弱" : pct < 0 && breadth > 60 ? "指數下跌，多數個股上漲" : "指數與市場廣度分開看") : "市場資料不足";
   document.getElementById("researchMarketSummary").textContent = `${status}｜加權 ${Number.isFinite(pct) ? fmtSignedPct(pct) : "—"} · 快照上漲占比 ${breadth ?? "—"}${breadth === null ? "" : "%"}${s.dataHealth?.tradeDate ? "（"+s.dataHealth.tradeDate+"）" : ""}`;
   const holder = document.getElementById("researchHomePicks");
   const picks = s.picks?.alphaBuy || [];
@@ -538,7 +568,6 @@ function renderResearchHome() {
   holder.dataset.snapshot = key;
   holder.innerHTML = picks.slice(0,3).filter(st => /^[0-9A-Z]{4,6}$/.test(st.code)).map(st =>
     `<article class="research-card">
-       <div class="research-kicker">規則選股 · 研究候選</div>
        <button class="research-open" onclick="openStockDeepDive('${st.code}')">${st.code} ${escapeHtml(st.name)} ›</button>
        <details><summary>為何上榜／風險</summary>${researchEvidence(st)}</details>
      </article>`).join("") || '<p class="text-muted">目前沒有研究候選。</p>';
@@ -981,7 +1010,8 @@ function applyLiveQuotesPayload(data) {
   } else if (STATE.currentView === "builder") {
     renderBuilderView();
   } else if (STATE.currentView === "portfolio") {
-    renderPortfolioView();
+    const focused = document.activeElement;
+    if (!focused?.matches("#view-portfolio input, #view-portfolio textarea, #view-portfolio select")) renderPortfolioView();
   } else if (STATE.currentView === "deepdive" && STATE.ddCode && qMap[STATE.ddCode]) {
     const q = qMap[STATE.ddCode];
     const pEl = document.getElementById("ddPrice");
@@ -1176,7 +1206,10 @@ async function refreshStaticSnapshotSilent() {
     if (freshSum && freshSum.taiex) {
       STATE.summary = freshSum;
       STATE.indexQuote = null;
-      STATE.quoteMeta.clear();
+      // Retain displayed prices with a non-live label unless replaced by this snapshot.
+      STATE.quoteMeta.forEach((meta, code) => STATE.quoteMeta.set(code, {
+        label: "上一筆參考報價 · 非即時", fresh: false, stamp: meta.stamp,
+      }));
       STATE.breadthSnapshot = {...freshSum.breadth};
       STATE.liveLastSnapshotAt = Date.now();
       Object.values(freshSum.picks || {}).forEach((arr) =>
@@ -1188,6 +1221,21 @@ async function refreshStaticSnapshotSilent() {
       STATE.allStocks = freshAll.stocks;
       STATE.allLoaded = true;
       STATE.allStocks.forEach((s) => STATE.stockMap.set(s.code, s));
+    }
+    if (freshSum?.taiex) {
+      const snapshotDay = freshSum.dataHealth?.tradeDate;
+      const candidates = freshAll?.dataHealth?.tradeDate === snapshotDay ? freshAll.stocks
+        : Object.values(freshSum.picks || {}).flat().concat(freshSum.smartMoneyPicks || []);
+      const item = candidates?.find(x=>x.code===STATE.ddCode);
+      if (STATE.currentView === "deepdive" && item?.price > 0) {
+        const p = document.getElementById("ddPrice");
+        const c = document.getElementById("ddChange");
+        p.textContent = fmtPrice(item.price);
+        p.className = `mono ${chgClass(item.changePct)}`;
+        c.textContent = `${fmtSignedNum(item.change,2)} (${fmtSignedPct(item.changePct)})`;
+        c.className = `mono ${chgClass(item.changePct)}`;
+        STATE.quoteMeta.set(STATE.ddCode,{label:`盤後快照 · 交易日 ${snapshotDay || "未確認"} · 非即時`,fresh:false});
+      }
     }
     renderDataHealth();
     renderResearchHome();
@@ -1278,10 +1326,11 @@ async function refreshFocusedWatchlistOnly() {
     STATE.liveLastQuoteAt = data.fetchedAt || shortClock;
     STATE.liveSource = data.source || "即時行情";
     const updEl = document.getElementById("updatedAtText");
-    if (updEl) updEl.textContent = `即時 ${shortClock}`;
+    const sourceLabel = data.dataStatus === "delayed_fallback" ? "延遲備援" : data.dataStatus === "cache_fallback" ? "快取備援" : "行情查詢";
+    if (updEl) updEl.textContent = `${sourceLabel} · 抓取 ${shortClock || "時間未回傳"}`;
     renderProviderStatusUI();
     if (statusEl) {
-      statusEl.textContent = `✓ 已更新 ${data.quoteCount || 0} 檔聚焦標的（${shortClock}，未重載全站大檔）`;
+      statusEl.textContent = `${sourceLabel}：${data.quoteCount || 0} 檔 · 抓取 ${shortClock || "時間未回傳"}`;
     }
   } catch (err) {
     if (statusEl) statusEl.textContent = `⚠️ 查詢暫時逾時，已保留快取（${err.message}）`;
@@ -3210,6 +3259,7 @@ async function openStockDeepDive(code) {
   ["ddBtTotalRetBadge","ddBtWinRate","ddBtAvgRet","ddBtTrades","ddBtMdd"].forEach(id => {
     document.getElementById(id).textContent = "—";
   });
+  setJournalRoute("deepdive");
   STATE.ddCode = clean;
   const pop = document.getElementById("notifPopover");
   const bell = document.getElementById("notifBellBtn");
@@ -5741,8 +5791,9 @@ function openSearchModal() {
   loadSearchIndex();
 }
 
-function closeSearchModal() {
+function closeSearchModal(restoreFocus = true) {
   document.getElementById("searchModal").classList.remove("open");
+  if (restoreFocus) document.getElementById("openSearchBtn").focus();
 }
 
 function renderOmniResults(rawQuery) {
@@ -5774,7 +5825,17 @@ function renderOmniResults(rawQuery) {
 
   const el = document.getElementById("omniSearchResults");
   if (!matches.length) {
-    el.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-muted);">找不到符合「${escapeHtml(rawQuery)}」的台股或 ETF</div>`;
+    const ready = STATE.allLoaded || STATE.indexState === "ready";
+    const unavailable = STATE.indexState === "failed";
+    const label = ready ? `找不到符合「${escapeHtml(rawQuery)}」的台股或 ETF`
+      : unavailable ? "搜尋索引暫時無法連線，還不能確認是否有此標的。"
+      : "搜尋索引載入中，稍後會自動顯示符合的標的。";
+    el.innerHTML = `<div class="research-search-empty" role="status">${label}${!ready && unavailable ? ' <button id="searchIndexRetry" class="btn btn-ghost btn-sm" type="button">重試</button>' : ""}</div>`;
+    el.querySelector("#searchIndexRetry")?.addEventListener("click", () => {
+      loadSearchIndex();
+      renderOmniResults(rawQuery);
+      document.getElementById("omniSearchInput").focus();
+    });
     return;
   }
 
@@ -5802,7 +5863,7 @@ function renderOmniResults(rawQuery) {
 }
 
 function selectOmniStock(code) {
-  closeSearchModal();
+  closeSearchModal(false);
   openStockDeepDive(code);
 }
 
@@ -6329,6 +6390,14 @@ function bindGlobalEvents() {
   document.getElementById("openSearchBtn").addEventListener("click", openSearchModal);
   document.getElementById("searchModal").addEventListener("click", (e) => {
     if (e.target.id === "searchModal") closeSearchModal();
+  });
+  document.getElementById("closeSearchPopup").addEventListener("click", () => closeSearchModal());
+  document.getElementById("searchModal").addEventListener("keydown", e => {
+    if (e.key !== "Tab") return;
+    const targets = [...e.currentTarget.querySelectorAll("button:not(:disabled), input")];
+    const first = targets[0], last = targets.at(-1);
+    if (e.shiftKey && document.activeElement===first) {e.preventDefault();last?.focus();}
+    if (!e.shiftKey && document.activeElement===last) {e.preventDefault();first?.focus();}
   });
   document.getElementById("omniSearchInput").addEventListener("input", (e) => renderOmniResults(e.target.value));
   document.getElementById("omniSearchInput").addEventListener("keydown", (e) => {

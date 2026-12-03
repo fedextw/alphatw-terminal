@@ -10,11 +10,11 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
   <link rel="apple-touch-icon" href="/assets/icon.svg" />
-  <title>AlphaTW Pro Max 終極機構版 | 全台 2,300+ 上市櫃、大戶雷達、策略回測與模擬交易</title>
+  <title>AlphaTW 台股研究工作台｜選股、成績簿、自選事件</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261203-research1" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261203-journal1" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -39,7 +39,7 @@
       <div class="brand-logo">αT</div>
       <div>
         <div class="brand-title">
-          AlphaTW 終端 <span class="pro-badge">PRO MAX</span>
+          AlphaTW <span class="pro-badge">研究工作台</span>
         </div>
         <div class="brand-sub" id="topbarSubtitle">全台上市櫃與 ETF 量化引擎</div>
       </div>
@@ -48,7 +48,7 @@
     <div class="omni-search-wrap">
       <button id="openSearchBtn" class="omni-search-btn" type="button">
         <i data-lucide="search" style="width:15px;height:15px;color:#38bdf8;"></i>
-        <span>搜尋全台 2,300+ 檔台股代號、股名或產業（如 2330、台積電、00878）...</span>
+        <span>搜尋代號、股名或產業</span>
         <span class="kbd-badge">Ctrl K</span>
       </button>
     </div>
@@ -154,7 +154,7 @@
       <button id="mobileMoreBtn" aria-expanded="false" aria-controls="mobileMoreMenu">⋯<span>更多</span></button>
     </nav>
     <div id="mobileMoreMenu" class="mobile-more card" hidden>
-      <button data-mobile-view="alpha">規則選股</button><button data-mobile-view="smartmoney">持股分布</button>
+      <button data-mobile-view="journal">選股成績簿</button><button data-mobile-view="alpha">規則選股</button><button data-mobile-view="smartmoney">持股分布</button>
       <button data-mobile-view="dividend">存股與 ETF</button><button data-mobile-view="deepdive">個股診斷</button>
       <button data-mobile-view="pk">個股比較</button><button data-mobile-view="builder">投組研究</button>
       <button id="mobileAiBtn">AI 分析</button><button id="mobileFontBtn">切換大字</button>
@@ -187,6 +187,9 @@
         <span class="nav-badge" id="navTotalCount">2.3K</span>
       </button>
 
+      <button class="nav-item" data-view="journal" type="button">
+        <i data-lucide="notebook-pen" style="width:17px;height:17px;"></i><span>選股成績簿</span>
+      </button>
       <div class="nav-section-label">個股與投組</div>
       <button class="nav-item" data-view="deepdive" type="button">
         <i data-lucide="candlestick-chart" style="width:17px;height:17px;"></i>
@@ -218,23 +221,28 @@
       <!-- ==================== VIEW 1: DASHBOARD ==================== -->
       <section id="view-dashboard" class="view-panel active">
         <section class="research-home card" aria-label="今日研究工作台">
-          <div class="research-kicker">ALPHATW / 研究工作台 <span class="badge badge-accent">測試版</span></div>
-          <h1>今日台股研究</h1>
-          <div class="research-quote" id="researchQuoteStatus">正在讀取行情來源…</div>
-          <div class="research-summary" id="researchMarketSummary">正在讀取市場廣度…</div>
-          <div class="research-grid" id="researchHomePicks"></div>
-          <div class="research-links">
-            <button type="button" class="btn btn-ghost btn-sm" onclick="switchView('alpha')">看完整規則選股 →</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="switchView('portfolio');document.getElementById('eventRadarPanel').scrollIntoView()">自選股事件雷達 →</button>
+          <div class="research-intro">
+            <div class="research-kicker">ALPHATW 研究工作台 <span class="badge badge-accent">測試版</span></div>
+            <h1>今日台股研究</h1>
+            <div class="research-quote" id="researchQuoteStatus">正在讀取行情來源…</div>
+            <div class="research-summary" id="researchMarketSummary">正在讀取市場廣度…</div>
+            <div class="research-links">
+              <button type="button" class="btn btn-primary" onclick="switchView('journal')">查看選股成績簿</button>
+              <button type="button" class="btn btn-ghost" onclick="openWatchlistEvents()">自選股事件</button>
+            </div>
+          </div>
+          <div class="research-candidates">
+            <div class="research-section-title"><h2>研究候選</h2><button class="btn btn-ghost btn-sm" onclick="switchView('alpha')">完整名單 ›</button></div>
+            <div class="research-grid" id="researchHomePicks"></div>
           </div>
         </section>
         <div class="page-header">
           <div>
-            <h1 class="page-title">
+            <h2 class="page-title">
               <i data-lucide="activity" style="width:22px;height:22px;color:#38bdf8;"></i>
               全市場戰情總覽
-            </h1>
-            <p class="page-desc">整合全球 8 大總經指標、台股加權指數 K 線、上市櫃騰落溫度計與 24 大產業資金熱力圖</p>
+            </h2>
+            <p class="page-desc">整合全球 8 大總經指標、台股加權指數 K 線、上市櫃騰落溫度計與 24 大產業成交比重與漲跌</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-ghost btn-sm" onclick="switchView('alpha')">
@@ -250,7 +258,7 @@
         <div class="indices-bar" id="globalIndicesBar">
           <div class="indices-bar-left">
             <span style="font-weight:700;color:#e2e8f0;">🌍 國外大盤與全球總經指標</span>
-            <span class="badge badge-accent mono" style="font-size:10px;">獨立高頻 /api/indices</span>
+            <span class="badge badge-accent mono" style="font-size:10px;">全球行情更新</span>
             <span class="live-dot" id="idxStatusDot"></span>
             <span id="idxStatusText" class="mono" style="font-size:11.5px;color:#34d399;font-weight:700;">同步最新指數中...</span>
           </div>
@@ -570,7 +578,8 @@
 
         <div id="alphaBannerInfo" class="card" style="margin-bottom:16px;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div id="alphaDescText" style="font-size:13px;color:var(--text-secondary);"></div>
-          <span class="badge badge-accent">點擊任一卡片或列表可立即開啟 360° K 線診斷</span>
+          <span class="badge badge-accent">點擊個股查看走勢與回測</span>
+          <button class="btn btn-ghost btn-sm" onclick="switchView('journal')">查歷史成績 →</button>
         </div>
 
         <!-- Top 6 Spotlight Cards -->
@@ -1533,7 +1542,7 @@
       <!-- ==================== VIEW 6: PORTFOLIO, PAPER TRADING & WATCHLIST ==================== -->
       <section id="view-portfolio" class="view-panel">
         <section class="card" id="eventRadarPanel" style="margin-bottom:16px;scroll-margin-top:112px;">
-          <div class="card-title">自選股事件雷達</div>
+          <h2 class="card-title" id="eventRadarHeading" tabindex="-1">自選股事件雷達</h2>
           <div id="eventRadar"></div>
         </section>
         <div class="page-header">
@@ -1722,6 +1731,34 @@
         </div>
       </section>
 
+      <section id="view-journal" class="view-panel">
+        <header class="page-header journal-header">
+          <div><div class="research-kicker">ALPHATW / 選股驗證</div><h1 class="page-title">選股成績簿</h1>
+          <p class="page-desc">照原始名單計算。不事後換股，也不隱藏負報酬。</p></div>
+          <button class="btn btn-ghost" type="button" onclick="switchView('alpha')">回規則選股</button>
+        </header>
+        <div class="card journal-control">
+          <div class="journal-controls">
+            <label>名單日期 <select class="input" id="journalCohort" disabled></select></label>
+            <label>選股類別 <select class="input" id="journalGroup" disabled></select></label>
+            <label>排序 <select class="input" id="journalSort">
+              <option value="rank">原始名次</option><option value="low">淨報酬最低優先</option><option value="high">淨報酬最高優先</option>
+            </select></label>
+            <div class="journal-horizons" role="group" aria-label="持有期間">
+              <button class="btn" type="button" data-journal-days="d5" aria-pressed="true">5 交易日</button>
+              <button class="btn" type="button" data-journal-days="d20" aria-pressed="false">20 交易日</button>
+            </div>
+          </div>
+          <p id="journalStatus" class="journal-status" role="status">尚未載入成績簿。</p>
+          <button class="btn btn-ghost btn-sm" type="button" id="journalRetry" hidden>重新載入</button>
+        </div>
+        <div class="journal-kpis" id="journalKpis"></div>
+        <div id="journalRows" class="journal-rows"></div>
+        <details class="card journal-method">
+          <summary>怎麼計算？</summary><div id="journalMethod">計算口徑載入後顯示。</div>
+        </details>
+      </section>
+
       <!-- Professional Compliance Footer -->
       <footer class="compliance-footer">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
@@ -1738,12 +1775,12 @@
   </div>
 
   <!-- ==================== OMNI SEARCH MODAL (Ctrl+K) ==================== -->
-  <div id="searchModal" class="modal-backdrop">
+  <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="搜尋台股">
     <div class="modal-box">
       <div class="search-modal-input-wrap">
         <i data-lucide="search" style="width:18px;height:18px;color:#38bdf8;"></i>
-        <input id="omniSearchInput" class="search-modal-input" type="text" placeholder="輸入台股代號、名稱或產業（如 2330、緯穎、00878、半導體）..." autocomplete="off" />
-        <span class="kbd-badge">ESC</span>
+        <input id="omniSearchInput" aria-label="台股代號、名稱或產業" class="search-modal-input" type="text" placeholder="輸入台股代號、名稱或產業（如 2330、緯穎、00878、半導體）..." autocomplete="off" />
+        <button type="button" id="closeSearchPopup" class="btn btn-ghost btn-sm" aria-label="關閉搜尋">關閉</button>
       </div>
       <div id="omniSearchResults" class="search-results"></div>
     </div>
@@ -1947,8 +1984,9 @@
     </div>
   </div>
 
-  <script src="/assets/event-radar.js?v=20261203-research1"></script>
-  <script src="/assets/research.js?v=20261203-research1"></script>
-  <script src="/assets/app.js?v=20261203-research1"></script>
+  <script src="/assets/event-radar.js?v=20261203-journal1"></script>
+  <script src="/assets/research.js?v=20261203-journal1"></script>
+  <script src="/assets/pick-journal.js?v=20261203-journal1"></script>
+  <script src="/assets/app.js?v=20261203-journal1"></script>
 </body>
 </html>

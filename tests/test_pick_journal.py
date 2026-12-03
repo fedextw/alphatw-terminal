@@ -1,0 +1,163 @@
+from copy import deepcopy
+from datetime import datetime, timedelta
+from pathlib import Path
+import importlib.util
+import json
+import unittest
+
+spec = importlib.util.spec_from_file_location("pick_journal", Path(__file__).resolve().parents[1] / "scripts/pick_journal.py")
+journal = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(journal)
+
+
+def time(iso):
+    return datetime.fromisoformat(iso).replace(tzinfo=journal.TAIPEI)
+
+
+def make_snapshot(trade="2026-12-02", name="示例甲", exchange="上市"):
+    health = {"tradeDate": trade, "sources": {
+        k: {"ok": True, "usedCache": False} for k in ("twseQuotes", "tpexQuotes")}}
+    return json.dumps({"updatedAt": "來源更新時間", "dataHealth": health,
+                       "picks": {"alphaBuy": [{"code": "2330", "name": name,
+                                              "market": "上市", "exchange": exchange,
+                                              "totalScore": 90, "tags": ["訊號甲", "訊號乙"],
+                                              "riskFlags": ["模擬標示"]}]}}, ensure_ascii=False).encode()
+
+
+def new_journal():
+    return {"cohorts": []}
+
+
+class Reports:
+    def __init__(self, valid=True):
+        # Closed exchange days (weekends and one artificial holiday) are intentionally not in the calendar.
+        self.days = ["2026-12-07", "2026-12-08", "2026-12-10", "2026-12-11",
+                     "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17",
+                     "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23",
+                     "2026-12-24", "2026-12-28", "2026-12-29", "2026-12-30",
+                     "2026-12-31", "2027-01-04", "2027-01-05", "2027-01-06"]
+        self.valid = valid
+        self.market_calls = []
+        self.entry = {"2330": {"open": 100}}
+        self.exit5 = {"2330": {"close": 112}}
+        self.exit20 = {"2330": {"close": 99}}
+        self.skip_month = None
+
+    def index(self, month):
+        if self.skip_month == month:
+            return None
+        return {d: {"open": 25000, "close": 26000} for d in self.days if d.startswith(month)}
+
+    def market(self, exchange, day):
+        self.market_calls.append((exchange, day))
+        if not self.valid or exchange != "TWSE":
+            return None
+        return {self.days[0]: self.entry, self.days[4]: self.exit5, self.days[19]: self.exit20}.get(day)
+
+
+def seed(target, exchange="上市"):
+    return journal.capture(target, make_snapshot(exchange=exchange), time("2026-12-03T11:00:00"),
+                           "a" * 40, allow_seed=True)
+
+
+def row(target):
+    return target["cohorts"][0]["groups"]["alphaBuy"][0]
+
+
+class JournalTest(unittest.TestCase):
+    def test_observed_seed_uses_publication_not_old_trade_date(self):
+        state = new_journal()
+        self.assertTrue(seed(state))
+        record = state["cohorts"][0]
+        self.assertEqual(record["publishedDate"], "2026-12-03")
+        self.assertEqual(record["sourceTradeDate"], "2026-12-02")
+        self.assertEqual(len(record["snapshotSha256"]), 64)
+        self.assertEqual(row(state)["reasons"], ["訊號甲", "訊號乙"])
+
+    def test_normal_capture_refuses_stale_or_preclose_and_never_rewrites(self):
+        state = new_journal()
+        self.assertFalse(journal.capture(state, make_snapshot(), time("2026-12-03T16:30:00")))
+        self.assertFalse(journal.capture(state, make_snapshot("2026-12-03"), time("2026-12-03T14:59:00")))
+        self.assertTrue(journal.capture(state, make_snapshot("2026-12-03"), time("2026-12-03T15:40:00")))
+        saved = deepcopy(state)
+        self.assertFalse(journal.capture(state, make_snapshot("2026-12-03", name="修訂名"), time("2026-12-03T16:50:00")))
+        self.assertEqual(saved, state)
+
+    def test_pending_to_realized_on_exact_sessions_including_holiday_and_month_boundary(self):
+        state, provider = new_journal(), Reports()
+        seed(state)
+        original = deepcopy(row(state))
+        self.assertTrue(journal.evaluate(state, time("2026-12-14T14:30:00"), provider))
+        x = row(state)["outcomes"]
+        self.assertEqual(x["d5"]["status"], "pending")
+        self.assertEqual(x["d5"]["entryDate"], "2026-12-07")
+        self.assertTrue(journal.evaluate(state, time("2026-12-14T15:30:00"), provider))
+        x = row(state)["outcomes"]
+        self.assertEqual(x["d5"]["status"], "realized")
+        self.assertEqual(x["d5"]["exitDate"], "2026-12-14")
+        self.assertEqual(x["d20"]["status"], "pending")
+        self.assertEqual(x["d5"]["grossReturnPct"], 12)
+        self.assertLess(x["d5"]["netReturnPct"], 12)
+        self.assertEqual(x["d5"]["benchmarkGrossReturnPct"], 4)
+        old_five = deepcopy(x["d5"])
+        provider.entry = {"2330": {"open": 999}}
+        self.assertTrue(journal.evaluate(state, time("2027-01-06T15:30:00"), provider))
+        self.assertEqual(x["d5"], old_five)
+        self.assertEqual(x["d20"]["exitDate"], "2027-01-06")
+        self.assertEqual(x["d20"]["entryPrice"], 100)
+        self.assertEqual(x["d20"]["status"], "realized")
+        self.assertEqual({k: v for k, v in row(state).items() if k != "outcomes"},
+                         {k: v for k, v in original.items() if k != "outcomes"})
+
+    def test_missing_feed_transient_pending_and_verified_no_trade_unavailable(self):
+        state, provider = new_journal(), Reports(valid=False)
+        seed(state)
+        journal.evaluate(state, time("2026-12-14T15:30:00"), provider)
+        self.assertEqual(row(state)["outcomes"]["d5"]["status"], "pending")
+        provider.valid = True
+        provider.entry = {"2330": {"open": None}}
+        journal.evaluate(state, time("2026-12-14T15:30:00"), provider)
+        self.assertEqual(row(state)["outcomes"]["d5"]["status"], "unavailable")
+        self.assertNotIn("grossReturnPct", row(state)["outcomes"]["d5"])
+
+    def test_cannot_count_across_missing_month_calendar(self):
+        state, provider = new_journal(), Reports()
+        seed(state)
+        provider.skip_month = "2026-12"
+        self.assertFalse(journal.evaluate(state, time("2027-01-06T15:30:00"), provider))
+        self.assertEqual(provider.market_calls, [])
+
+    def test_verified_entry_survives_provider_failure_and_no_valid_close(self):
+        state, provider = new_journal(), Reports()
+        seed(state)
+        journal.evaluate(state, time("2026-12-07T15:30:00"), provider)
+        provider.valid = False
+        journal.evaluate(state, time("2026-12-14T15:30:00"), provider)
+        self.assertEqual(row(state)["outcomes"]["d5"]["entryPrice"], 100)
+        self.assertEqual(row(state)["outcomes"]["d5"]["status"], "pending")
+        provider.valid = True
+        provider.exit5 = {"2330": {"close": None}}
+        journal.evaluate(state, time("2026-12-14T15:30:00"), provider)
+        self.assertEqual(row(state)["outcomes"]["d5"]["status"], "unavailable")
+
+    def test_adapters_require_date_and_complete_table(self):
+        base = {"date": "20261202", "stat": "OK", "tables": [{
+            "fields": ["證券代號", "開盤價", "收盤價", "成交股數"],
+            "data": [["2330", "2,000", "2,005", "1,000"], ["2331", "--", "--", "0"]]}]}
+        actual = journal.parse_market(base, "TWSE", "2026-12-02", minimum_rows=2)
+        self.assertEqual(actual["2330"]["open"], 2000)
+        self.assertIsNone(actual["2331"]["close"])
+        self.assertIsNone(journal.parse_market(base, "TWSE", "2026-12-03", minimum_rows=2))
+        self.assertIsNone(journal.parse_market(base, "TWSE", "2026-12-02", minimum_rows=3))
+        tpex = {"date": "115/12/02", "stat": "ok", "tables": [{
+            "fields": ["代號", "開盤", "收盤", "成交股數"],
+            "data": [["8069", "50", "48", "1,000"]]}]}
+        self.assertEqual(journal.parse_market(tpex, "TPEx", "2026-12-02", 1)["8069"]["close"], 48)
+        index = {"date": "20261201", "stat": "OK", "fields": ["日期", "開盤指數", "收盤指數"],
+                 "data": [["115/12/02", "25,000", "26,000"]]}
+        self.assertEqual(journal.parse_index(index, "2026-12")["2026-12-02"]["close"], 26000)
+        self.assertIsNone(journal.parse_index(index, "2026-11"))
+
+
+if __name__ == "__main__":
+    unittest.main()
