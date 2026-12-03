@@ -21,7 +21,7 @@
   ];
   const named = (text) => listed.filter(x=>x[2].test(text)).map(([code,name,,sector])=>({code,name,sector}));
   function result(direction,headline,why,check,level) {return {direction,headline,why,check,level};}
-  function analyze(title,{kind="manual",issuer=null,context=""}={}) {
+  function analyze(title,{kind="manual",issuer=null,context="",policyFinal=false}={}) {
     const a=String(title||"").trim().slice(0,400);
     const whole = [a,String(context||"").slice(0,650)].join("。");
     const topics=tags.filter(x=>x[1].test(whole)).map(x=>x[0]);
@@ -33,11 +33,11 @@
     const stocks=matched.map(x=>({...x,relation:String(x.code)===String(issuer?.code||"")?"公告公司":"原文提及"}));
     const resultOf=(v,impacts=[])=>({...v,topics,stocks,impacts,horizon:"事件公布後數個交易日；看法可能隨新消息改變"});
     if (!a) return resultOf(result("unknown","影響待確認","未取得可分析的標題。","查來源和原始時間。","不足"));
-    if (qualifier.test(a) || qualifier.test(whole)) return resultOf(result("unknown","消息仍待確認","內文提及傳聞、否認、意向、草案或尚未確定。","等正式文件；不要把意向當成簽約。","不足"));
+    if (qualifier.test(a)) return resultOf(result("unknown","消息仍待確認","內文提及傳聞、否認、意向、草案或尚未確定。","等正式文件；不要把意向當成簽約。","不足"));
     const contractClauses=a.split(/[。；;！!？?，]/).filter(Boolean);
     const passive=/(?:訂單|代工合約)(?:確定|正式)?由([^，。；]{1,24}?)取得/.exec(a);
     const hasGain=gain.test(a) || Boolean(passive),hasDrop=drop.test(a);
-    if (hasGain || hasDrop) {
+    if ((hasGain || hasDrop) && !qualifier.test(whole)) {
       if (hasGain && hasDrop) return resultOf(result("mixed","訂單訊號有正有負","同一標題同時提及新增與流失訂單，不能只看其中一則。","拆開核對不同公司、金額與生效時間。","不足"));
       const pool = contractClauses.filter(x=>(hasGain?gain:drop).test(x));
       // Only attach directional claims to an actor we can put before the verb.
@@ -61,8 +61,18 @@
     if (rates && cut!==hike) return resultOf(result(cut?"up":"down",cut?"降息｜融資敏感類股":"升息｜融資敏感類股",
       cut?"融資成本可能下滑，對部分資金需求高的產業偏正面；若降息反映衰退，效果可能反轉。":"融資與折現成本可能上升，對部分資金需求高的產業偏負面；銀行表現不能用同一方向概括。",
       "先檢查與市場預期差多少，再看企業負債和匯率。","產業條件推估"),[{name:"高負債產業／不動產",direction:cut?"up":"down",relation:"間接產業情境"},{name:"金融股",direction:"mixed",relation:"利差與資產品質可能互抵"}]);
-    if (topics.includes("貿易與政策") && /正式(?:公告|生效)|發布最終規則|\bfinal rule\b|\btakes? effect\b/i.test(a)) {
+    if (topics.includes("貿易與政策") && (policyFinal || /正式(?:公告|生效)|發布最終規則|\bfinal rule\b|\btakes? effect\b/i.test(a))) {
       return resultOf(result("mixed","貿易規則變動｜按產品和地區區分","出口受限和轉單效應可能同時存在；不同產品、客戶和地區的方向不一樣。","對照生效日、限制清單和公司營收曝險。","產業條件推估"),[{name:topics.includes("半導體與 AI")?"半導體供應鏈":"跨境銷售與製造",direction:"mixed",relation:"間接產業情境"}]);
+    }
+    const cloudAI = /(?:NVIDIA|輝達|AWS|Amazon EC2|Microsoft Azure|Google Cloud)/i.test(a) &&
+      /(?:Vera Rubin|Blackwell|GPU|AI (?:compute|computing|accelerators?)|AI 算力)/i.test(a);
+    const commerciallyAvailable = /general availability|generally available|(?:現已|正式)(?:商用|上架)|commercially available/i.test(a);
+    if (cloudAI && commerciallyAvailable && kind==="official") {
+      if (!topics.includes("半導體與 AI")) topics.push("半導體與 AI");
+      return resultOf(result("up","AI 算力正式商用｜伺服器供應鏈觀察",
+        "正式商用表明算力已向客戶開放，可能有利於 AI 伺服器與相關設備需求；不代表台灣個別廠商已接到單。",
+        "核對部署規模、採購公司與供應商名單，再評估台股曝險。","官方商用公告＋間接推估"),
+        [{name:"AI 伺服器及設備供應鏈",direction:"up",relation:"間接產業情境"}]);
     }
     const category=topics[0]||"其他新聞";
     return resultOf(result("unknown",`${category}｜方向待確認`,

@@ -48,3 +48,14 @@ test("topic, direction, ticker and local watchlist filters compose",()=>{
  assert.deepEqual(selectItems([pos,other],{topic:"半導體與 AI",direction:"up",query:"2330",watch:new Set(["2330"])}),[pos]);
  assert.deepEqual(selectItems([pos,other],{watch:new Set(["00878"])}),[]);
 });
+
+
+test("explicit official cloud commercialization is an indirect industry scenario only",()=>{
+ const text="NVIDIA and AWS Bring Vera Rubin to General Availability on Amazon EC2";
+ const a=analyze(text,{kind:"official"});
+ assert.equal(a.direction,"up");
+ assert.equal(a.stocks.length,0);
+ assert.match(a.impacts[0].name,/AI 伺服器/);
+ assert.equal(analyze(text,{kind:"media"}).direction,"unknown");
+ assert.equal(analyze("Additions to the Entity List",{kind:"official",policyFinal:true}).direction,"mixed");
+});

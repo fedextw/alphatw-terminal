@@ -57,7 +57,7 @@ function parsePayload(body,src,now=Date.now()) {
     return raw.results.slice(0,25).flatMap(row=>{
       const date=at(String(row.publication_date||"")+"T00:00:00-05:00",now);
       const title=clean(row.title);
-      return date&&title?[{title,date,dateOnly:true,asPublished:row.publication_date,url:link(row.html_url,src),context:clean(row.abstract,500)}]:[];
+      return date&&title?[{title,date,dateOnly:true,asPublished:row.publication_date,policyFinal:row.type==="Rule",url:link(row.html_url,src),context:clean(row.abstract,500)}]:[];
     });
   }
   return [];
@@ -99,17 +99,19 @@ function compile(results,now) {
    .sort((a,b)=>b.item.date.localeCompare(a.item.date)||(a.src.kind==="official"?0:1)-(b.src.kind==="official"?0:1));
  const enriched=all.flatMap(({src,state,item})=>{
    if(Date.parse(item.date)<now-14*86400e3)return [];
-   const impact=analyze(item.title,{kind:src.kind,issuer:item.issuer,context:item.context});
+   const impact=analyze(item.title,{kind:src.kind,issuer:item.issuer,context:item.context,policyFinal:item.policyFinal});
    if(!impact.topics.length&&!impact.stocks.length)return [];
    const key=item.title.normalize("NFKC").toLowerCase().replace(/[\p{P}\s]/gu,"");
    if(seen.has(key))return [];
    seen.add(key);
-   const {context,issuer,...publicItem}=item;
+   const {context,issuer,policyFinal,...publicItem}=item;
    return [{...publicItem,source:src.label,kind:src.kind,state,impact}];
  });
  // Keep enough room for different publishers and both direct and indirect events.
  const cap=new Map();
- return enriched.filter(x=>{const n=cap.get(x.source)||0;cap.set(x.source,n+1);return n<18;}).slice(0,90);
+ const worth = x => (x.impact.direction!=="unknown"?2:0)+(x.kind==="official"?1:0);
+ return enriched.sort((a,b)=>worth(b)-worth(a)||b.date.localeCompare(a.date))
+   .filter(x=>{const n=cap.get(x.source)||0;cap.set(x.source,n+1);return n<18;}).slice(0,90);
 }
 async function handler(req,res) {
  if(req.method!=="GET") {res.setHeader("Allow","GET");return res.status(405).json({error:"METHOD_NOT_ALLOWED"});}
