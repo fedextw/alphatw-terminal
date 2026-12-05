@@ -11,6 +11,8 @@ on:
     - cron: '*/10 1-5 * * 1-5'
     # 週一至週五盤後 15:30 & 16:30 台灣時間：更新收盤與三大法人/融資/集保數據
     - cron: '30 7,8 * * 1-5'
+    # 離峰後備，避開同一分鐘大量排程，不發早報
+    - cron: '13 9 * * 1-5'
     # 週一至週五美股盤後 05:30 台灣時間：同步隔夜美股與台積電 ADR 數據
     - cron: '30 21 * * 1-5'
 
@@ -43,11 +45,24 @@ jobs:
         continue-on-error: true
         run: python -u scripts/update_stocks.py
 
-      - name: Archive daily picks and evaluate trading-session horizons
-        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && github.event.schedule == '30 7,8 * * 1-5' && steps.market.outcome == 'success'
+      - name: Sync official stock directory and Emerging quotes
+        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && (github.event.schedule == '30 7,8 * * 1-5' || github.event.schedule == '13 9 * * 1-5')
+        timeout-minutes: 1
+        continue-on-error: true
+        run: python -u scripts/security_roster.py
+
+      - name: Capture after-close ranking (independent status)
+        id: journal_capture
+        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && (github.event.schedule == '30 7,8 * * 1-5' || github.event.schedule == '13 9 * * 1-5')
+        timeout-minutes: 1
+        continue-on-error: true
+        run: python -u scripts/pick_journal.py --capture --require-capture
+
+      - name: Evaluate existing journal cohorts
+        if: ${{ !cancelled() && steps.journal_capture.outcome != 'skipped' && (github.event.schedule == '30 7,8 * * 1-5' || github.event.schedule == '13 9 * * 1-5') }}
         timeout-minutes: 2
         continue-on-error: true
-        run: python -u scripts/pick_journal.py --capture --evaluate
+        run: python -u scripts/pick_journal.py --evaluate
 
       - name: Preview briefing without sending
         if: github.event_name == 'workflow_dispatch'
@@ -73,3 +88,7 @@ jobs:
           git add data/*.json
           git diff --staged --quiet || git commit -m "chore: update AlphaTW Pro Max full market data"
           git push
+
+      - name: Fail acceptance when after-close archive was missed
+        if: ${{ !cancelled() && steps.journal_capture.outcome == 'failure' }}
+        run: exit 1

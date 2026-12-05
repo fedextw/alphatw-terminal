@@ -72,6 +72,9 @@
     const unavailable=rows.filter(row=>row.outcomes?.[days]?.status==="unavailable").length;
     const pending = Math.max(0,rows.length-st.done-unavailable);
     status.textContent=`名單公布 ${cohort.publishedDate}（台灣時間）・依據交易日 ${cohort.sourceTradeDate}。已結算 ${st.done} 檔，待結算 ${pending} 檔，資料不足 ${unavailable} 檔。`;
+    if (cohort.captureMode === "post-close-mixed") status.textContent += " 盤後混合行情快照（含補齊報價），不是純交易所收盤版。";
+    if (model?.captureStatus?.status === "missed") status.textContent +=
+      ` ${model.captureStatus.expectedTradeDate} 盤後名單未歸檔（檢查時間：${model.captureStatus.checkedAt?.slice(0,16).replace("T"," ")} 台灣時間）。`;
     kpis.replaceChildren(...[
       ["已結算／原始名單",`${st.done} / ${st.total}`],
       ["平均淨報酬（已結算）",pct(st.mean)],
