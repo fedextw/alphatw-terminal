@@ -17,7 +17,7 @@ def time(iso):
 def make_snapshot(trade="2026-12-02", name="示例甲", exchange="上市"):
     health = {"tradeDate": trade, "sources": {
         k: {"ok": True, "usedCache": False} for k in ("twseQuotes", "tpexQuotes")}}
-    return json.dumps({"updatedAt": "來源更新時間", "dataHealth": health,
+    return json.dumps({"updatedAt": f"{trade} 15:10:00 (台灣時間)", "dataHealth": health,
                        "picks": {"alphaBuy": [{"code": "2330", "name": name,
                                               "market": "上市", "exchange": exchange,
                                               "totalScore": 90, "tags": ["訊號甲", "訊號乙"],
@@ -26,6 +26,35 @@ def make_snapshot(trade="2026-12-02", name="示例甲", exchange="上市"):
 
 def new_journal():
     return {"cohorts": []}
+
+
+class CaptureRegressionTests(unittest.TestCase):
+    def test_late_job_records_previous_weekday_miss_and_does_not_capture(self):
+        state = new_journal()
+        run = time("2026-12-05T00:15:50").replace(tzinfo=journal.TAIPEI)
+        self.assertFalse(journal.capture(state, make_snapshot("2026-12-03"), run))
+        self.assertFalse(journal.record_capture_status(state, run, "2026-12-03", False))
+        self.assertEqual(state["captureStatus"]["expectedTradeDate"], "2026-12-04")
+        self.assertEqual(state["captureStatus"]["status"], "missed")
+        self.assertFalse(state["cohorts"])
+
+    def test_does_not_archive_a_stale_intraday_snapshot(self):
+        raw = json.loads(make_snapshot("2026-12-04"))
+        raw["updatedAt"] = "2026-12-04 12:12:00 (台灣時間)"
+        self.assertFalse(journal.capture(new_journal(), json.dumps(raw).encode(), time("2026-12-04T18:00:00")))
+
+    def test_late_same_day_backup_keeps_original_and_marks_mixed(self):
+        raw = json.loads(make_snapshot("2026-12-04"))
+        raw["dataHealth"]["intradaySyncedCount"] = 2313
+        now = time("2026-12-04T21:42:00")
+        state = new_journal()
+        encoded = json.dumps(raw).encode()
+        self.assertTrue(journal.capture(state, encoded, now))
+        self.assertEqual(state["cohorts"][0]["captureMode"], "post-close-mixed")
+        self.assertFalse(journal.capture(state, encoded, now + timedelta(minutes=1)))
+        self.assertTrue(journal.record_capture_status(state, time("2026-12-05T00:16:00"), "2026-12-03", False))
+        self.assertEqual(state["captureStatus"]["status"], "already-captured")
+        self.assertEqual(len(state["cohorts"]), 1)
 
 
 class Reports:

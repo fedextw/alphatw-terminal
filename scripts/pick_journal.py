@@ -102,15 +102,29 @@ def capture(journal, raw_snapshot, now, source_commit=None, allow_seed=False):
         raise ValueError("Snapshot has no valid source trade date")
     if allow_seed and journal["cohorts"]:
         raise ValueError("Seed is allowed only on an empty journal")
-    if not allow_seed and (now.hour < 15 or now.hour > 20 or source_date != published_date):
-        print(f"[journal] skip capture: requires 15:00–20:59 Taipei and same-day close, got source={source_date}")
+    if not allow_seed and (now.hour < 15 or now.weekday() >= 5 or source_date != published_date):
+        print(f"[journal] skip capture: requires weekday 15:00–23:59 Taipei and same-day market data, got source={source_date}")
         return False
     if not allow_seed:
+        try:
+            created = datetime.fromisoformat(str(snap.get("updatedAt") or "").split(" (", 1)[0])
+            created = (created.replace(tzinfo=TAIPEI) if created.tzinfo is None else created.astimezone(TAIPEI))
+        except ValueError:
+            created = None
+        if not created or created.date() != now.date() or not (15 <= created.hour) or created > now:
+            print("[journal] skip capture: snapshot must have an actual same-day after-close timestamp")
+            return False
         sources = health.get("sources") or {}
         if not all(sources.get(k, {}).get("ok") is True and sources[k].get("usedCache") is False
                    for k in ("twseQuotes", "tpexQuotes")):
             print("[journal] skip capture: both listing markets must have fresh quotes")
             return False
+    overlay_count = health.get("intradaySyncedCount") or 0
+    report_dates = {(health.get("sources") or {}).get(key, {}).get("sourceTradeDate")
+                    for key in ("twseQuotes", "tpexQuotes")}
+    if not allow_seed and not overlay_count and any(day and day != source_date for day in report_dates):
+        print("[journal] skip capture: raw exchange session differs from snapshot session")
+        return False
     digest = hashlib.sha256(raw_snapshot).hexdigest()
     if any(c["publishedDate"] == published_date or c.get("snapshotSha256") == digest for c in journal["cohorts"]):
         return False
@@ -143,7 +157,8 @@ def capture(journal, raw_snapshot, now, source_commit=None, allow_seed=False):
         "id": published_date + "-" + digest[:12], "publishedDate": published_date,
         "publishedAt": now.isoformat(timespec="seconds"), "sourceTradeDate": source_date,
         "sourceUpdatedAt": snap.get("updatedAt"), "sourceCommit": source_commit,
-        "snapshotSha256": digest, "captureMode": "observed-seed" if allow_seed else "post-close",
+        "snapshotSha256": digest, "captureMode": ("observed-seed" if allow_seed else
+                        "post-close-mixed" if overlay_count else "post-close"),
         "sourceHealth": {"status": health.get("status"), "tdccDate": date_iso(health.get("tdccDate")),
                          "intradaySyncedCount": health.get("intradaySyncedCount")},
         "groups": groups,
@@ -341,9 +356,24 @@ def write_journal(path, journal):
     os.replace(tmp.name, path)
 
 
+def record_capture_status(journal, now, market_date, captured):
+    now = now.astimezone(TAIPEI)
+    expected_day = now.date() - timedelta(days=int(now.hour < 15))
+    while expected_day.weekday() >= 5:
+        expected_day -= timedelta(days=1)
+    expected = expected_day.isoformat()
+    existing = any(c["publishedDate"] == expected and c["sourceTradeDate"] == expected
+                   for c in journal["cohorts"])
+    status = "captured" if captured else "already-captured" if existing else "missed"
+    journal["captureStatus"] = {"status": status, "expectedTradeDate": expected,
+                                "sourceTradeDate": market_date, "checkedAt": now.isoformat(timespec="seconds")}
+    return captured or existing
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--capture", action="store_true")
+    ap.add_argument("--require-capture", action="store_true", help="Record and fail a missing expected archive independently of evaluation")
     ap.add_argument("--evaluate", action="store_true")
     ap.add_argument("--seed-observed-snapshot", action="store_true")
     ap.add_argument("--source-commit")
@@ -353,16 +383,28 @@ def main():
         ap.error("Specify --capture, --evaluate, or --seed-observed-snapshot")
     if args.seed_observed_snapshot and not args.source_commit:
         ap.error("--seed-observed-snapshot requires the checked-in snapshot --source-commit")
+    if args.require_capture and (not args.capture or args.evaluate or args.seed_observed_snapshot):
+        ap.error("--require-capture needs standalone --capture")
     now = datetime.now(TAIPEI)
     journal = load_journal(args.journal)
     changed = False
+    failed_capture = False
     if args.capture or args.seed_observed_snapshot:
         # Existing workflow commits this concurrently generated snapshot atomically
         # with the journal, so GITHUB_SHA would identify the old snapshot, not this one.
-        changed = capture(journal, SNAPSHOT.read_bytes(), now, args.source_commit, args.seed_observed_snapshot)
+        raw = SNAPSHOT.read_bytes()
+        changed = capture(journal, raw, now, args.source_commit, args.seed_observed_snapshot)
+        if args.require_capture:
+            snap = json.loads(raw)
+            source_date = date_iso((snap.get("dataHealth") or {}).get("tradeDate") or snap.get("tradeDateRoc"))
+            failed_capture = not record_capture_status(journal, now, source_date, changed)
+            changed = True
+            print(f"[journal] archive status={journal['captureStatus']['status']}; source={source_date}")
     if changed:
         journal["updatedAt"] = now.isoformat(timespec="seconds")
         write_journal(args.journal, journal)  # Lock selection even if the quote provider is temporarily unavailable.
+    if failed_capture:
+        raise ValueError("Expected after-close ranking was not archived; existing cohorts are intact")
     if args.evaluate and evaluate(journal, now, ExchangeReports()):
         journal["updatedAt"] = datetime.now(TAIPEI).isoformat(timespec="seconds")
         write_journal(args.journal, journal)

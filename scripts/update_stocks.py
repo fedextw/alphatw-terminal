@@ -15,6 +15,11 @@ import requests
 import urllib3
 import yfinance as yf
 
+if __package__:
+    from .market_publication import check_market_publication, market_trade_date
+else:
+    from market_publication import check_market_publication, market_trade_date
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 TW_TZ = timezone(timedelta(hours=8))
@@ -1856,6 +1861,10 @@ def main():
         trade_value = safe_float(row.get("TradeValue"))
         process_quote(code, name, "上市", open_p, high_p, low_p, close_p, change_val, shares, trade_value)
 
+    today = datetime.now(TW_TZ).date()
+    tpex_dates = [(market_trade_date(row.get("Date")), row) for row in tpex_day]
+    tpex_date = max((stamp for stamp, _ in tpex_dates if stamp and stamp <= today), default=None)
+    tpex_day = [row for stamp, row in tpex_dates if tpex_date and stamp == tpex_date]
     for row in tpex_day:
         code = str(row.get("SecuritiesCompanyCode", "")).strip()
         name = str(row.get("CompanyName", "")).strip()
@@ -1889,9 +1898,13 @@ def main():
     stock_by_code = {s["code"]: s for s in all_stocks}
 
     # 3.5 Full-market same-day sync (intraday OR when TWSE OpenAPI lags behind today's date)
+    twse_date = market_trade_date(trade_date_roc)
     mis_date_roc, intraday_synced_count = overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct, trade_date_roc)
     if mis_date_roc:
         trade_date_roc = mis_date_roc
+
+    # Do not write any market files or advance timestamps on stale/undated input.
+    check_market_publication(trade_date_roc, prev_summary, datetime.now(TW_TZ).date())
 
     normal_stocks = [s for s in all_stocks if s["market"] != "ETF"]
     etf_stocks = [s for s in all_stocks if s["market"] == "ETF"]
@@ -2078,7 +2091,11 @@ def main():
         "globalIndices": make_src("globalIndices", "全球 8 大總經指標", len(global_data), 6),
         "taiexCandles": make_src("taiexCandles", "加權指數歷史日K", len(taiex.get("candles", [])), 60),
     }
+    for key, stamp in (("twseQuotes", twse_date), ("tpexQuotes", tpex_date)):
+        health_sources[key]["sourceTradeDate"] = stamp.isoformat() if stamp else None
     health_warnings = []
+    if twse_date and tpex_date and twse_date != tpex_date:
+        health_warnings.append(f"交易所行情日期不同：上市 {twse_date}／上櫃 {tpex_date}")
     for v in health_sources.values():
         if not v["ok"]:
             cnt = v["count"]

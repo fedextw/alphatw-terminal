@@ -370,10 +370,46 @@ async function bootstrap() {
     initGlobalIndicesEngine();
     initLiveRefreshEngine();
     loadSearchIndex();
+    loadCompanyCoverage();
   } catch (err) {
     console.error(err);
     document.getElementById("updatedAtText").textContent = "載入失敗";
   }
+}
+
+let universeSnapshot, universeLoading;
+const directoryRows = new Map();
+const scopeOrder = ["上市","上櫃","興櫃"];
+
+function loadCompanyCoverage() {
+  if (universeLoading) return universeLoading;
+  universeLoading = fetchWithAbort("/data/security_roster.json", {cache:"no-store"}, 8000).then(async res => {
+    if (!res.ok) throw new Error("stock directory unavailable");
+    const raw = await res.json();
+    if (raw?.schemaVersion !== 1 || !raw.markets) throw new Error("invalid directory");
+    const report = raw.emergingQuotes;
+    const quotes = new Map((report?.rows || []).map(row => [row.code,row]));
+    for (const market of scopeOrder) {
+      for (const row of raw.markets[market]?.rows || []) {
+        if (!/^(?:[0-9]{4}|[0-9]{6})$/.test(row.code) || typeof row.name !== "string") continue;
+        const asOf = raw.markets[market].asOf;
+        if (directoryRows.has(row.code) && directoryRows.get(row.code).directoryAsOf >= asOf) continue;
+        const quote = market === "興櫃" ? quotes.get(row.code) : null;
+        directoryRows.set(row.code, {code:row.code,name:row.name,market,exchange:market,directoryOnly:true,
+          directoryAsOf:asOf, price:quote?.latestPrice ?? null, volumeShares:quote?.volumeShares ?? null,
+          quoteAsOf:quote ? report.asOf : null, quoteStatus:quote?.status,
+          quoteCached:report?.status === "cache"});
+      }
+    }
+    universeSnapshot = raw;
+    renderDataHealth();
+    if (document.getElementById("searchModal")?.classList.contains("open"))
+      renderOmniResults(document.getElementById("omniSearchInput").value);
+  }).catch(() => {
+    universeLoading = null;
+    renderDataHealth();
+  });
+  return universeLoading;
 }
 
 function loadSearchIndex() {
@@ -1857,7 +1893,13 @@ function renderDataHealth() {
     const warnBanner = (dh.warnings || []).length
       ? `<div style="padding:8px 10px;border-radius:8px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.4);color:#fde68a;margin-bottom:4px;">${dh.warnings.map((w) => `⚠ ${escapeHtml(w)}`).join("<br/>")}</div>`
       : "";
+    const coverage = universeSnapshot ? scopeOrder.map(market => {
+      const report = universeSnapshot.markets[market];
+      if (!report || report.status === "unavailable") return `${market}：名冊未取得`;
+      return `${market} ${fmtInt(report.count)}（${escapeHtml(report.asOf || "日期未知")}${report.status === "cache" ? "，快取" : ""}）`;
+    }).join(" · ") : "官方公司名冊尚未載入";
     listEl.innerHTML =
+      `<div class="research-search-empty">公司名冊：${coverage}<br>ETF 另計；有名冊不代表有行情、財務或法人資料。興櫃不混入上市櫃排名。<br>資料來源：<a href="https://data.gov.tw/dataset/18419" target="_blank" rel="noopener noreferrer">證交所</a>、<a href="https://data.gov.tw/dataset/11747" target="_blank" rel="noopener noreferrer">櫃買中心</a>（政府資料開放授權）</div>` +
       warnBanner +
       sources
         .map(
@@ -5795,6 +5837,7 @@ function openSearchModal() {
   input.focus();
   renderOmniResults("");
   loadSearchIndex();
+  loadCompanyCoverage();
 }
 
 function closeSearchModal(restoreFocus = true) {
@@ -5804,7 +5847,9 @@ function closeSearchModal(restoreFocus = true) {
 
 function renderOmniResults(rawQuery) {
   const q = rawQuery.trim().toLowerCase();
-  const pool = STATE.allLoaded ? STATE.allStocks : Array.from(STATE.stockMap.values());
+  const ranked = STATE.allLoaded ? STATE.allStocks : Array.from(STATE.stockMap.values());
+  const quotedCodes = new Set(ranked.map(s=>s.code));
+  const pool = [...ranked, ...Array.from(directoryRows.values()).filter(s=>!quotedCodes.has(s.code))];
   let matches;
   if (!q) {
     matches = (STATE.summary?.picks?.alphaBuy || pool).slice(0, 10);
@@ -5814,12 +5859,13 @@ function renderOmniResults(rawQuery) {
         (s) =>
           s.code.toLowerCase().includes(q) ||
           s.name.toLowerCase().includes(q) ||
+          s.exchange?.toLowerCase().includes(q) ||
           (s.sector && s.sector.toLowerCase().includes(q)) ||
           (s.etfCategory && s.etfCategory.toLowerCase().includes(q))
       )
       .sort((a, b) => {
-        const aExact = a.code.toLowerCase().startsWith(q) ? 1 : 0;
-        const bExact = b.code.toLowerCase().startsWith(q) ? 1 : 0;
+        const aExact = a.code.toLowerCase() === q ? 2 : a.code.toLowerCase().startsWith(q) ? 1 : 0;
+        const bExact = b.code.toLowerCase() === q ? 2 : b.code.toLowerCase().startsWith(q) ? 1 : 0;
         if (aExact !== bExact) return bExact - aExact;
         return (b.tradeValue || 0) - (a.tradeValue || 0);
       })
@@ -5853,13 +5899,13 @@ function renderOmniResults(rawQuery) {
           <span class="mono" style="font-weight:800;color:#38bdf8;min-width:54px;">${s.code}</span>
           <div>
             <div style="font-weight:600;">${escapeHtml(s.name)}</div>
-            <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(s.market)} · ${escapeHtml(s.etfCategory || s.sector)}</div>
+            <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(s.market)} · ${escapeHtml(s.directoryOnly ? (s.market === "興櫃" ? "櫃買中心快照／查看官方資料" : "無可用行情／查看官方名冊") : s.etfCategory || s.sector || "")}</div>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:12px;">
           <div style="text-align:right;" class="mono">
-            <div style="font-weight:700;">${fmtPrice(s.price)}</div>
-            <div class="${chgClass(s.changePct)}" style="font-size:11.5px;">${fmtSignedPct(s.changePct)}</div>
+            <div style="font-weight:700;">${s.price == null ? "—" : fmtPrice(s.price)}</div>
+            <div class="${chgClass(s.changePct)}" style="font-size:11.5px;">${s.directoryOnly ? escapeHtml(s.quoteAsOf ? `${s.quoteAsOf}${s.quoteCached ? " 快取" : ""}${s.quoteStatus === "suspension_reported" ? " 暫停資訊" : ""}` : "未提供行情") : fmtSignedPct(s.changePct)}</div>
           </div>
           <span class="badge badge-accent mono">${s.totalScore == null ? "—" : s.totalScore+"分"}</span>
         </div>
@@ -5869,6 +5915,15 @@ function renderOmniResults(rawQuery) {
 }
 
 function selectOmniStock(code) {
+  const entry = STATE.searchResults.find(row => row.code === code);
+  if (entry?.directoryOnly) {
+    const links = {上市:"https://data.gov.tw/dataset/18419",
+      上櫃:"https://www.tpex.org.tw/zh-tw/mainboard/trading/info/mi-pricing.html",
+      興櫃:"https://www.tpex.org.tw/zh-tw/esb/trading/info/stock-pricing.html"};
+    const link = links[entry.market];
+    if (link) window.open(link, "_blank", "noopener,noreferrer");
+    return;
+  }
   closeSearchModal(false);
   openStockDeepDive(code);
 }
