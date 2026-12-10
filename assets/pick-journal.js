@@ -73,6 +73,12 @@
     const pending = Math.max(0,rows.length-st.done-unavailable);
     status.textContent=`名單公布 ${cohort.publishedDate}（台灣時間）・依據交易日 ${cohort.sourceTradeDate}。已結算 ${st.done} 檔，待結算 ${pending} 檔，資料不足 ${unavailable} 檔。`;
     if (cohort.captureMode === "post-close-mixed") status.textContent += " 盤後混合行情快照（含補齊報價），不是純交易所收盤版。";
+    if (cohort.captureMode === "post-close-backfill") status.textContent += " 這份名單是用該交易日收盤資料回補的，鎖定後不再改。";
+    const filterRows = rows.filter(row => Array.isArray(row.filtersPassed));
+    if (filterRows.length) {
+      const hit = filterRows.filter(row => row.filtersPassed.length).length;
+      status.textContent += ` 其中 ${hit}/${filterRows.length} 檔在凍結當下有通過至少一項新濾網。`;
+    }
     if (model?.captureStatus?.status === "missed") status.textContent +=
       ` ${model.captureStatus.expectedTradeDate} 盤後名單未歸檔（檢查時間：${model.captureStatus.checkedAt?.slice(0,16).replace("T"," ")} 台灣時間）。`;
     kpis.replaceChildren(...[
@@ -91,6 +97,10 @@
       const detail=make("details");
       detail.append(make("summary","原始入選線索"));
       for (const why of Array.isArray(row.reasons)?row.reasons:[]) detail.append(make("p",why));
+      if (Array.isArray(row.filtersPassed)) {
+        detail.append(make("p", row.filtersPassed.length ? `凍結當下通過：${row.filtersPassed.join("、")}` : "凍結當下沒有通過新濾網。"));
+        if (row.filterTags?.length) detail.append(make("p", `標記：${row.filterTags.join("、")}`));
+      }
       if (!detail.querySelector("p")) detail.append(make("p","原始快照未提供額外線索。"));
       const result=make("div");
       const done=o?.status==="realized" && finite(o.netReturnPct);
@@ -136,7 +146,10 @@
       if (!Array.isArray(raw.cohorts)) throw new Error("invalid journal");
       model=raw;
       const select=field("journalCohort");
-      opts(select,raw.cohorts.map(c=>[c.id,c.publishedDate]),select.value);
+      const label = (c) => c.captureMode === "observed-seed"
+        ? `${c.publishedDate} 觀察種子（行情 ${c.sourceTradeDate}）`
+        : c.captureMode === "post-close-backfill" ? `${c.publishedDate} 收盤回補` : c.publishedDate;
+      opts(select,raw.cohorts.map(c=>[c.id,label(c)]),select.value);
       showMethod(raw.methodology);
       drawCohort(raw.cohorts.find(c=>c.id===select.value));
     }).catch(()=>{

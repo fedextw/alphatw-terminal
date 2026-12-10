@@ -856,6 +856,33 @@ table.data-table tbody tr:hover {
 }
 .select option { background: #0c1322; color: #f1f5f9; }
 
+.market-date-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 7px 16px;
+  background: rgba(8, 15, 28, 0.92);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.18);
+  color: #cbd5e1;
+  font-size: 12px;
+}
+.market-date-bar strong { color: #e0f2fe; }
+.stale-banner {
+  padding: 8px 16px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  font-size: 13px;
+  font-weight: 700;
+}
+.screen-filter-row { margin: 0 0 8px; }
+.screen-filter-note {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
 .chip-row {
   display: flex;
   flex-wrap: wrap;

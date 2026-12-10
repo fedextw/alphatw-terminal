@@ -1,9 +1,11 @@
+import copy
 import csv
 import io
 import json
 import math
 import os
 import re
+import sys
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -16,9 +18,17 @@ import urllib3
 import yfinance as yf
 
 if __package__:
-    from .market_publication import check_market_publication, market_trade_date
+    from .market_publication import check_market_publication, market_trade_date, quote_update_error
+    from .screen_filters import MIN_AVG_VOLUME_LOTS, PRESETS, evaluate as evaluate_screen
+    from .screen_history import coverage as history_coverage
+    from .screen_history import load as load_screen_history
+    from .screen_history import metrics_for, record_fundamentals, record_institutional, record_prices, record_revenue, save as save_screen_history
 else:
-    from market_publication import check_market_publication, market_trade_date
+    from market_publication import check_market_publication, market_trade_date, quote_update_error
+    from screen_filters import MIN_AVG_VOLUME_LOTS, PRESETS, evaluate as evaluate_screen
+    from screen_history import coverage as history_coverage
+    from screen_history import load as load_screen_history
+    from screen_history import metrics_for, record_fundamentals, record_institutional, record_prices, record_revenue, save as save_screen_history
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -360,21 +370,51 @@ def fetch_json_payload(session, url, label):
         return None
 
 
+TDCC_URLS = (
+    "https://opendata.tdcc.com.tw/getOD.ashx?id=1-5",
+    "https://openapi.tdcc.com.tw/v1/opendata/1-5",
+    "https://smart.tdcc.com.tw/opendata/getOD.ashx?id=1-5",
+)
+
+
+def tdcc_table(text):
+    body = (text or "").lstrip("\ufeff").strip()
+    if not body:
+        return []
+    if body[0] in "[{":
+        data = json.loads(body)
+        if isinstance(data, dict):
+            data = data.get("data") or []
+        rows = []
+        for item in data:
+            rows.append([
+                str(item.get("資料日期") or item.get("\ufeff資料日期") or ""),
+                str(item.get("證券代號") or ""),
+                str(item.get("持股分級") or ""),
+                str(item.get("人數") or "0"),
+                str(item.get("股數") or "0"),
+                str(item.get("占集保庫存數比例%") or "0"),
+            ])
+        return rows
+    reader = csv.reader(io.StringIO(body))
+    next(reader, None)
+    return list(reader)
+
+
 def fetch_tdcc_dispersion(session):
-    url = "https://smart.tdcc.com.tw/opendata/getOD.ashx?id=1-5"
-    txt = fetch_raw_text(session, url, "TDCC Equity Dispersion (1-5)", timeout=(6, 18), retries=2)
+    txt = ""
+    for url in TDCC_URLS:
+        txt = fetch_raw_text(session, url, "TDCC Equity Dispersion (1-5)", timeout=(6, 18), retries=2) or ""
+        if txt:
+            break
     tdcc_map = {}
     tdcc_date = ""
-    if not txt:
-        return tdcc_map, tdcc_date
-
-    reader = csv.reader(io.StringIO(txt))
-    header = next(reader, None)
-    if not header:
+    rows = tdcc_table(txt)
+    if not rows:
         return tdcc_map, tdcc_date
 
     tmp = defaultdict(lambda: {"m400": 0.0, "m1000": 0.0, "holders": 0})
-    for row in reader:
+    for row in rows:
         if len(row) < 6:
             continue
         dt = row[0].strip()
@@ -399,6 +439,7 @@ def fetch_tdcc_dispersion(session):
             "major1000Pct": round(min(100.0, v["m1000"]), 2),
             "shareholders": v["holders"],
         }
+    tdcc_date = roc_to_iso(tdcc_date) if tdcc_date else ""
     print(f"[OK] TDCC Dispersion parsed: {len(tdcc_map)} securities (date={tdcc_date})")
     return tdcc_map, tdcc_date
 
@@ -559,19 +600,22 @@ def fetch_ex_dividend_calendar(session, stock_by_code):
 
 
 def fetch_risk_warnings(session):
-    """Fetch official TWSE & TPEx Attention (注意股) and Disposition (處置股) lists."""
+    """Fetch official attention, disposition, and TWSE full-cash (TWT85U **) lists."""
     notice_codes = set()
     punish_map = {}
+    full_cash = set()
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f1 = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/announcement/notice", "TWSE Notice")
         f2 = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/announcement/punish", "TWSE Punish")
         f3 = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information", "TPEx Notice")
         f4 = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", "TPEx Punish")
+        f5 = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/exchangeReport/TWT85U", "TWSE TWT85U full-cash")
         twse_notice = f1.result() or []
         twse_punish = f2.result() or []
         tpex_notice = f3.result() or []
         tpex_punish = f4.result() or []
+        twt85 = f5.result() or []
 
     for row in twse_notice:
         c = str(row.get("Code", "")).strip()
@@ -582,6 +626,9 @@ def fetch_risk_warnings(session):
         c = str(row.get("Code", "")).strip()
         if c:
             punish_map[c] = str(row.get("DispositionMeasures", "處置股")).strip() or "處置股"
+            detail = " ".join(str(row.get(key) or "") for key in ("DispositionMeasures", "Detail", "ReasonsOfDisposition"))
+            if "全額" in detail:
+                full_cash.add(c)
 
     for row in tpex_notice:
         c = str(row.get("SecuritiesCompanyCode", "")).strip()
@@ -592,9 +639,19 @@ def fetch_risk_warnings(session):
         c = str(row.get("SecuritiesCompanyCode", "")).strip()
         if c:
             punish_map[c] = "處置股"
+            detail = " ".join(str(row.get(key) or "") for key in ("DispositionReasons", "DisposalCondition"))
+            if "全額" in detail:
+                full_cash.add(c)
 
-    print(f"[OK] Official Risk Warnings: notice={len(notice_codes)}, punish={len(punish_map)}", flush=True)
-    return notice_codes, punish_map
+    if isinstance(twt85, list):
+        for row in twt85:
+            code = str(row.get("Code", "")).strip()
+            mark = str(row.get("PeriodicCallAuctionTrading") or "").strip()
+            if code and mark == "**":
+                full_cash.add(code)
+
+    print(f"[OK] Official Risk Warnings: notice={len(notice_codes)}, punish={len(punish_map)}, fullCash={len(full_cash)}", flush=True)
+    return notice_codes, punish_map, full_cash
 
 
 def infer_etf_category(code, name):
@@ -1562,6 +1619,210 @@ def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct=0.0, c
     return final_roc, len(synced_codes)
 
 
+def month_key(raw):
+    text = re.sub(r"\D", "", str(raw or ""))
+    if len(text) == 5:
+        return f"{int(text[:3]) + 1911}-{text[3:5]}"
+    if len(text) == 6:
+        return f"{text[:4]}-{text[4:6]}"
+    return ""
+
+
+def quarter_key(year, quarter):
+    text_y = re.sub(r"\D", "", str(year or ""))
+    text_q = re.sub(r"\D", "", str(quarter or ""))
+    if not text_y or not text_q:
+        return ""
+    year_n = int(text_y)
+    if year_n < 1911:
+        year_n += 1911
+    return f"{year_n}Q{int(text_q)}"
+
+
+def optional_number(value):
+    if value is None or str(value).strip() in ("", "-", "--", "---", "N/A", "nan", "None", "null"):
+        return None
+    try:
+        number = float(str(value).replace(",", ""))
+    except ValueError:
+        return None
+    if math.isnan(number) or math.isinf(number):
+        return None
+    return number
+
+
+def fetch_fundamentals(session):
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        eps_job = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap14_L", "TWSE quarterly EPS")
+        margin_job = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap17_L", "TWSE gross margin")
+        otc_job = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O", "TPEx quarterly EPS")
+        eps_rows = eps_job.result() if isinstance(eps_job.result(), list) else []
+        margin_rows = margin_job.result() if isinstance(margin_job.result(), list) else []
+        otc_rows = otc_job.result() if isinstance(otc_job.result(), list) else []
+    quarter = ""
+    by_code = {}
+    for row in eps_rows:
+        code = str(row.get("公司代號") or "").strip()
+        quarter = quarter or quarter_key(row.get("年度"), row.get("季別"))
+        if code:
+            by_code[code] = {"code": code, "eps": optional_number(row.get("基本每股盈餘(元)")), "grossMargin": None, "roe": None}
+    for row in margin_rows:
+        code = str(row.get("公司代號") or "").strip()
+        quarter = quarter or quarter_key(row.get("年度"), row.get("季別"))
+        if not code:
+            continue
+        item = by_code.setdefault(code, {"code": code, "eps": None, "grossMargin": None, "roe": None})
+        item["grossMargin"] = optional_number(row.get("毛利率(%)(營業毛利)/(營業收入)"))
+    for row in otc_rows:
+        code = str(row.get("SecuritiesCompanyCode") or "").strip()
+        quarter = quarter or quarter_key(row.get("Year"), row.get("季別"))
+        if not code:
+            continue
+        item = by_code.setdefault(code, {"code": code, "eps": None, "grossMargin": None, "roe": None})
+        if item["eps"] is None:
+            item["eps"] = optional_number(row.get("基本每股盈餘"))
+    return quarter, list(by_code.values()), len(eps_rows), len(margin_rows), len(otc_rows)
+
+
+def annotate_screen(stocks, history):
+    for stock in stocks:
+        if stock.get("market") == "ETF":
+            stock["screenPassed"] = []
+            stock["screenTags"] = []
+            continue
+        result = evaluate_screen(stock, metrics_for(history, stock.get("code"), stock.get("price")))
+        stock["screenPassed"] = result["passed"]
+        stock["screenTags"] = result["tags"]
+
+
+def screen_public(stocks, history, revenue_month, tdcc_date, fund_quarter):
+    info = history_coverage(history)
+    notes = []
+    if info["priceDays"] < 61:
+        notes.append(f"價格歷史 {info['priceDays']} 個交易日，趨勢向上需要 61 個交易日才能同時看 20 日、60 日均線與 60 日均線是否上升。")
+    if not info["revenueMonths"]:
+        notes.append("月營收歷史還沒有寫入。營收連續成長要連續 3 個月 YoY 都大於 0，缺少的月份不會算通過。")
+    elif len(info["revenueMonths"]) < 3:
+        notes.append(f"月營收目前有 {'、'.join(info['revenueMonths'])}。還不到連續 3 個月，這項先不會算通過。")
+    if not info["fundQuarters"]:
+        notes.append("季報還沒有寫入。獲利品質要有相鄰兩季的 EPS 與毛利率、且沒有變差。")
+    elif len(info["fundQuarters"]) < 2:
+        notes.append(f"獲利品質目前只有 {'、'.join(info['fundQuarters'])}。還缺前一季，這項先不會算通過。")
+    if not info["roeAvailable"]:
+        notes.append("ROE：證交所與櫃買這次的公開季報檔沒有權益報酬率欄位，頁面上不會填估算出來的數字。")
+    notes.append("上櫃毛利率沒有對應的公開檔，所以上櫃個股在取得毛利率前不會通過獲利品質。")
+    notes.append(f"排除地雷股含全額交割、處置股、注意股，以及 20 日均量低於 {MIN_AVG_VOLUME_LOTS} 張。")
+
+    def slim(stock):
+        keys = ("code", "name", "market", "exchange", "sector", "price", "changePct", "volLots", "pe", "yield",
+                "revYoY", "totalScore", "rating", "tags", "riskFlags", "screenPassed", "screenTags", "fairValue",
+                "defensiveZone", "buyZone", "tranches", "stopLoss", "targetPrice", "valStatus")
+        return {key: stock.get(key) for key in keys}
+
+    def preset(name):
+        needed = PRESETS[name]
+        rows = [s for s in stocks if s.get("market") != "ETF" and all(key in (s.get("screenPassed") or []) for key in needed)]
+        rows.sort(key=lambda s: (s.get("totalScore") or 0, s.get("tradeValue") or 0), reverse=True)
+        return [slim(s) for s in rows[:40]], len(rows)
+
+    potential, potential_count = preset("potential")
+    quality, quality_count = preset("quality")
+    return {
+        "minAvgVolumeLots": MIN_AVG_VOLUME_LOTS,
+        "chaseGapPct": 15,
+        "revenueMonthsRequired": 3,
+        "instDaysRequired": 3,
+        "priceDays": info["priceDays"],
+        "instDays": info["instDays"],
+        "revenueMonths": info["revenueMonths"],
+        "fundQuarters": info["fundQuarters"],
+        "roeAvailable": info["roeAvailable"],
+        "revenueMonth": revenue_month,
+        "tdccDate": tdcc_date,
+        "fundamentalQuarter": fund_quarter,
+        "latestPriceDate": info["latestPriceDate"],
+        "potentialCount": potential_count,
+        "qualityCount": quality_count,
+        "potential": potential,
+        "quality": quality,
+        "notes": notes,
+    }
+
+
+def curate_lists(normal_stocks, etf_stocks):
+    alpha_candidates = [
+        s for s in normal_stocks
+        if s["volLots"] >= 500 and s["price"] >= 15 and s["revYoY"] > 0
+    ]
+    if len(alpha_candidates) < 30:
+        alpha_candidates = [s for s in normal_stocks if s["volLots"] >= 200 and s["price"] >= 10]
+    alpha_buy = sorted(
+        alpha_candidates,
+        key=lambda x: (x["totalScore"], x["momentumScore"], x["tradeValue"]),
+        reverse=True,
+    )[:30]
+
+    gem_candidates = [
+        s for s in normal_stocks
+        if s["revYoY"] > 15 and 8 <= s["pe"] <= 22 and (s["pb"] <= 0 or s["pb"] <= 4.5) and s["volLots"] >= 100
+    ]
+    if len(gem_candidates) < 25:
+        gem_candidates = [
+            s for s in normal_stocks
+            if s["revYoY"] > 10 and 6 <= s["pe"] <= 25 and s["volLots"] >= 50
+        ]
+    hidden_gems = []
+    for s in sorted(
+        gem_candidates,
+        key=lambda x: (x["valueGrowthScore"] * 0.65 + x["totalScore"] * 0.35, x["revYoY"]),
+        reverse=True,
+    )[:30]:
+        item_copy = dict(s)
+        gem_tags = list(item_copy["tags"])
+        if "營收YoY高成長" not in gem_tags and "營收爆發" not in gem_tags:
+            gem_tags.insert(0, "營收YoY高成長")
+        if "低本益比黑馬" not in gem_tags:
+            gem_tags.insert(1, "低本益比黑馬")
+        item_copy["tags"] = gem_tags[:4]
+        hidden_gems.append(item_copy)
+
+    div_stock_candidates = [
+        s for s in normal_stocks
+        if 5.0 <= s["yield"] <= 14.5 and 5.0 <= s["pe"] < 20 and s["revYoY"] >= -15 and s["volLots"] >= 150
+    ]
+    div_etf_candidates = [
+        s for s in etf_stocks
+        if s["yield"] >= 5.0 and s["volLots"] >= 500
+    ]
+    div_pool = sorted(
+        div_stock_candidates,
+        key=lambda x: (x["dividendScore"], x["yield"], x["volLots"]),
+        reverse=True,
+    )[:22] + sorted(
+        div_etf_candidates,
+        key=lambda x: (x["yield"], x["volLots"]),
+        reverse=True,
+    )[:8]
+    dividend_vault = sorted(div_pool, key=lambda x: (x["dividendScore"], x["yield"]), reverse=True)[:30]
+
+    etf_by_cat = defaultdict(list)
+    for e in etf_stocks:
+        etf_by_cat[e.get("etfCategory", "主題型")].append(e)
+    for cat in etf_by_cat:
+        etf_by_cat[cat].sort(key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True)
+
+    hot_etfs_map = {}
+    for cat, quota in (("市值型", 7), ("高股息", 9), ("科技半導體", 7), ("債券型", 7)):
+        for e in etf_by_cat.get(cat, [])[:quota]:
+            hot_etfs_map[e["code"]] = e
+    for e in sorted(etf_stocks, key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True):
+        if len(hot_etfs_map) >= 30:
+            break
+        hot_etfs_map.setdefault(e["code"], e)
+    hot_etfs = sorted(hot_etfs_map.values(), key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True)[:30]
+    return alpha_buy, hidden_gems, dividend_vault, hot_etfs
+
+
 def main():
     print("=== AlphaTW Pro Max Ultimate Full-Market Pipeline ===")
     session = requests.Session()
@@ -1607,7 +1868,7 @@ def main():
         tpex_ind = f_tpex_ind.result() or []
         tdcc_map, tdcc_date = f_tdcc.result()
         inst_map, margin_map = f_inst.result()
-        notice_codes, punish_map = f_risk.result()
+        notice_codes, punish_map, full_cash = f_risk.result()
 
     # Fallback protection for TDCC / Inst / Margin / Valuation / Revenue from previous cache if API fails
     if not tdcc_map and prev_stocks_by_code:
@@ -1684,6 +1945,7 @@ def main():
 
     rev_map = {}
     sector_map = {}
+    revenue_month = ""
     if prev_stocks_by_code and (not twse_rev or not tpex_rev):
         if not twse_rev:
             used_cache["twseRevenue"] = True
@@ -1712,6 +1974,8 @@ def main():
             "revenueLastYear": safe_round(row.get("營業收入-去年當月營收"), 0) or None,
             "cumRevYoY": safe_round(row.get("累計營業收入-前期比較增減(%)"), 2),
         }
+        if not revenue_month:
+            revenue_month = month_key(row.get("資料年月") or row.get("YearMonth") or row.get("年月"))
 
     for row in twse_ind:
         code = str(row.get("公司代號", "")).strip()
@@ -1777,6 +2041,9 @@ def main():
         # Risk Radar Flags & Concrete Trading Restriction Details (Notice/Punish/Volatility)
         risk_flags = []
         risk_details = []
+        if code in full_cash:
+            risk_flags.append("🚫 全額交割")
+            risk_details.append("證交所變更交易方法且標記全額交割（TWT85U **），須預收全額款券")
         if code in punish_map:
             risk_flags.append("🚨 處置股")
             raw_measure = str(punish_map.get(code) or "").strip()
@@ -1899,6 +2166,40 @@ def main():
 
     # 3.5 Full-market same-day sync (intraday OR when TWSE OpenAPI lags behind today's date)
     twse_date = market_trade_date(trade_date_roc)
+    official_iso = twse_date.isoformat() if twse_date and tpex_date and tpex_date == twse_date else ""
+    quotes_fresh = bool(official_iso) and not used_cache.get("twseQuotes") and not used_cache.get("tpexQuotes")
+    history = load_screen_history()
+    if revenue_month and not used_cache.get("twseRevenue"):
+        record_revenue(history, revenue_month, [{"code": code, "market": "上市", "revYoY": row.get("revYoY")} for code, row in rev_map.items()])
+    if quotes_fresh:
+        record_prices(history, official_iso, all_stocks)
+        if not used_cache.get("instFlow"):
+            record_institutional(history, official_iso, all_stocks)
+    fund_quarter = ""
+    n_eps = n_gm = n_otc = 0
+    try:
+        fund_quarter, fund_rows, n_eps, n_gm, n_otc = fetch_fundamentals(session)
+        if fund_quarter:
+            record_fundamentals(history, fund_quarter, fund_rows)
+        print(f"[OK] Fundamentals quarter={fund_quarter or '--'} eps={n_eps} margin={n_gm} otcEps={n_otc}")
+    except Exception as exc:
+        print(f"[WARN] Fundamentals unavailable ({type(exc).__name__})")
+    save_screen_history(history)
+    close_board = None
+    if quotes_fresh:
+        close_stocks = [copy.deepcopy(stock) for stock in all_stocks]
+        annotate_screen(close_stocks, history)
+        close_normal = [stock for stock in close_stocks if stock["market"] != "ETF"]
+        close_etf = [stock for stock in close_stocks if stock["market"] == "ETF"]
+        close_alpha, close_gems, close_div, close_etfs = curate_lists(close_normal, close_etf)
+        close_smart, _close_stats, close_ignition = build_smart_money_and_ignition(close_normal, tdcc_date)
+        close_board = {
+            "tradeDate": official_iso,
+            "intradaySyncedCount": 0,
+            "picks": {"alphaBuy": close_alpha, "hiddenGems": close_gems, "dividendVault": close_div, "hotEtfs": close_etfs},
+            "smartMoneyPicks": close_smart,
+            "ignitionPicks": close_ignition,
+        }
     mis_date_roc, intraday_synced_count = overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct, trade_date_roc)
     if mis_date_roc:
         trade_date_roc = mis_date_roc
@@ -1930,7 +2231,15 @@ def main():
             }
 
     # 6. Smart Money Radar & Intraday Ignition
+    annotate_screen(all_stocks, history)
+    normal_stocks = [s for s in all_stocks if s["market"] != "ETF"]
+    etf_stocks = [s for s in all_stocks if s["market"] == "ETF"]
     smart_money_picks, smart_money_stats, ignition_picks = build_smart_money_and_ignition(normal_stocks, tdcc_date)
+    if not smart_money_picks and close_board and close_board.get("smartMoneyPicks"):
+        smart_money_picks = close_board["smartMoneyPicks"]
+        ignition_picks = close_board.get("ignitionPicks") or ignition_picks
+        smart_money_stats = {"tdccDate": tdcc_date, "topCount": len(smart_money_picks), "qualifiedCount": len(smart_money_picks)}
+        print("[WARN] Live smart-money history was empty; kept the close-board list")
 
     # 7. Market Breadth
     up_cnt = sum(1 for s in all_stocks if s["change"] > 0)
@@ -1987,76 +2296,7 @@ def main():
     sector_heatmap = sector_heatmap[:24]
 
     # 9. Four Curated Lists
-    alpha_candidates = [
-        s for s in normal_stocks
-        if s["volLots"] >= 500 and s["price"] >= 15 and s["revYoY"] > 0
-    ]
-    if len(alpha_candidates) < 30:
-        alpha_candidates = [s for s in normal_stocks if s["volLots"] >= 200 and s["price"] >= 10]
-    alpha_buy = sorted(
-        alpha_candidates,
-        key=lambda x: (x["totalScore"], x["momentumScore"], x["tradeValue"]),
-        reverse=True,
-    )[:30]
-
-    gem_candidates = [
-        s for s in normal_stocks
-        if s["revYoY"] > 15 and 8 <= s["pe"] <= 22 and (s["pb"] <= 0 or s["pb"] <= 4.5) and s["volLots"] >= 100
-    ]
-    if len(gem_candidates) < 25:
-        gem_candidates = [
-            s for s in normal_stocks
-            if s["revYoY"] > 10 and 6 <= s["pe"] <= 25 and s["volLots"] >= 50
-        ]
-    hidden_gems = []
-    for s in sorted(
-        gem_candidates,
-        key=lambda x: (x["valueGrowthScore"] * 0.65 + x["totalScore"] * 0.35, x["revYoY"]),
-        reverse=True,
-    )[:30]:
-        item_copy = dict(s)
-        gem_tags = list(item_copy["tags"])
-        if "營收YoY高成長" not in gem_tags and "營收爆發" not in gem_tags:
-            gem_tags.insert(0, "營收YoY高成長")
-        if "低本益比黑馬" not in gem_tags:
-            gem_tags.insert(1, "低本益比黑馬")
-        item_copy["tags"] = gem_tags[:4]
-        hidden_gems.append(item_copy)
-
-    div_stock_candidates = [
-        s for s in normal_stocks
-        if 5.0 <= s["yield"] <= 14.5 and 5.0 <= s["pe"] < 20 and s["revYoY"] >= -15 and s["volLots"] >= 150
-    ]
-    div_etf_candidates = [
-        s for s in etf_stocks
-        if s["yield"] >= 5.0 and s["volLots"] >= 500
-    ]
-    div_pool = sorted(
-        div_stock_candidates,
-        key=lambda x: (x["dividendScore"], x["yield"], x["volLots"]),
-        reverse=True,
-    )[:22] + sorted(
-        div_etf_candidates,
-        key=lambda x: (x["yield"], x["volLots"]),
-        reverse=True,
-    )[:8]
-    dividend_vault = sorted(div_pool, key=lambda x: (x["dividendScore"], x["yield"]), reverse=True)[:30]
-
-    etf_by_cat = defaultdict(list)
-    for e in etf_stocks:
-        etf_by_cat[e.get("etfCategory", "主題型")].append(e)
-    for cat in etf_by_cat:
-        etf_by_cat[cat].sort(key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True)
-
-    hot_etfs_map = {}
-    for cat, quota in (("市值型", 7), ("高股息", 9), ("科技半導體", 7), ("債券型", 7)):
-        for e in etf_by_cat.get(cat, [])[:quota]:
-            hot_etfs_map[e["code"]] = e
-    for e in sorted(etf_stocks, key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True):
-        if len(hot_etfs_map) >= 30:
-            break
-        hot_etfs_map.setdefault(e["code"], e)
-    hot_etfs = sorted(hot_etfs_map.values(), key=lambda x: (x["tradeValue"], x["volLots"]), reverse=True)[:30]
+    alpha_buy, hidden_gems, dividend_vault, hot_etfs = curate_lists(normal_stocks, etf_stocks)
 
     all_stocks.sort(key=lambda x: (x["totalScore"], x["tradeValue"]), reverse=True)
     updated_at = datetime.now(TW_TZ).strftime("%Y-%m-%d %H:%M:%S (台灣時間)")
@@ -2090,9 +2330,17 @@ def main():
         "riskWarnings": make_src("riskWarnings", "注意與處置股公告", len(notice_codes) + len(punish_map), 0),
         "globalIndices": make_src("globalIndices", "全球 8 大總經指標", len(global_data), 6),
         "taiexCandles": make_src("taiexCandles", "加權指數歷史日K", len(taiex.get("candles", [])), 60),
+        "fundamentals": make_src("fundamentals", "季報 EPS／毛利率", n_eps, 500),
     }
     for key, stamp in (("twseQuotes", twse_date), ("tpexQuotes", tpex_date)):
         health_sources[key]["sourceTradeDate"] = stamp.isoformat() if stamp else None
+        health_sources[key]["dataDate"] = health_sources[key]["sourceTradeDate"]
+    health_sources["tdccDispersion"]["dataDate"] = tdcc_date or None
+    health_sources["twseRevenue"]["dataDate"] = revenue_month or None
+    health_sources["tpexRevenue"]["dataDate"] = revenue_month or None
+    health_sources["instFlow"]["dataDate"] = official_iso or health_sources["twseQuotes"].get("dataDate")
+    health_sources["fundamentals"]["dataDate"] = fund_quarter or None
+    health_sources["fundamentals"]["note"] = "ROE 公開檔未提供"
     health_warnings = []
     if twse_date and tpex_date and twse_date != tpex_date:
         health_warnings.append(f"交易所行情日期不同：上市 {twse_date}／上櫃 {tpex_date}")
@@ -2248,6 +2496,8 @@ def main():
             "dividendVault": dividend_vault,
             "hotEtfs": hot_etfs,
         },
+        "closeBoard": close_board or {},
+        "screen": screen_public(all_stocks, history, revenue_month, tdcc_date, fund_quarter),
     }
 
     compact_stocks = [
@@ -2293,6 +2543,8 @@ def main():
             "chipSignals": s["chipSignals"],
             "riskFlags": s.get("riskFlags", []),
             "riskDetail": s.get("riskDetail", ""),
+            "screenPassed": s.get("screenPassed") or [],
+            "screenTags": s.get("screenTags") or [],
             "nextExDiv": s.get("nextExDiv"),
             "fairValue": s.get("fairValue", s["price"]),
             "valStatus": s.get("valStatus", "合理估值區間"),
@@ -2354,6 +2606,10 @@ def main():
         st = stock_by_code.get(chk)
         if st:
             print(f"  {st['code']} {st['name']} [{st['market']}]: {st['price']} ({st['changePct']:+.2f}%) | PE={st['pe']} | Yield={st['yield']}% | YoY={st['revYoY']}%")
+    problem = quote_update_error(data_health)
+    if problem:
+        print(f"[FAIL] market data update is missing or stale: {problem}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,51 @@ class CaptureRegressionTests(unittest.TestCase):
         raw["updatedAt"] = "2026-12-04 12:12:00 (台灣時間)"
         self.assertFalse(journal.capture(new_journal(), json.dumps(raw).encode(), time("2026-12-04T18:00:00")))
 
+    def test_morning_backfill_archives_previous_close_once(self):
+        raw = json.loads(make_snapshot("2026-12-04"))
+        raw["updatedAt"] = "2026-12-05 08:03:00 (台灣時間)"
+        for key in ("twseQuotes", "tpexQuotes"):
+            raw["dataHealth"]["sources"][key]["sourceTradeDate"] = "2026-12-04"
+        raw["picks"]["alphaBuy"][0]["screenPassed"] = ["excludeLandmines", "noChase"]
+        raw["picks"]["alphaBuy"][0]["screenTags"] = []
+        state = new_journal()
+        encoded = json.dumps(raw).encode()
+        self.assertTrue(journal.capture(state, encoded, time("2026-12-05T08:03:00")))
+        cohort = state["cohorts"][0]
+        self.assertEqual(cohort["publishedDate"], "2026-12-04")
+        self.assertEqual(cohort["sourceTradeDate"], "2026-12-04")
+        self.assertEqual(cohort["captureMode"], "post-close-backfill")
+        self.assertEqual(row(state)["filtersPassed"], ["excludeLandmines", "noChase"])
+        self.assertFalse(journal.capture(state, encoded, time("2026-12-05T08:10:00")))
+        self.assertEqual(len(state["cohorts"]), 1)
+        self.assertTrue(journal.record_capture_status(state, time("2026-12-05T08:10:00"), "2026-12-04", False))
+        self.assertEqual(state["captureStatus"]["status"], "already-captured")
+
+    def test_overlay_ahead_of_official_close_is_not_archived(self):
+        raw = json.loads(make_snapshot("2026-12-09"))
+        raw["dataHealth"]["intradaySyncedCount"] = 2299
+        raw["dataHealth"]["sources"]["twseQuotes"]["sourceTradeDate"] = "2026-12-08"
+        raw["dataHealth"]["sources"]["tpexQuotes"]["sourceTradeDate"] = "2026-12-09"
+        self.assertFalse(journal.capture(new_journal(), json.dumps(raw).encode(), time("2026-12-09T18:36:00")))
+
+    def test_close_board_archives_even_if_later_overlay_moves_the_headline(self):
+        raw = json.loads(make_snapshot("2026-12-09"))
+        raw["dataHealth"]["intradaySyncedCount"] = 2200
+        raw["dataHealth"]["tradeDate"] = "2026-12-09"
+        for key in ("twseQuotes", "tpexQuotes"):
+            raw["dataHealth"]["sources"][key]["sourceTradeDate"] = "2026-12-09"
+        raw["closeBoard"] = {
+            "tradeDate": "2026-12-09",
+            "intradaySyncedCount": 0,
+            "picks": raw["picks"],
+            "smartMoneyPicks": [],
+            "ignitionPicks": [],
+        }
+        state = new_journal()
+        self.assertTrue(journal.capture(state, json.dumps(raw).encode(), time("2026-12-09T18:40:00")))
+        self.assertEqual(state["cohorts"][0]["captureMode"], "post-close")
+        self.assertEqual(state["cohorts"][0]["sourceTradeDate"], "2026-12-09")
+
     def test_late_same_day_backup_keeps_original_and_marks_mixed(self):
         raw = json.loads(make_snapshot("2026-12-04"))
         raw["dataHealth"]["intradaySyncedCount"] = 2313

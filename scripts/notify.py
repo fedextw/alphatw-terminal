@@ -9,9 +9,8 @@ import requests
 TW_TZ = timezone(timedelta(hours=8))
 SITE_URL = os.environ.get("ALPHATW_SITE_URL", "https://alphatw-terminal.vercel.app/")
 STATE_PATH = "data/notify_state.json"
-MORNING_CRONS = {"0 0 * * *", "10 0 * * *"}
 WINDOW_START = 8 * 60
-WINDOW_END = 8 * 60 + 45
+WINDOW_END = 23 * 60 + 59
 
 
 def load_summary(path="data/market_summary.json"):
@@ -215,7 +214,9 @@ def build_daily_0800_report(summary):
 
 
 def scheduled_window(now, env):
-    if env.get("GITHUB_EVENT_NAME") != "schedule" or env.get("GITHUB_EVENT_SCHEDULE") not in MORNING_CRONS:
+    # GitHub often starts the 08:00 cron many hours late, and a different cron can be the
+    # one actually running at 08:00. Send once on any default-branch schedule after 08:00.
+    if env.get("GITHUB_EVENT_NAME") != "schedule":
         return False, "not-morning-schedule"
     default_branch = env.get("ALPHATW_DEFAULT_BRANCH", "").strip()
     if not default_branch or env.get("GITHUB_REF") != f"refs/heads/{default_branch}":
