@@ -219,6 +219,11 @@
 
     <!-- Main Workspace -->
     <main class="main-content">
+      <div id="marketDateBar" class="market-date-bar" role="status">
+        <span id="marketTradeDateText">行情交易日 --</span>
+        <span id="sourceDateLine">各來源日期載入中</span>
+      </div>
+      <div id="staleDataBanner" class="stale-banner" hidden></div>
       <!-- ==================== VIEW 1: DASHBOARD ==================== -->
       <section id="view-dashboard" class="view-panel active">
         <section class="research-home card" aria-label="今日研究工作台">
@@ -576,6 +581,19 @@
             </button>
           </div>
         </div>
+
+        <div id="screenFilterRow" class="chip-row screen-filter-row" aria-label="規則濾網">
+          <button class="chip" type="button" data-screen-preset="potential">潛力股</button>
+          <button class="chip" type="button" data-screen-preset="quality">優質好股</button>
+          <button class="chip" type="button" data-screen-toggle="excludeLandmines">排除地雷股</button>
+          <button class="chip" type="button" data-screen-toggle="revenueGrowth">營收連續成長</button>
+          <button class="chip" type="button" data-screen-toggle="trendUp">趨勢向上</button>
+          <button class="chip" type="button" data-screen-toggle="noChase">不追高</button>
+          <button class="chip" type="button" data-screen-toggle="instStreak">法人連續買超</button>
+          <button class="chip" type="button" data-screen-toggle="profitQuality">獲利品質</button>
+          <button class="chip" type="button" data-screen-preset="clear">清除濾網</button>
+        </div>
+        <p id="screenFilterNote" class="screen-filter-note"></p>
 
         <div id="alphaBannerInfo" class="card" style="margin-bottom:16px;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div id="alphaDescText" style="font-size:13px;color:var(--text-secondary);"></div>

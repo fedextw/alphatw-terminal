@@ -90,11 +90,14 @@ class NotificationTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.send_telegram.assert_not_called()
 
-    def test_outside_window_and_unrelated_cron(self):
-        self.assertEqual(self.attempt(8, 46), 0)
-        self.env["GITHUB_EVENT_SCHEDULE"] = "*/10 1-5 * * 1-5"
-        self.assertEqual(self.attempt(8, 20), 0)
+    def test_outside_window_and_later_schedule_still_sends_once(self):
+        self.assertEqual(self.attempt(7, 59), 0)
         self.send_telegram.assert_not_called()
+        self.env["GITHUB_EVENT_SCHEDULE"] = "*/10 1-5 * * 1-5"
+        self.assertEqual(self.attempt(8, 46), 0)
+        self.send_telegram.assert_called_once()
+        self.assertEqual(self.attempt(18, 36), 0)
+        self.send_telegram.assert_called_once()
 
     def test_invalid_state_is_fail_closed(self):
         self.state.write_text("unreadable state")

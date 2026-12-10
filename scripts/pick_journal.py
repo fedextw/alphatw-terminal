@@ -92,45 +92,88 @@ def load_journal(path):
     return {"schemaVersion": 1, "methodology": METHOD, "updatedAt": None, "cohorts": []}
 
 
+def expected_close_day(now):
+    """Session that should already have a frozen close list."""
+    now = now.astimezone(TAIPEI)
+    day = now.date() - timedelta(days=1 if now.hour < 15 or now.weekday() >= 5 else 0)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+def snapshot_clock(snap):
+    try:
+        created = datetime.fromisoformat(str(snap.get("updatedAt") or "").split(" (", 1)[0])
+    except ValueError:
+        return None
+    return created.replace(tzinfo=TAIPEI) if created.tzinfo is None else created.astimezone(TAIPEI)
+
+
+def quotes_are_fresh(health, source_date, require_dates):
+    sources = (health or {}).get("sources") or {}
+    seen = []
+    for key in ("twseQuotes", "tpexQuotes"):
+        src = sources.get(key) or {}
+        if src.get("ok") is not True or src.get("usedCache") is True:
+            return False
+        day = date_iso(src.get("sourceTradeDate"))
+        if day:
+            seen.append(day)
+    if any(day != source_date for day in seen):
+        return False
+    return not require_dates or len(seen) == 2
+
+
 def capture(journal, raw_snapshot, now, source_commit=None, allow_seed=False):
     snap = json.loads(raw_snapshot)
     now = now.astimezone(TAIPEI)
-    published_date = now.date().isoformat()
     health = snap.get("dataHealth") or {}
-    source_date = date_iso(health.get("tradeDate") or snap.get("tradeDateRoc"))
-    if not source_date or source_date > published_date:
+    board = snap.get("closeBoard") or {}
+    board_date = date_iso(board.get("tradeDate"))
+    use_board = bool(board_date) and not board.get("intradaySyncedCount") and quotes_are_fresh(health, board_date, True)
+    source = board if use_board else snap
+    source_date = board_date if use_board else date_iso(health.get("tradeDate") or snap.get("tradeDateRoc"))
+    if not source_date or source_date > now.date().isoformat():
         raise ValueError("Snapshot has no valid source trade date")
     if allow_seed and journal["cohorts"]:
         raise ValueError("Seed is allowed only on an empty journal")
-    if not allow_seed and (now.hour < 15 or now.weekday() >= 5 or source_date != published_date):
-        print(f"[journal] skip capture: requires weekday 15:00–23:59 Taipei and same-day market data, got source={source_date}")
-        return False
+    published_date = now.date().isoformat() if allow_seed else source_date
+    overlay_count = 0 if use_board else (health.get("intradaySyncedCount") or 0)
+    mode = "observed-seed"
     if not allow_seed:
-        try:
-            created = datetime.fromisoformat(str(snap.get("updatedAt") or "").split(" (", 1)[0])
-            created = (created.replace(tzinfo=TAIPEI) if created.tzinfo is None else created.astimezone(TAIPEI))
-        except ValueError:
-            created = None
-        if not created or created.date() != now.date() or not (15 <= created.hour) or created > now:
-            print("[journal] skip capture: snapshot must have an actual same-day after-close timestamp")
+        if not quotes_are_fresh(health, source_date, require_dates=use_board):
+            print(f"[journal] skip capture: both listing markets must have fresh quotes for {source_date}")
             return False
-        sources = health.get("sources") or {}
-        if not all(sources.get(k, {}).get("ok") is True and sources[k].get("usedCache") is False
-                   for k in ("twseQuotes", "tpexQuotes")):
-            print("[journal] skip capture: both listing markets must have fresh quotes")
+        created = snapshot_clock(snap)
+        same_day = source_date == now.date().isoformat() and now.hour >= 15 and now.weekday() < 5
+        backfill = source_date == expected_close_day(now).isoformat() and overlay_count == 0
+        if same_day:
+            if not created or created.date() != now.date() or created.hour < 15 or created > now:
+                print("[journal] skip capture: snapshot must have an actual same-day after-close timestamp")
+                return False
+            mode = "post-close-mixed" if overlay_count else "post-close"
+        elif backfill:
+            if not created or created.date().isoformat() < source_date:
+                print("[journal] skip capture: backfill snapshot is older than its trade date")
+                return False
+            if created.date().isoformat() == source_date and created.hour < 15:
+                print("[journal] skip capture: snapshot was taken before that session's close")
+                return False
+            mode = "post-close-backfill"
+        else:
+            print(f"[journal] skip capture: requires weekday 15:00–23:59 Taipei and same-day market data, got source={source_date}")
             return False
-    overlay_count = health.get("intradaySyncedCount") or 0
-    report_dates = {(health.get("sources") or {}).get(key, {}).get("sourceTradeDate")
-                    for key in ("twseQuotes", "tpexQuotes")}
-    if not allow_seed and not overlay_count and any(day and day != source_date for day in report_dates):
-        print("[journal] skip capture: raw exchange session differs from snapshot session")
-        return False
     digest = hashlib.sha256(raw_snapshot).hexdigest()
-    if any(c["publishedDate"] == published_date or c.get("snapshotSha256") == digest for c in journal["cohorts"]):
+    if any(c.get("snapshotSha256") == digest for c in journal["cohorts"]):
+        return False
+    if not allow_seed and any(
+        c.get("sourceTradeDate") == source_date and c.get("captureMode") != "observed-seed"
+        for c in journal["cohorts"]
+    ):
         return False
     groups = {}
     for group, (score_label, score_key) in GROUPS.items():
-        values = snap.get(group, []) if group.endswith("Picks") else (snap.get("picks") or {}).get(group, [])
+        values = source.get(group, []) if group.endswith("Picks") else (source.get("picks") or {}).get(group, [])
         group_rows = []
         for rank, pick in enumerate(values[:LIMIT], 1):
             if not re.fullmatch(r"[0-9A-Z]{4,6}", str(pick.get("code", ""))):
@@ -142,13 +185,17 @@ def capture(journal, raw_snapshot, now, source_commit=None, allow_seed=False):
                 score = round(value * 0.65 + total * 0.35, 4) if value is not None and total is not None else None
             # Freeze original tags and chip evidence; never rerank from subsequent data.
             reasons = list(dict.fromkeys(str(v) for v in [*(pick.get("tags") or []), *(pick.get("chipSignals") or [])] if v))
-            group_rows.append({
+            row = {
                 "rank": rank, "code": str(pick["code"]), "name": pick.get("name", ""),
                 "market": pick.get("market"), "exchange": pick.get("exchange"), "sector": pick.get("sector"),
                 "score": score, "scoreLabel": score_label, "reasons": reasons, "signals": signals,
                 "riskFlags": list(pick.get("riskFlags") or []),
                 "outcomes": {key: {"status": "pending", "reason": "等待進場與觀察期交易日"} for key in PERIODS},
-            })
+            }
+            if "screenPassed" in pick:
+                row["filtersPassed"] = list(pick.get("screenPassed") or [])
+                row["filterTags"] = list(pick.get("screenTags") or [])
+            group_rows.append(row)
         groups[group] = group_rows
     if not any(groups.values()):
         print("[journal] skip capture: source contains no valid picks")
@@ -157,10 +204,9 @@ def capture(journal, raw_snapshot, now, source_commit=None, allow_seed=False):
         "id": published_date + "-" + digest[:12], "publishedDate": published_date,
         "publishedAt": now.isoformat(timespec="seconds"), "sourceTradeDate": source_date,
         "sourceUpdatedAt": snap.get("updatedAt"), "sourceCommit": source_commit,
-        "snapshotSha256": digest, "captureMode": ("observed-seed" if allow_seed else
-                        "post-close-mixed" if overlay_count else "post-close"),
+        "snapshotSha256": digest, "captureMode": mode,
         "sourceHealth": {"status": health.get("status"), "tdccDate": date_iso(health.get("tdccDate")),
-                         "intradaySyncedCount": health.get("intradaySyncedCount")},
+                         "intradaySyncedCount": 0 if use_board else health.get("intradaySyncedCount")},
         "groups": groups,
     })
     return True

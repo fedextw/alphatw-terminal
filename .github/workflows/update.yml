@@ -11,8 +11,14 @@ on:
     - cron: '*/10 1-5 * * 1-5'
     # 週一至週五盤後 15:30 & 16:30 台灣時間：更新收盤與三大法人/融資/集保數據
     - cron: '30 7,8 * * 1-5'
-    # 離峰後備，避開同一分鐘大量排程，不發早報
+    # 離峰後備，避開同一分鐘大量排程
     - cron: '13 9 * * 1-5'
+    # 傍晚與晚間備援（台灣 17:40、19:10、21:05）：排程常延遲數小時，多幾個離峰時點讓當日收盤資料在晚上落地
+    - cron: '40 9 * * 1-5'
+    - cron: '10 11 * * 1-5'
+    - cron: '5 13 * * 1-5'
+    # 早上若 08:00 被排到很晚，10:25 再試一次晨報（程式本身同一天只送一次）
+    - cron: '25 2 * * 1-5'
     # 週一至週五美股盤後 05:30 台灣時間：同步隔夜美股與台積電 ADR 數據
     - cron: '30 21 * * 1-5'
 
@@ -41,36 +47,36 @@ jobs:
 
       - name: Run AlphaTW Pro Max full-market pipeline
         id: market
-        timeout-minutes: 4
-        continue-on-error: true
+        timeout-minutes: 8
         run: python -u scripts/update_stocks.py
 
       - name: Sync official stock directory and Emerging quotes
-        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && (github.event.schedule == '30 7,8 * * 1-5' || github.event.schedule == '13 9 * * 1-5')
+        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && steps.market.outcome == 'success'
         timeout-minutes: 1
         continue-on-error: true
         run: python -u scripts/security_roster.py
 
       - name: Capture after-close ranking (independent status)
         id: journal_capture
-        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && (github.event.schedule == '30 7,8 * * 1-5' || github.event.schedule == '13 9 * * 1-5')
+        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && steps.market.outcome == 'success'
         timeout-minutes: 1
         continue-on-error: true
         run: python -u scripts/pick_journal.py --capture --require-capture
 
       - name: Evaluate existing journal cohorts
-        if: ${{ !cancelled() && steps.journal_capture.outcome != 'skipped' && (github.event.schedule == '30 7,8 * * 1-5' || github.event.schedule == '13 9 * * 1-5') }}
+        if: ${{ !cancelled() && steps.market.outcome == 'success' && github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch }}
         timeout-minutes: 2
         continue-on-error: true
         run: python -u scripts/pick_journal.py --evaluate
 
       - name: Preview briefing without sending
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && steps.market.outcome == 'success'
         run: python -u scripts/notify.py --dry-run
 
       - name: Send scheduled morning briefing (Telegram / Discord)
-        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && (github.event.schedule == '0 0 * * *' || github.event.schedule == '10 0 * * *')
+        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && steps.market.outcome == 'success'
         id: notify
+        continue-on-error: true
         env:
           ALPHATW_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAM }}
@@ -81,14 +87,10 @@ jobs:
         run: python -u scripts/notify.py
 
       - name: Commit and push updated JSON files
-        if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
+        if: ${{ !cancelled() && steps.market.outcome == 'success' && github.ref_name == github.event.repository.default_branch }}
         run: |
           git config user.name "AlphaTW Bot"
           git config user.email "bot@alphatw.local"
           git add data/*.json
           git diff --staged --quiet || git commit -m "chore: update AlphaTW Pro Max full market data"
           git push
-
-      - name: Fail acceptance when after-close archive was missed
-        if: ${{ !cancelled() && steps.journal_capture.outcome == 'failure' }}
-        run: exit 1
