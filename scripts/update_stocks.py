@@ -22,13 +22,13 @@ if __package__:
     from .screen_filters import MIN_AVG_VOLUME_LOTS, PRESETS, evaluate as evaluate_screen
     from .screen_history import coverage as history_coverage
     from .screen_history import load as load_screen_history
-    from .screen_history import metrics_for, record_fundamentals, record_institutional, record_prices, record_revenue, save as save_screen_history
+    from .screen_history import metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
 else:
     from market_publication import check_market_publication, market_trade_date, quote_update_error
     from screen_filters import MIN_AVG_VOLUME_LOTS, PRESETS, evaluate as evaluate_screen
     from screen_history import coverage as history_coverage
     from screen_history import load as load_screen_history
-    from screen_history import metrics_for, record_fundamentals, record_institutional, record_prices, record_revenue, save as save_screen_history
+    from screen_history import metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -1708,9 +1708,11 @@ def screen_public(stocks, history, revenue_month, tdcc_date, fund_quarter):
         notes.append("季報還沒有寫入。獲利品質要有相鄰兩季的 EPS 與毛利率、且沒有變差。")
     elif len(info["fundQuarters"]) < 2:
         notes.append(f"獲利品質目前只有 {'、'.join(info['fundQuarters'])}。還缺前一季，這項先不會算通過。")
-    if not info["roeAvailable"]:
-        notes.append("ROE：證交所與櫃買這次的公開季報檔沒有權益報酬率欄位，頁面上不會填估算出來的數字。")
-    notes.append("上櫃毛利率沒有對應的公開檔，所以上櫃個股在取得毛利率前不會通過獲利品質。")
+    if info["roeAvailable"]:
+        notes.append("ROE 是單季歸屬母公司淨利除以當季期末歸屬母公司權益。單季淨利與毛利只由官方累計數相減，沒有估算。")
+    else:
+        notes.append("ROE 還沒有同時取得淨利與權益的官方數字，這項先不算。")
+    notes.append("毛利率是單季營業毛利除以單季營業收入。沒有毛利欄的產業不會通過獲利品質。")
     notes.append(f"排除地雷股含全額交割、處置股、注意股，以及 20 日均量低於 {MIN_AVG_VOLUME_LOTS} 張。")
 
     def slim(stock):
@@ -2179,8 +2181,6 @@ def main():
     n_eps = n_gm = n_otc = 0
     try:
         fund_quarter, fund_rows, n_eps, n_gm, n_otc = fetch_fundamentals(session)
-        if fund_quarter:
-            record_fundamentals(history, fund_quarter, fund_rows)
         print(f"[OK] Fundamentals quarter={fund_quarter or '--'} eps={n_eps} margin={n_gm} otcEps={n_otc}")
     except Exception as exc:
         print(f"[WARN] Fundamentals unavailable ({type(exc).__name__})")

@@ -1,8 +1,11 @@
 import unittest
 
 from scripts.market_publication import quote_update_error
-from scripts.screen_filters import evaluate
-from scripts.screen_history import empty, metrics_for, record_fundamentals, record_institutional, record_prices, record_revenue
+from scripts.mops_history import single_quarter_metrics
+from scripts.screen_filters import evaluate, months_consecutive, quarters_adjacent
+from scripts.screen_history import (
+    empty, fill_institutional, metrics_for, record_fundamentals, record_institutional, record_prices, record_revenue,
+)
 
 
 def stock():
@@ -90,6 +93,33 @@ class ScreenFilterTests(unittest.TestCase):
         }}
         self.assertIn("上市", quote_update_error(stale))
         self.assertIn("沒有行情交易日", quote_update_error({"tradeDate": "", "sources": {}}))
+
+    def test_cumulative_statements_become_single_quarters(self):
+        snapshots = [
+            ("2025Q1", {"2330": {"eps": 10, "rev": 100, "gp": 40, "ni": 20, "equity": 200}}),
+            ("2025Q2", {"2330": {"eps": 25, "rev": 260, "gp": 104, "ni": 50, "equity": 210}}),
+        ]
+        quarters, derived = single_quarter_metrics(snapshots)
+        self.assertEqual(quarters, ["2025Q1", "2025Q2"])
+        q1, q2 = derived["2330"]
+        self.assertEqual(q1[0], 10)
+        self.assertEqual(q2[0], 15)
+        self.assertEqual(q2[1], 40)
+        self.assertAlmostEqual(q2[2], 30 / 210 * 100, places=4)
+        self.assertTrue(months_consecutive(["2026-08", "2026-09", "2026-10"]))
+        self.assertFalse(months_consecutive(["2026-08", "2026-10"]))
+        self.assertTrue(quarters_adjacent("2025Q4", "2026Q1"))
+
+    def test_otc_institutional_fill_does_not_replace_listed_prints(self):
+        data = empty()
+        record_institutional(data, "2026-12-09", [{"code": "2330", "market": "上市", "foreignNetLots": 5, "trustNetLots": 1}])
+        filled = fill_institutional(data, "2026-12-09", [
+            {"code": "2330", "market": "上市", "foreignNetLots": 99, "trustNetLots": 99},
+            {"code": "6488", "market": "上櫃", "foreignNetLots": -3, "trustNetLots": 4},
+        ])
+        self.assertEqual(filled, 1)
+        self.assertEqual(data["foreignNet"]["2330"], [5])
+        self.assertEqual(data["trustNet"]["6488"], [4])
 
 
 if __name__ == "__main__":

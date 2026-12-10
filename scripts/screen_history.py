@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATH = ROOT / "data" / "screen_history.json"
 PRICE_KEEP = 80
 INST_KEEP = 15
-MONTH_KEEP = 8
+MONTH_KEEP = 24
 QUARTER_KEEP = 8
 
 
@@ -34,8 +34,8 @@ def empty():
             "prices": "TWSE MI_INDEX / OpenAPI STOCK_DAY_ALL、TPEx dailyQuotes / daily close",
             "institutional": "TWSE T86、TPEx 三大法人",
             "revenue": "TWSE t187ap05_L、TPEx mopsfin_t187ap05_O",
-            "fundamentals": "TWSE t187ap14_L（EPS）、t187ap17_L（毛利率）；TPEx mopsfin_t187ap14_O（EPS）",
-            "roe": "目前公開檔沒有 ROE 欄位，不估算",
+            "fundamentals": "公開資訊觀測站 t163sb04 綜合損益彙總（上市 sii、上櫃 otc）。存的是單季：累計數只做相減。",
+            "roe": "單季歸屬母公司淨利 ÷ 當季期末歸屬母公司權益（t163sb05）。沒有這兩個官方數字就不算。",
         },
     }
 
@@ -171,6 +171,48 @@ def record_fundamentals(data, quarter, rows):
     return True
 
 
+def fill_institutional(data, day, rows):
+    """Fill missing foreign/trust prints for one already stored session. Does not replace a stored number."""
+    if day not in data["instDates"]:
+        return record_institutional(data, day, rows)
+    index = data["instDates"].index(day)
+    width = len(data["instDates"])
+    filled = 0
+    for row in rows:
+        if row.get("market") == "ETF":
+            continue
+        code = str(row.get("code") or "")
+        if not code or "foreignNetLots" not in row and "trustNetLots" not in row:
+            continue
+        payload = (int(row.get("foreignNetLots") or 0), int(row.get("trustNetLots") or 0))
+        wrote = False
+        for column, value in ((data["foreignNet"], payload[0]), (data["trustNet"], payload[1])):
+            series = column.setdefault(code, [None] * width)
+            if len(series) < width:
+                series.extend([None] * (width - len(series)))
+            if series[index] is None:
+                series[index] = value
+                wrote = True
+        if wrote:
+            filled += 1
+    return filled
+
+
+def set_revenue_series(data, months, by_code):
+    data["revenueMonths"] = list(months)
+    data["revenueYoy"] = {str(code): list(values) for code, values in by_code.items()}
+
+
+def set_fundamental_series(data, quarters, by_code):
+    data["fundQuarters"] = list(quarters)
+    data["eps"], data["grossMargin"], data["roe"] = {}, {}, {}
+    for code, triples in by_code.items():
+        code = str(code)
+        data["eps"][code] = [item[0] for item in triples]
+        data["grossMargin"][code] = [item[1] for item in triples]
+        data["roe"][code] = [item[2] for item in triples]
+
+
 def metrics_for(data, code, price=None):
     code = str(code)
     closes = list(data["close"].get(code) or [])
@@ -185,9 +227,11 @@ def metrics_for(data, code, price=None):
         "foreignNet": list(data["foreignNet"].get(code) or []),
         "trustNet": list(data["trustNet"].get(code) or []),
         "revenueYoy": list(data["revenueYoy"].get(code) or []),
+        "revenueMonths": list(data.get("revenueMonths") or []),
         "eps": list(data["eps"].get(code) or []),
         "grossMargin": list(data["grossMargin"].get(code) or []),
         "roe": list(data["roe"].get(code) or []),
+        "fundQuarters": list(data.get("fundQuarters") or []),
     }
 
 
