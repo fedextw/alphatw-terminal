@@ -331,6 +331,7 @@ async function bootstrap() {
   setInterval(updateMarketStatusIndicator, 60000);
   registerPwa();
   bindGlobalEvents();
+  bindHomePresets();
   updateWebNotifStatusUI();
   refreshIcons();
   const goHash = () => {
@@ -583,14 +584,14 @@ function researchEvidence(st, list = "alphaBuy") {
   }
   const flags = (st.riskFlags || []).map(x => String(x)).join("、");
   const counter = flags || (st.revYoY > 100 ? AlphaTWResearch.revenueBase(st,fmtInt) :
-    st.market === "ETF" ? "成交熱度不等於報酬，請查折溢價與追蹤標的。" :
+    st.market === "ETF" ? "成交熱不代表會賺錢，請再查這檔基金追蹤什麼。" :
     st.pe > 30 ? `本益比 ${fmtNum(st.pe,1)} 倍，估值風險需查證。` :
     "排名未驗證未來報酬；須核對估值、流動性及最新公告。");
   const date = STATE.summary?.dataHealth?.tradeDate || "未標記";
   const esc = escapeHtml;
   return `<p>篩選線索：${esc(reasons.join(" · ") || "資料不足")}</p>
     <p>反證／風險：${esc(counter)}</p>
-    <p>名單交易日 ${esc(date)} · ${esc(st.exchange === "上櫃" ? "TPEx" : "TWSE")}／規則計算</p>`;
+    <p>名單交易日 ${esc(date)} · ${esc(st.exchange === "上櫃" ? "櫃買中心" : "證交所")}，依公開資料計算</p>`;
 }
 function renderResearchHome() {
   renderResearchQuoteStatus();
@@ -600,19 +601,76 @@ function renderResearchHome() {
   const denom = (+b.up || 0) + (+b.down || 0) + (+b.flat || 0);
   const breadth = denom ? Math.round(100 * (+b.up || 0) / denom) : null;
   const pct = s.taiex?.changePct == null ? NaN : Number(s.taiex.changePct);
-  const comparable = !STATE.indexQuote && Boolean(s.dataHealth?.tradeDate && s.taiex?.candles?.at(-1)?.time === s.dataHealth.tradeDate);
-  const status = !comparable ? "加權報價與全市場快照分開看" : Number.isFinite(pct) && breadth !== null ? (pct > 0 && breadth < 40 ? "指數上漲，個股偏弱" : pct < 0 && breadth > 60 ? "指數下跌，多數個股上漲" : "指數與市場廣度分開看") : "市場資料不足";
-  document.getElementById("researchMarketSummary").textContent = `${status}｜加權 ${Number.isFinite(pct) ? fmtSignedPct(pct) : "—"} · 快照上漲占比 ${breadth ?? "—"}${breadth === null ? "" : "%"}${s.dataHealth?.tradeDate ? "（"+s.dataHealth.tradeDate+"）" : ""}`;
+  const move = Number.isFinite(pct) ? `加權 ${fmtSignedPct(pct)}` : "加權漲跌未知";
+  const crowd = breadth == null ? "" : `，上漲的股票約 ${breadth}%`;
+  document.getElementById("researchMarketSummary").textContent = `${move}${crowd}`;
+  renderHomePresets();
   const holder = document.getElementById("researchHomePicks");
+  if (!holder) return;
   const picks = s.picks?.alphaBuy || [];
   const key = `${s.updatedAt || ""}:${picks.slice(0,3).map(x => x.code).join(",")}`;
   if (holder.dataset.snapshot === key) return;
   holder.dataset.snapshot = key;
   holder.innerHTML = picks.slice(0,3).filter(st => /^[0-9A-Z]{4,6}$/.test(st.code)).map(st =>
     `<article class="research-card">
-       <button class="research-open" onclick="openStockDeepDive('${st.code}')">${st.code} ${escapeHtml(st.name)} ›</button>
-       <details><summary>為何上榜／風險</summary>${researchEvidence(st)}</details>
-     </article>`).join("") || '<p class="text-muted">目前沒有研究候選。</p>';
+       <button class="research-open" onclick="openStockDeepDive('${st.code}')"><span class="mono">${st.code}</span> ${escapeHtml(st.name)} <span class="mono home-mini-score">${st.totalScore ?? ""}</span></button>
+       <details><summary>為什麼入選</summary>${researchEvidence(st)}</details>
+     </article>`).join("") || '<p class="text-muted">目前沒有今日重點。</p>';
+}
+
+function passedBadgeHtml(stock) {
+  return (stock.screenPassed || [])
+    .filter((key) => FILTER_BADGE[key])
+    .map((key) => `<span class="badge badge-accent screen-pass">${FILTER_BADGE[key]}</span>`)
+    .join("");
+}
+
+function openHomePreset(name) {
+  const keys = SCREEN_PRESET_KEYS[name];
+  if (!keys) return;
+  STATE.screenFilters = [...keys];
+  switchView("alpha");
+  loadAllStocks().then(() => renderAlphaView());
+}
+
+function renderHomePresets() {
+  const screen = STATE.summary?.screen || {};
+  const potentialCount = document.getElementById("homePotentialCount");
+  const qualityCount = document.getElementById("homeQualityCount");
+  if (potentialCount) potentialCount.textContent = `${screen.potentialCount ?? "--"} 檔`;
+  if (qualityCount) qualityCount.textContent = `${screen.qualityCount ?? "--"} 檔`;
+  const draw = (id, rows) => {
+    const list = document.getElementById(id);
+    if (!list) return;
+    const items = (rows || []).slice(0, 5);
+    list.innerHTML = items.length ? items.map((stock) => `
+      <li>
+        <button type="button" class="home-mini-open" onclick="openStockDeepDive('${stock.code}')">
+          <span class="mono">${stock.code}</span>
+          <span class="home-mini-name">${escapeHtml(stock.name || "")}</span>
+          <span class="mono home-mini-score">${stock.totalScore ?? "--"}</span>
+        </button>
+        <div class="home-mini-badges">${passedBadgeHtml(stock)}</div>
+      </li>`).join("") : `<li class="home-mini-empty">目前沒有符合的股票</li>`;
+  };
+  draw("homePotentialList", screen.potential);
+  draw("homeQualityList", screen.quality);
+}
+
+function bindHomePresets() {
+  const root = document.getElementById("view-dashboard");
+  if (!root || root.dataset.presetBound) return;
+  root.dataset.presetBound = "1";
+  root.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-home-preset]");
+    if (!button || !root.contains(button)) return;
+    openHomePreset(button.dataset.homePreset);
+  });
+  document.querySelectorAll(".home-fold").forEach((fold) => {
+    fold.addEventListener("toggle", () => {
+      if (fold.open && STATE.taiexChart) STATE.taiexChart.timeScale().fitContent();
+    });
+  });
 }
 
 function renderHeaderAndTicker() {

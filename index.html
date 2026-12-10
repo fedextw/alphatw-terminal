@@ -226,22 +226,34 @@
       <div id="staleDataBanner" class="stale-banner" hidden></div>
       <!-- ==================== VIEW 1: DASHBOARD ==================== -->
       <section id="view-dashboard" class="view-panel active">
-        <section class="research-home card" aria-label="今日研究工作台">
-          <div class="research-intro">
-            <div class="research-kicker">ALPHATW 研究工作台 <span class="badge badge-accent">新版</span></div>
-            <h1>今日台股研究</h1>
-            <div class="research-quote" id="researchQuoteStatus">正在讀取行情來源…</div>
-            <div class="research-summary" id="researchMarketSummary">正在讀取市場廣度…</div>
-            <div class="research-links">
-              <button type="button" class="btn btn-primary" onclick="switchView('news')">全球新聞影響</button><button type="button" class="btn btn-ghost" onclick="switchView('journal')">查看選股成績簿</button>
-              <button type="button" class="btn btn-ghost" onclick="openWatchlistEvents()">自選股事件</button>
-            </div>
+        <section class="research-home card home-first" aria-label="今日研究工作台">
+          <p class="home-market" id="researchMarketSummary">正在讀取大盤…</p>
+          <p class="research-quote" id="researchQuoteStatus" hidden>正在讀取行情來源…</p>
+          <div class="home-preset-grid">
+            <section aria-label="潛力股">
+              <button class="home-preset-btn" type="button" data-home-preset="potential">
+                <span>潛力股</span>
+                <strong id="homePotentialCount">-- 檔</strong>
+              </button>
+              <ol id="homePotentialList" class="home-mini-list"></ol>
+              <button class="home-more" type="button" data-home-preset="potential">看全部</button>
+            </section>
+            <section aria-label="優質好股">
+              <button class="home-preset-btn" type="button" data-home-preset="quality">
+                <span>優質好股</span>
+                <strong id="homeQualityCount">-- 檔</strong>
+              </button>
+              <ol id="homeQualityList" class="home-mini-list"></ol>
+              <button class="home-more" type="button" data-home-preset="quality">看全部</button>
+            </section>
           </div>
-          <div class="research-candidates">
-            <div class="research-section-title"><h2>研究候選</h2><button class="btn btn-ghost btn-sm" onclick="switchView('alpha')">完整名單 ›</button></div>
+          <div class="home-today">
+            <h2>今日重點</h2>
             <div class="research-grid" id="researchHomePicks"></div>
           </div>
         </section>
+        <details class="home-fold">
+          <summary>國外指數與建議持股</summary>
         <div class="page-header">
           <div>
             <h2 class="page-title">
@@ -252,10 +264,10 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-ghost btn-sm" onclick="switchView('alpha')">
-              <i data-lucide="zap" style="width:14px;height:14px;color:#f59e0b;"></i> 查看規則選股清單
+              看規則選股
             </button>
             <button class="btn btn-primary btn-sm" onclick="switchView('screener')">
-              <i data-lucide="filter" style="width:14px;height:14px;"></i> 全台 2,300+ 選股器
+              全市場選股
             </button>
           </div>
         </div>
@@ -263,7 +275,7 @@
         <!-- Independent Global & Foreign Indices Status + Control Bar -->
         <div class="indices-bar" id="globalIndicesBar">
           <div class="indices-bar-left">
-            <span style="font-weight:700;color:#e2e8f0;">🌍 國外大盤與全球總經指標</span>
+            <span style="font-weight:700;color:#e2e8f0;">國外大盤與總體指標</span>
             <span class="badge badge-accent mono" style="font-size:10px;">全球行情更新</span>
             <span class="live-dot" id="idxStatusDot"></span>
             <span id="idxStatusText" class="mono" style="font-size:11.5px;color:#34d399;font-weight:700;">同步最新指數中...</span>
@@ -293,7 +305,7 @@
         <div id="dashRegimeBanner" class="card" style="margin-bottom:16px;padding:13px 16px;border-color:rgba(56,189,248,0.34);background:linear-gradient(90deg,rgba(14,27,54,0.88),rgba(13,21,38,0.82));">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <span class="badge badge-accent" style="font-size:12px;padding:4px 9px;">🧭 大盤位階與建議持股水位</span>
+              <span class="badge badge-accent" style="font-size:12px;padding:4px 9px;">大盤位置與建議持股</span>
               <b id="dashRegimeLevel" style="font-size:15px;color:#fff;">計算中...</b>
               <span id="dashRegimeRange" class="badge badge-gold mono" style="font-size:12.5px;">建議持股 --</span>
               <span id="dashRegimeMetrics" class="mono text-secondary" style="font-size:12px;">--</span>
@@ -307,22 +319,24 @@
           <div id="dashRegimeGuidance" class="text-secondary" style="font-size:12.5px;margin-top:6px;"></div>
         </div>
 
-        <!-- TAIEX Chart + Market Breadth -->
+        </details>
+        <details class="home-fold">
+          <summary>加權走勢與漲跌家數</summary>
         <div class="grid grid-dash" style="margin-bottom:16px;">
           <div class="card">
             <div class="card-header">
               <div>
                 <div class="card-title">
-                  <span>台灣加權指數 TAIEX (^TWII)</span>
+                  <span>台灣加權指數</span>
                   <span id="taiexPriceBadge" class="mono" style="font-size:18px;font-weight:800;">--</span>
                   <span id="taiexChgBadge" class="badge badge-muted mono">--</span><span id="taiexQuoteStatus" class="research-quote">資料來源待確認</span>
                 </div>
                 <div class="card-subtitle" id="taiexChartSubtitle">支援 15分K / 60分K / 日K / 週K / 月K 互動切換 · 滾輪縮放與十字線查價</div>
               </div>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                <span class="badge badge-gold mono">MA5</span>
-                <span class="badge badge-accent mono">MA20</span>
-                <span class="badge" style="background:rgba(168,85,247,0.16);color:#d8b4fe;border:1px solid rgba(168,85,247,0.35);">MA60</span>
+                <span class="badge badge-gold">五日線</span>
+                <span class="badge badge-accent">月線</span>
+                <span class="badge">季線</span>
                 <button class="btn btn-ghost btn-sm" id="taiexFitBtn" type="button">重設縮放</button>
               </div>
             </div>
@@ -387,7 +401,7 @@
                   <div class="stat-val mono" id="statOtc">--</div>
                 </div>
                 <div class="stat-box">
-                  <div class="stat-label">台股 ETF</div>
+                  <div class="stat-label">交易型基金</div>
                   <div class="stat-val mono text-gold" id="statEtf">--</div>
                 </div>
               </div>
@@ -403,8 +417,10 @@
           </div>
         </div>
 
-        <!-- 4-Pillar Deep Research Hub (Mirrors Daily 08:00 Telegram Briefing) -->
-        <div class="card" id="dashFourPillarsCard" style="margin-bottom:16px;border-color:rgba(56,189,248,0.34);">
+        </details>
+        <details class="home-fold">
+          <summary>研究戰報、台美連動與產業比重</summary>
+        <div class="card" id="dashFourPillarsCard" style="margin-bottom:16px;">
           <div class="card-header" style="margin-bottom:12px;">
             <div>
               <div class="card-title">
@@ -414,10 +430,10 @@
               <div class="card-subtitle">同步每日 08:00 Telegram 晨報結構：提早布局潛力股、穩健存股標的、精選 ETF（市值／高息策略）與大戶提前佈局雷達</div>
             </div>
             <div class="seg-tabs" id="dashPillarTabs" style="flex-wrap:wrap;">
-              <button class="seg-tab active" data-pillar="early" type="button">🚀 提早布局潛力股</button>
-              <button class="seg-tab" data-pillar="dividend" type="button">🛡️ 穩健存股標的</button>
-              <button class="seg-tab" data-pillar="etf" type="button">📦 精選 ETF 觀察</button>
-              <button class="seg-tab" data-pillar="smartmoney" type="button">🐋 大戶提前佈局</button>
+              <button class="seg-tab active" data-pillar="early" type="button">提早布局</button>
+              <button class="seg-tab" data-pillar="dividend" type="button">穩健存股</button>
+              <button class="seg-tab" data-pillar="etf" type="button">精選基金</button>
+              <button class="seg-tab" data-pillar="smartmoney" type="button">大戶布局</button>
             </div>
           </div>
           <div id="dashPillarNotice" style="display:none;margin-bottom:10px;padding:8px 12px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.38);color:#fde68a;font-size:12px;"></div>
@@ -452,7 +468,7 @@
             <div>
               <div class="card-title">
                 <i data-lucide="grid-2x2" style="width:17px;height:17px;color:#38bdf8;"></i>
-                台股 24 大產業成交比重與漲跌（Sector Heatmap）
+                主要產業的成交比重與漲跌
               </div>
               <div class="card-subtitle">依產業總成交比重排序，顏色深淺代表類股平均漲跌幅（紅漲綠跌）· 點擊任一產業立即篩選該類股全部標的</div>
             </div>
@@ -463,6 +479,7 @@
           </div>
           <div id="sectorHeatmapGrid" class="heatmap-grid"></div>
         </div>
+        </details>
       </section>
 
       <!-- ==================== VIEW 1.5: SMART MONEY RADAR ==================== -->
