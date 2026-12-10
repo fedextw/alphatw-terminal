@@ -1,10 +1,10 @@
 {
-  "lastSentDate": "2026-12-04",
-  "lastSentAt": "2026-12-04 08:33:32 (台灣時間)",
+  "lastSentDate": "2026-12-10",
+  "lastSentAt": "2026-12-10 17:53:44 (台灣時間)",
   "channels": [
     "telegram"
   ],
-  "attemptDate": "2026-12-04",
+  "attemptDate": "2026-12-10",
   "channelStatus": {
     "telegram": "accepted"
   }
