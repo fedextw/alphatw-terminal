@@ -583,17 +583,20 @@
         </div>
 
         <div id="screenFilterRow" class="chip-row screen-filter-row" aria-label="規則濾網">
-          <button class="chip" type="button" data-screen-preset="potential">潛力股</button>
-          <button class="chip" type="button" data-screen-preset="quality">優質好股</button>
-          <button class="chip" type="button" data-screen-toggle="excludeLandmines">排除地雷股</button>
-          <button class="chip" type="button" data-screen-toggle="revenueGrowth">營收連續成長</button>
-          <button class="chip" type="button" data-screen-toggle="trendUp">趨勢向上</button>
-          <button class="chip" type="button" data-screen-toggle="noChase">不追高</button>
-          <button class="chip" type="button" data-screen-toggle="instStreak">法人連續買超</button>
-          <button class="chip" type="button" data-screen-toggle="profitQuality">獲利品質</button>
-          <button class="chip" type="button" data-screen-preset="clear">清除濾網</button>
+          <button class="chip" type="button" data-screen-preset="potential" title="潛力股：排除地雷、營收連增、趨勢向上、不追高，而且法人連買">潛力股</button>
+          <button class="chip" type="button" data-screen-preset="quality" title="優質好股：排除地雷、營收連增、趨勢向上、不追高，而且獲利穩或變好">優質好股</button>
+          <button class="chip" type="button" data-screen-toggle="excludeLandmines" title="排除地雷股：拿掉全額交割、處置、注意，和成交太少的股票">排除地雷股</button>
+          <button class="chip" type="button" data-screen-toggle="revenueGrowth" title="營收連續成長：最近三個月營收都比去年同月增加">營收連續成長</button>
+          <button class="chip" type="button" data-screen-toggle="trendUp" title="趨勢向上：股價站上月線和季線，且季線往上">趨勢向上</button>
+          <button class="chip" type="button" data-screen-toggle="noChase" title="不追高：股價沒有高出月線太多；高出 15% 會標等拉回">不追高</button>
+          <button class="chip" type="button" data-screen-toggle="instStreak" title="法人連續買超：外資或投信連續買超至少三天">法人連續買超</button>
+          <button class="chip" type="button" data-screen-toggle="profitQuality" title="獲利品質：最近兩季 EPS 和毛利率沒有變差；有 ROE 時一併看">獲利品質</button>
+          <button class="chip" type="button" data-screen-preset="clear" title="清除濾網：回到原本的排行榜">清除濾網</button>
         </div>
-        <p id="screenFilterNote" class="screen-filter-note"></p>
+        <p id="screenFilterNote" class="screen-filter-note">
+          <span id="screenFilterCount">潛力股 -- 檔・優質好股 -- 檔</span>
+          <button type="button" class="info-tip" id="screenFilterInfo" aria-label="為什麼是這個數字">ⓘ<span class="info-tip-bubble" id="screenFilterInfoText"></span></button>
+        </p>
 
         <div id="alphaBannerInfo" class="card" style="margin-bottom:16px;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div id="alphaDescText" style="font-size:13px;color:var(--text-secondary);"></div>

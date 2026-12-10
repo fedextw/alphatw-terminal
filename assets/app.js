@@ -2821,6 +2821,22 @@ const SCREEN_PRESET_KEYS = {
   potential: ["excludeLandmines", "revenueGrowth", "trendUp", "noChase", "instStreak"],
   quality: ["excludeLandmines", "revenueGrowth", "trendUp", "noChase", "profitQuality"],
 };
+const FILTER_BADGE = {
+  excludeLandmines: "排除地雷",
+  revenueGrowth: "營收連增",
+  trendUp: "趨勢向上",
+  noChase: "不追高",
+  instStreak: "法人連買",
+  profitQuality: "獲利穩",
+};
+
+function passedBadges(stock) {
+  if (!(STATE.screenFilters || []).length) return "";
+  return (stock.screenPassed || [])
+    .filter((key) => FILTER_BADGE[key])
+    .map((key) => `<span class="badge badge-accent screen-pass">${FILTER_BADGE[key]}</span>`)
+    .join("");
+}
 
 function taipeiParts(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -2862,9 +2878,7 @@ function renderMarketDateBar() {
   const oldest = official[0] || dh.tradeDate;
   const stale = Boolean(oldest && expected && oldest < expected);
   banner.hidden = !stale;
-  banner.textContent = stale
-    ? `資料可能過期：上市／上櫃收盤檔較早的是 ${oldest}，最近應有的交易日是 ${expected}。`
-    : "";
+  banner.textContent = stale ? `收盤資料還停在 ${oldest}，尚未更新到 ${expected}。` : "";
 }
 
 function screenRowsFor(keys) {
@@ -2912,12 +2926,10 @@ function renderAlphaView() {
     const presetOn = preset && preset !== "clear" && SCREEN_PRESET_KEYS[preset].every((key) => keys.includes(key)) && keys.length === SCREEN_PRESET_KEYS[preset].length;
     button.classList.toggle("active", Boolean(presetOn || (toggle && keys.includes(toggle))));
   });
-  const note = document.getElementById("screenFilterNote");
-  if (note) {
-    const counts = `潛力股 ${screen.potentialCount ?? "--"} 檔 · 優質好股 ${screen.qualityCount ?? "--"} 檔`;
-    const gap = (screen.notes || []).slice(0, 2).join(" ");
-    note.textContent = [counts, gap].filter(Boolean).join(" ");
-  }
+  const countEl = document.getElementById("screenFilterCount");
+  const infoEl = document.getElementById("screenFilterInfoText");
+  if (countEl) countEl.textContent = `潛力股 ${screen.potentialCount ?? "--"} 檔・優質好股 ${screen.qualityCount ?? "--"} 檔`;
+  if (infoEl) infoEl.textContent = (screen.notes || []).join(" ") || "數字來自每日更新的公開資料。";
   const picks = STATE.summary.picks || {};
   const screened = screenRowsFor(STATE.screenFilters || []);
   const list = screened || picks[STATE.alphaTab] || [];
@@ -2929,16 +2941,16 @@ function renderAlphaView() {
   };
   document.getElementById("alphaDescText").textContent = descMap[STATE.alphaTab] || "";
   document.getElementById("alphaTableTitle").textContent = screened
-    ? `濾網結果（顯示 ${list.length} 檔${screen.potentialCount != null && (STATE.screenFilters || []).length ? "，通過條件才列入今日可買" : ""}）`
+    ? `符合條件 ${list.length} 檔`
     : `完整排行清單（共 ${list.length} 檔）`;
 
   // Top 6 Spotlight Cards
   document.getElementById("alphaCardsGrid").innerHTML = list
     .slice(0, 6)
     .map((s) => {
-      const tagsHtml = [...(s.screenTags || []), ...(s.tags || [])]
-        .map((t) => `<span class="badge ${ (s.screenTags || []).includes(t) ? "badge-gold" : "badge-accent" }" style="font-size:10.5px;">${escapeHtml(t)}</span>`)
-        .join("");
+      const tagsHtml = (STATE.screenFilters || []).length
+        ? `${passedBadges(s)}${(s.screenTags || []).map((t) => `<span class="badge badge-gold screen-pass">${escapeHtml(t)}</span>`).join("")}`
+        : (s.tags || []).slice(0, 3).map((t) => `<span class="badge badge-accent" style="font-size:10.5px;">${escapeHtml(t)}</span>`).join("");
       return `
         <div class="pick-card" onclick="openStockDeepDive('${s.code}')">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
@@ -3000,8 +3012,8 @@ function renderAlphaView() {
           <span class="mono" style="font-weight:700;color:#38bdf8;">${s.code}</span>
           <span style="font-weight:600;margin-left:6px;">${escapeHtml(s.name)}</span>
           <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;">
-            ${(s.screenTags || []).map((t) => `<span class="badge badge-gold" style="font-size:10px;padding:1px 5px;">${escapeHtml(t)}</span>`).join("")}
-            ${(s.tags || []).slice(0, 2).map((t) => `<span class="badge badge-muted" style="font-size:10px;padding:1px 5px;">${escapeHtml(t)}</span>`).join("")}
+            ${(STATE.screenFilters || []).length ? passedBadges(s) : ""}
+            ${((STATE.screenFilters || []).length ? (s.screenTags || []) : (s.tags || []).slice(0, 2)).map((t) => `<span class="badge badge-muted" style="font-size:10px;padding:1px 5px;">${escapeHtml(t)}</span>`).join("")}
             ${renderRiskBadges(s.riskFlags)}
           </div>
         </td>

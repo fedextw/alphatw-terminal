@@ -47,6 +47,27 @@ def consecutive_positive(values, need):
     return all(v is not None and v > 0 for v in values[-need:])
 
 
+def months_consecutive(months):
+    if len(months) < 2:
+        return len(months) == 1
+    year, month = (int(part) for part in months[0].split("-"))
+    for item in months[1:]:
+        nxt_year, nxt_month = (int(part) for part in item.split("-"))
+        expect = (year + 1, 1) if month == 12 else (year, month + 1)
+        if (nxt_year, nxt_month) != expect:
+            return False
+        year, month = nxt_year, nxt_month
+    return True
+
+
+def quarters_adjacent(older, newer):
+    year, quarter = int(older[:4]), int(older[-1])
+    nxt_year, nxt_quarter = int(newer[:4]), int(newer[-1])
+    if quarter < 4:
+        return nxt_year == year and nxt_quarter == quarter + 1
+    return nxt_year == year + 1 and nxt_quarter == 1
+
+
 def non_decreasing(values, need):
     if len(values) < need:
         return False
@@ -97,9 +118,11 @@ def evaluate(stock, metrics):
     if not blocked:
         passed.append("excludeLandmines")
 
-    if consecutive_positive(revenue, REVENUE_MONTHS):
+    revenue_months = metrics.get("revenueMonths") or []
+    revenue_span = len(revenue_months) < REVENUE_MONTHS or months_consecutive(revenue_months[-REVENUE_MONTHS:])
+    if revenue_span and consecutive_positive(revenue, REVENUE_MONTHS):
         passed.append("revenueGrowth")
-    elif len(revenue) < REVENUE_MONTHS:
+    elif len(revenue) < REVENUE_MONTHS or not revenue_span:
         blocked.append("月營收月份不足")
 
     trend_ok = (
@@ -126,7 +149,9 @@ def evaluate(stock, metrics):
     elif len(foreign) < INST_DAYS and len(trust) < INST_DAYS:
         blocked.append("法人買賣歷史不足")
 
-    quality_ok = non_decreasing(eps, 2) and non_decreasing(margin, 2)
+    quarters = metrics.get("fundQuarters") or []
+    adjacent = len(quarters) < 2 or quarters_adjacent(quarters[-2], quarters[-1])
+    quality_ok = adjacent and non_decreasing(eps, 2) and non_decreasing(margin, 2)
     if quality_ok and len([v for v in roe if v is not None]) >= 2:
         quality_ok = non_decreasing(roe, 2)
     if quality_ok:
