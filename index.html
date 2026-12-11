@@ -572,12 +572,23 @@
         </div>
 
         <!-- Push Notification Guide Footer -->
-        <div class="card" style="padding:13px 16px;border-color:rgba(56,189,248,0.28);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-          <div style="font-size:12.5px;color:var(--text-secondary);">
-            <b style="color:#7dd3fc;">📱 盤後手機自動推播已就緒：</b>
-            於 GitHub Repository 的 <code class="mono" style="color:#e2e8f0;">Settings → Secrets → Actions</code> 設定 <code class="mono" style="color:#fcd34d;">TELEGRAM_BOT_TOKEN</code> + <code class="mono" style="color:#fcd34d;">TELEGRAM_CHAT_ID</code> 或 <code class="mono" style="color:#fcd34d;">DISCORD_WEBHOOK_URL</code>，每日排程更新後將自動推播 Top 5 主力低檔吃貨股至您的手機。
+        <div class="card chip-rank" id="chipRankCard">
+          <div class="card-header">
+            <div>
+              <div class="card-title">法人連續買超與融資變化</div>
+              <p class="card-subtitle">連續買超至少 3 個交易日，數字來自三大法人。融資減少只是餘額變化，不代表會漲。</p>
+            </div>
           </div>
-          <span class="badge badge-accent mono">scripts/notify.py</span>
+          <div class="chip-rank-grid">
+            <div>
+              <h3>連續買超</h3>
+              <ol id="instStreakList" class="chip-rank-list"></ol>
+            </div>
+            <div>
+              <h3>融資減少較多</h3>
+              <ol id="marginDropList" class="chip-rank-list"></ol>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -981,6 +992,7 @@
               <div style="display:flex;align-items:baseline;gap:12px;margin-top:4px;flex-wrap:wrap;">
                 <span id="ddPrice" class="mono" style="font-size:26px;font-weight:800;">--</span>
                 <span id="ddChange" class="mono" style="font-size:15px;font-weight:700;">--</span><span id="ddQuoteStatus" class="research-quote">資料來源待確認</span>
+                <p id="ddPlainLine" class="dd-plain"></p>
                 <span id="ddTagsWrap" style="display:inline-flex;gap:5px;flex-wrap:wrap;"></span>
               </div>
             </div>
@@ -1620,6 +1632,7 @@
         </div>
 
         <!-- Portfolio Market Regime & Exposure Reminder -->
+        <p id="portHitLine" class="port-hit" hidden></p>
         <div id="portRegimeBanner" class="card" style="margin-bottom:16px;padding:12px 16px;border-color:rgba(56,189,248,0.3);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div style="font-size:12.5px;color:#cbd5e1;" id="portRegimeText">載入大盤位階與建議持股水位...</div>
           <span id="portRegimeBadge" class="badge badge-gold mono">建議持股 --</span>
@@ -2079,7 +2092,8 @@
   <script src="/assets/pick-journal.js?v=20261205-archive1"></script>
   <script src="/assets/news-impact-rules.js?v=20261203-news1"></script>
   <script src="/assets/news-impact.js?v=20261203-news1"></script>
-  <script src="/assets/app.js?v=20261205-coverage1"></script>
+  <script src="/assets/retail-notes.js?v=20261212-notes1"></script>
+  <script src="/assets/app.js?v=20261212-notes1"></script>
   <script src="/assets/room.js?v=20261211-room2"></script>
 </body>
 </html>

@@ -603,9 +603,14 @@ function renderResearchHome() {
   const denom = (+b.up || 0) + (+b.down || 0) + (+b.flat || 0);
   const breadth = denom ? Math.round(100 * (+b.up || 0) / denom) : null;
   const pct = s.taiex?.changePct == null ? NaN : Number(s.taiex.changePct);
-  const move = Number.isFinite(pct) ? `加權 ${fmtSignedPct(pct)}` : "加權漲跌未知";
-  const crowd = breadth == null ? "" : `，上漲的股票約 ${breadth}%`;
-  document.getElementById("researchMarketSummary").textContent = `${move}${crowd}`;
+  const reading = window.RetailNotes?.marketReading({ ...s, breadth: b }) || { changePct: Number.isFinite(pct) ? pct : null, upShare: breadth, best: null, worst: null };
+  const move = reading.changePct == null ? "加權漲跌未知" : `加權 ${fmtSignedPct(reading.changePct)}`;
+  const crowd = reading.upShare == null ? "" : `，上漲的股票約 ${reading.upShare}%`;
+  const labels = window.RetailNotes?.sectorLabels(reading.best, reading.worst);
+  const sectors = labels
+    ? `。${labels.best}是${reading.best.sector}（平均 ${fmtSignedPct(reading.best.avgChangePct)}），${labels.worst}是${reading.worst.sector}（平均 ${fmtSignedPct(reading.worst.avgChangePct)}）`
+    : "";
+  document.getElementById("researchMarketSummary").textContent = `${move}${crowd}${sectors}`;
   renderHomePresets();
   const holder = document.getElementById("researchHomePicks");
   if (!holder) return;
@@ -2714,8 +2719,38 @@ function renderNotificationBell() {
   listEl.innerHTML = triggerHtml + smartHtml;
 }
 
+function renderChipRanks() {
+  const streakEl = document.getElementById("instStreakList");
+  const marginEl = document.getElementById("marginDropList");
+  if (!streakEl || !marginEl || !window.RetailNotes) return;
+  const stocks = STATE.allStocks.length ? STATE.allStocks : [...STATE.stockMap.values()];
+  const history = STATE.screenHistory;
+  const streaks = history ? RetailNotes.rankInstStreaks(history, stocks, 8) : [];
+  const drops = RetailNotes.rankMarginDrops(stocks, 8);
+  const row = (item, detail) => `<li><button type="button" onclick="openStockDeepDive('${item.code}')"><span class="mono">${item.code}</span><span class="name">${escapeHtml(item.name)}</span><span class="mono">${detail}</span></button></li>`;
+  streakEl.innerHTML = streaks.length
+    ? streaks.map((item) => row(item, `${item.side} ${item.days} 天`)).join("")
+    : `<li class="text-muted">法人連續買超的歷史還沒載入。</li>`;
+  marginEl.innerHTML = drops.length
+    ? drops.map((item) => row(item, `${fmtInt(item.marginDiff)} 張`)).join("")
+    : `<li class="text-muted">目前沒有成交夠多、融資又減少的股票。</li>`;
+}
+
+function ensureChipRanks() {
+  if (!document.getElementById("instStreakList")) return;
+  const ready = STATE.allLoaded ? Promise.resolve() : loadAllStocks();
+  const history = STATE.screenHistory
+    ? Promise.resolve(STATE.screenHistory)
+    : fetch("/data/screen_history.json", { cache: "no-store" }).then((response) => response.json()).then((data) => {
+      STATE.screenHistory = data;
+      return data;
+    }).catch(() => null);
+  Promise.all([ready, history]).then(() => renderChipRanks()).catch(() => renderChipRanks());
+}
+
 function renderSmartMoneyView() {
   if (!STATE.summary) return;
+  ensureChipRanks();
   const allPicks = STATE.summary.smartMoneyPicks || [];
   const stats = STATE.summary.smartMoneyStats || {};
 
@@ -2937,8 +2972,13 @@ function renderMarketDateBar() {
   const official = ["twseQuotes", "tpexQuotes"].map(dateOf).filter(Boolean).sort();
   const oldest = official[0] || dh.tradeDate;
   const stale = Boolean(oldest && expected && oldest < expected);
-  banner.hidden = !stale;
-  banner.textContent = stale ? `收盤資料還停在 ${oldest}，尚未更新到 ${expected}。` : "";
+  const twseDate = dateOf("twseQuotes");
+  const tpexDate = dateOf("tpexQuotes");
+  const split = twseDate && tpexDate && twseDate !== tpexDate;
+  banner.hidden = !(stale || split);
+  if (split && stale) banner.textContent = `上市收盤還是 ${twseDate}，上櫃已是 ${tpexDate}，還沒齊到 ${expected}。`;
+  else if (split) banner.textContent = `上市收盤是 ${twseDate}，上櫃是 ${tpexDate}，兩邊日期不一樣。`;
+  else banner.textContent = stale ? `收盤資料還停在 ${oldest}，尚未更新到 ${expected}。` : "";
 }
 
 function screenRowsFor(keys) {
@@ -3528,6 +3568,8 @@ async function openStockDeepDive(code) {
 
   updateDdStarButton();
   document.getElementById("ddTitle").textContent = `${base.code} ${base.name}`;
+  const plain = document.getElementById("ddPlainLine");
+  if (plain) plain.textContent = window.RetailNotes?.plainStockLine(base) || "";
   document.getElementById("ddMarketBadge").textContent = base.market || "上市";
   document.getElementById("ddSectorBadge").textContent = base.etfCategory || base.sector || "--";
   document.getElementById("ddTagsWrap").innerHTML =
@@ -5390,9 +5432,30 @@ function updateWatchGuard(code, field, val) {
   renderNotificationBell();
 }
 
+function watchPriceHits() {
+  const hits = [];
+  for (const code of STATE.watchlist) {
+    const stock = STATE.stockMap.get(code);
+    const guard = STATE.watchGuards[code] || {};
+    const price = Number(stock?.price);
+    const buy = Number(guard.targetBuy);
+    const stop = Number(guard.stopLoss);
+    if (!stock || !(price > 0)) continue;
+    if (buy > 0 && price <= buy) hits.push(`${stock.name || code} 到了你設的買進價 ${fmtPrice(buy)}，現在 ${fmtPrice(price)}`);
+    if (stop > 0 && price <= stop) hits.push(`${stock.name || code} 跌到你設的停損價 ${fmtPrice(stop)}，現在 ${fmtPrice(price)}`);
+  }
+  return hits;
+}
+
 function renderPortfolioView() {
   renderMarketRegime();
   renderPaperTrades();
+  const hitLine = document.getElementById("portHitLine");
+  if (hitLine) {
+    const hits = watchPriceHits();
+    hitLine.hidden = hits.length === 0;
+    hitLine.textContent = hits.length ? `到價提醒：${hits.join("；")}` : "";
+  }
   const tbody = document.getElementById("portfolioTableBody");
   if (STATE.currentView === "portfolio") window.AlphaTWEventRadar?.render(document.getElementById("eventRadar"), {
     watchlist: STATE.watchlist, stocks: STATE.stockMap, summary: STATE.summary,
