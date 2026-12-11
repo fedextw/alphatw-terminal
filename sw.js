@@ -8,6 +8,7 @@ const SHELL_ASSETS = [
   "/assets/pick-journal.js",
   "/assets/news-impact-rules.js",
   "/assets/news-impact.js",
+  "/assets/room.js",
   "/assets/icon.svg",
   "/manifest.json",
 ];

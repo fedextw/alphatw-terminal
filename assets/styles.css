@@ -2044,6 +2044,30 @@ table.data-table tbody tr:hover {
 .news-try form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
 .news-try form label{font-size:13px}.news-try .input{flex:1 1 230px}
 .news-try-result:not(:empty){margin-top:12px}
+.room-widget{position:fixed;right:16px;bottom:16px;z-index:90;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none}
+.room-widget>*{pointer-events:auto}
+.room-toggle{min-height:44px;padding:0 14px;border-radius:999px;border:1px solid rgba(56,189,248,.45);background:#102033;color:var(--text-primary);font:inherit;font-weight:700;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.room-panel{width:min(360px,calc(100vw - 24px));max-height:min(520px,calc(100vh - 96px));display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:14px;border:1px solid var(--border-subtle);background:#0c1322;box-shadow:0 16px 40px rgba(0,0,0,.4)}
+.room-panel[hidden]{display:none}
+.room-head,.room-msg-meta,.room-composer{display:flex;align-items:center;gap:8px}
+.room-head{justify-content:space-between}
+.room-status,.room-who,.room-form p,.room-accounts p{margin:0;color:var(--text-secondary);font-size:13px;line-height:1.55}
+.room-form,.room-chat,.room-accounts{display:grid;gap:8px}
+.room-accounts summary{cursor:pointer;color:var(--accent);font-size:13px}
+.room-form[hidden],.room-chat[hidden],.room-accounts[hidden],.room-status[hidden]{display:none}
+.room-form label,.room-accounts label{display:grid;gap:4px;color:var(--text-secondary);font-size:13px}
+.room-list{overflow:auto;display:grid;align-content:start;gap:8px;min-height:120px;max-height:280px;padding-right:2px}
+.room-msg{display:grid;gap:2px}
+.room-msg p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.room-msg-meta{color:var(--text-muted);font-size:12px}
+.room-msg-meta strong{color:var(--text-primary);font-size:13px}
+.room-text-btn{background:none;border:0;color:var(--accent);font:inherit;cursor:pointer;padding:0}
+.room-composer .input{flex:1;min-height:44px;resize:vertical}
+@media(max-width:800px){
+  .room-widget{right:10px;bottom:calc(72px + env(safe-area-inset-bottom))}
+  .room-panel{max-height:min(62vh,480px)}
+  .room-list{max-height:34vh}
+}
 @media(max-width:767px){
   .news-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .news-feed{grid-template-columns:1fr}

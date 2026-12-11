@@ -191,19 +191,20 @@ class BookRuleTests(unittest.TestCase):
 
 class LiveBookTests(unittest.TestCase):
     def test_committed_opening_book_matches_the_engine(self):
-        fresh = advance(None, load_market(), OPEN)
+        market = load_market()
         saved = load_book()
-        self.assertEqual(book_problems(fresh), [])
         self.assertEqual(book_problems(saved), [])
         self.assertGreaterEqual(len(saved["holdings"]), 6)
-        self.assertEqual([item["code"] for item in saved["holdings"]], [item["code"] for item in fresh["holdings"]])
-        self.assertEqual([item["shares"] for item in saved["holdings"]], [item["shares"] for item in fresh["holdings"]])
-        self.assertEqual(saved["cash"], fresh["cash"])
-        self.assertEqual(saved["equity"], fresh["equity"])
+        self.assertEqual(saved["cash"] + saved["marketValue"], saved["equity"])
         self.assertEqual(saved["rules"], list(RULES))
-        self.assertEqual(len(saved["navHistory"]), 1)
-        self.assertEqual(saved["navHistory"][0]["index"], round(saved["equity"] / 300000 * 100, 2))
-        self.assertEqual(saved["navHistory"][0]["taiexIndex"], 100)
+        self.assertGreaterEqual(len(saved["navHistory"]), 1)
+        self.assertEqual(saved["navHistory"][0]["index"], round(saved["navHistory"][0]["equity"] / 300000 * 100, 2))
+        # 同一個收盤日不再重選，避免下午報價變動把早上的建倉蓋掉。
+        self.assertIs(advance(saved, market, OPEN), saved)
+        fresh = advance(None, market, OPEN)
+        self.assertEqual(book_problems(fresh), [])
+        self.assertGreaterEqual(len(fresh["holdings"]), 6)
+        self.assertLessEqual(len(fresh["holdings"]), 10)
 
 
 if __name__ == "__main__":
