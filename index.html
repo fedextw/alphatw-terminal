@@ -154,7 +154,7 @@
       <button id="mobileMoreBtn" aria-expanded="false" aria-controls="mobileMoreMenu">⋯<span>更多</span></button>
     </nav>
     <div id="mobileMoreMenu" class="mobile-more card" hidden>
-      <button data-mobile-view="news">全球新聞影響</button><button data-mobile-view="journal">選股成績簿</button><button data-mobile-view="alpha">規則選股</button><button data-mobile-view="smartmoney">持股分布</button>
+      <button data-mobile-view="aiteam">AI 團隊 30 萬實戰</button><button data-mobile-view="news">全球新聞影響</button><button data-mobile-view="journal">選股成績簿</button><button data-mobile-view="alpha">規則選股</button><button data-mobile-view="smartmoney">持股分布</button>
       <button data-mobile-view="dividend">存股與 ETF</button><button data-mobile-view="deepdive">個股診斷</button>
       <button data-mobile-view="pk">個股比較</button><button data-mobile-view="builder">投組研究</button>
       <button id="mobileAiBtn">AI 分析</button><button id="mobileFontBtn">切換大字</button>
@@ -166,6 +166,10 @@
       <button class="nav-item active" data-view="dashboard" type="button">
         <i data-lucide="layout-dashboard" style="width:17px;height:17px;"></i>
         <span>戰情總覽</span>
+      </button>
+      <button class="nav-item" data-view="aiteam" type="button">
+        <i data-lucide="wallet" style="width:17px;height:17px;"></i>
+        <span>AI 團隊 30 萬實戰</span>
       </button>
       <button class="nav-item" data-view="smartmoney" type="button">
         <i data-lucide="radar" style="width:17px;height:17px;"></i>
@@ -228,6 +232,7 @@
       <section id="view-dashboard" class="view-panel active">
         <section class="research-home card home-first" aria-label="今日研究工作台">
           <p class="home-market" id="researchMarketSummary">正在讀取大盤…</p>
+          <p class="home-book-line"><button type="button" class="home-book-link" onclick="switchView('aiteam')">AI 團隊 30 萬實戰</button></p>
           <p class="research-quote" id="researchQuoteStatus" hidden>正在讀取行情來源…</p>
           <div class="home-preset-grid">
             <section aria-label="潛力股">
@@ -1768,6 +1773,16 @@
             <div id="portRiskAlert" style="font-size:12px;padding:10px 12px;border-radius:8px;background:rgba(15,23,42,0.85);border:1px solid var(--border-subtle);color:#cbd5e1;"></div>
           </div>
         </div>
+      </section>
+
+      <section id="view-aiteam" class="view-panel">
+        <header class="page-header">
+          <div>
+            <h1 class="page-title">AI 團隊 30 萬實戰</h1>
+            <p class="page-desc">從 2026-12-11 看到 2027-06-11。成交用當天收盤價。</p>
+          </div>
+        </header>
+        <div id="aiTeamBody"><p class="text-muted">正在讀取模擬組合…</p></div>
       </section>
 
       <section id="view-journal" class="view-panel">

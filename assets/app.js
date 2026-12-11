@@ -336,8 +336,8 @@ async function bootstrap() {
   refreshIcons();
   const goHash = () => {
     const page = location.hash.slice(1);
-    if (["journal","news"].includes(page)) switchView(page, false);
-    else if (["journal","news"].includes(STATE.currentView)) switchView("dashboard", false);
+    if (["journal","news","aiteam"].includes(page)) switchView(page, false);
+    else if (["journal","news","aiteam"].includes(STATE.currentView)) switchView("dashboard", false);
   };
   goHash();
   window.addEventListener("popstate", goHash);
@@ -480,7 +480,7 @@ async function loadFullStockSnapshot() {
 /* ---------- Navigation ---------- */
 function setJournalRoute(viewName) {
   const hash = location.hash;
-  const routed = ["journal","news"];
+  const routed = ["journal","news","aiteam"];
   if (routed.includes(viewName) && hash !== "#"+viewName) history.pushState(null,"","#"+viewName);
   if (!routed.includes(viewName) && routed.includes(hash.slice(1))) history.pushState(null,"",location.pathname+location.search);
 }
@@ -539,6 +539,8 @@ function switchView(viewName, updateRoute = true, scroll = true) {
     renderBuilderView();
   } else if (viewName === "portfolio") {
     renderPortfolioView();
+  } else if (viewName === "aiteam") {
+    renderAiTeam();
   } else if (viewName === "journal") {
     window.AlphaTWJournal?.open(document.getElementById("view-journal"), openStockDeepDive);
   } else if (viewName === "news") {
@@ -6139,6 +6141,132 @@ async function askGlobalAi(presetPrompt) {
     out.textContent = json.reply || json.error || "分析失敗";
   } catch (err) {
     out.textContent = `連線錯誤：${err.message}`;
+  }
+}
+
+/* ---------- AI team simulated book ---------- */
+function bookChart(history) {
+  const rows = history || [];
+  if (!rows.length) return "";
+  const width = 640, height = 200, padL = 42, padR = 14, padT = 16, padB = 28;
+  const nums = rows.flatMap((row) => [row.index, row.taiexIndex].filter((value) => value != null));
+  let min = Math.min(100, ...nums);
+  let max = Math.max(100, ...nums);
+  if (max - min < 1) { min -= 1; max += 1; }
+  const x = (index) => padL + (rows.length === 1 ? (width - padL - padR) / 2 : index * (width - padL - padR) / (rows.length - 1));
+  const y = (value) => padT + (max - value) * (height - padT - padB) / (max - min);
+  const line = (key) => rows
+    .map((row, index) => row[key] == null ? null : `${index ? "L" : "M"}${x(index).toFixed(1)} ${y(row[key]).toFixed(1)}`)
+    .filter(Boolean)
+    .join(" ");
+  const dots = (key) => rows.map((row, index) => row[key] == null ? "" :
+    `<circle cx="${x(index).toFixed(1)}" cy="${y(row[key]).toFixed(1)}" r="3.5"></circle>`).join("");
+  const yTicks = [max, 100, min].filter((value, index, all) => all.indexOf(value) === index);
+  return `<svg class="book-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="組合和加權指數走勢，都從 100 起算">
+    <line x1="${padL}" y1="${y(100).toFixed(1)}" x2="${width - padR}" y2="${y(100).toFixed(1)}" class="book-base"></line>
+    ${yTicks.map((value) => `<text x="4" y="${(y(value) + 4).toFixed(1)}" class="book-axis">${value.toFixed(0)}</text>`).join("")}
+    <path d="${line("taiexIndex")}" class="book-line-index"></path>
+    <path d="${line("index")}" class="book-line-port"></path>
+    <g class="book-dots-index">${dots("taiexIndex")}</g>
+    <g class="book-dots-port">${dots("index")}</g>
+  </svg>`;
+}
+
+function shareText(shares) {
+  const lots = (Number(shares) / 1000).toLocaleString("zh-TW", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+  return `${fmtInt(shares)} 股（${lots} 張）`;
+}
+
+function signedMoney(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "--";
+  const sign = number > 0 ? "+" : "";
+  return `${sign}${fmtInt(number)}`;
+}
+
+function aiTeamHtml(book) {
+  const up = (value) => chgClass(value);
+  const holdings = book.holdings || [];
+  const cards = holdings.map((item) => `
+    <article class="book-card card">
+      <div class="book-card-top">
+        <button type="button" class="book-open" onclick="openStockDeepDive('${item.code}')"><span class="mono">${item.code}</span> ${escapeHtml(item.name)}</button>
+        <span>${escapeHtml(item.sector || "")}</span>
+        <span class="mono">${item.score ?? "--"} 分</span>
+        ${(item.presets || []).map((name) => `<span class="badge badge-accent">${escapeHtml(name)}</span>`).join("")}
+      </div>
+      <dl class="book-facts">
+        <div><dt>買進日期</dt><dd>${escapeHtml(item.buyDate)}</dd></div>
+        <div><dt>買進價</dt><dd class="mono">${fmtPrice(item.buyPrice)}</dd></div>
+        <div><dt>股數</dt><dd>${shareText(item.shares)}</dd></div>
+        <div><dt>成本</dt><dd class="mono">${fmtInt(item.cost)}</dd></div>
+        <div><dt>現價</dt><dd class="mono">${fmtPrice(item.price)}</dd></div>
+        <div><dt>損益</dt><dd class="${up(item.pnl)}">${signedMoney(item.pnl)}（${fmtSignedPct(item.pnlPct)}）</dd></div>
+        <div><dt>目標價</dt><dd class="mono">${fmtPrice(item.targetPrice)}</dd></div>
+        <div><dt>停損價</dt><dd class="mono">${fmtPrice(item.stopPrice)}</dd></div>
+      </dl>
+      <p><strong>買進原因</strong>　${escapeHtml(item.reason || "")}</p>
+      <p><strong>目標價怎麼算</strong>　${escapeHtml(item.targetNote || "")}</p>
+      <p><strong>停損價怎麼算</strong>　${escapeHtml(item.stopNote || "")}</p>
+      <p><strong>預計持有</strong>　${escapeHtml(item.holdPlan || "")}</p>
+    </article>`).join("") || `<p class="text-muted">目前沒有持股。</p>`;
+  const trades = (book.trades || []).map((item) => `
+    <tr>
+      <td class="left">${escapeHtml(item.date)}</td>
+      <td>${escapeHtml(item.side)}</td>
+      <td class="left"><button type="button" class="book-open" onclick="openStockDeepDive('${item.code}')"><span class="mono">${item.code}</span> ${escapeHtml(item.name)}</button></td>
+      <td class="mono">${fmtPrice(item.price)}</td>
+      <td class="mono">${fmtInt(item.shares)}</td>
+      <td class="mono">${fmtInt(item.fee)}</td>
+      <td class="mono">${fmtInt(item.tax)}</td>
+      <td class="left book-trade-reason">${escapeHtml(item.reason || "")}</td>
+    </tr>`).join("");
+  const skips = (book.skipSummary || []).slice(0, 8).map((item) => `<li>${escapeHtml(item.reason)}　${fmtInt(item.count)} 檔</li>`).join("");
+  const examples = (book.skipExamples || []).map((item) => `<li><span class="mono">${item.code}</span> ${escapeHtml(item.name)}：${escapeHtml(item.reason)}</li>`).join("");
+  const latest = (book.navHistory || []).at(-1) || {};
+  return `
+    <p class="book-disclaimer">${escapeHtml(book.disclaimer || "這是模擬。沒有連接任何券商，也不會真的下單。")}</p>
+    <div class="book-kpis">
+      <div class="book-kpi"><span>起始資金</span><strong>${fmtInt(book.startCash)}</strong></div>
+      <div class="book-kpi"><span>目前總值</span><strong>${fmtInt(book.equity)}</strong></div>
+      <div class="book-kpi"><span>累計報酬率</span><strong class="${up(book.returnPct)}">${fmtSignedPct(book.returnPct)}</strong></div>
+      <div class="book-kpi"><span>同期加權指數</span><strong class="${up(book.taiexReturnPct)}">${fmtSignedPct(book.taiexReturnPct)}</strong></div>
+      <div class="book-kpi"><span>現金</span><strong>${fmtInt(book.cash)}</strong></div>
+      <div class="book-kpi"><span>實驗進度</span><strong class="book-day">${escapeHtml(book.dayLabel || "")}</strong></div>
+    </div>
+    <section class="card book-chart-card" aria-label="淨值走勢">
+      ${bookChart(book.navHistory)}
+      <p class="book-legend"><i class="book-swatch book-swatch-port"></i>組合　<i class="book-swatch book-swatch-index"></i>加權指數　都從 100 起算${latest.index != null ? `，目前組合 ${fmtNum(latest.index, 2)}、指數 ${fmtNum(latest.taiexIndex, 2)}` : ""}</p>
+    </section>
+    ${(book.notes || []).map((note) => `<p class="book-note-line">${escapeHtml(note)}</p>`).join("")}
+    <h2 class="book-heading">持股</h2>
+    ${cards}
+    <h2 class="book-heading">交易紀錄</h2>
+    <div class="table-wrap book-trades">
+      <table class="data-table">
+        <thead><tr>
+          <th class="left">日期</th><th>買賣</th><th class="left">股票</th><th>價格</th><th>股數</th><th>手續費</th><th>證交稅</th><th class="left">原因</th>
+        </tr></thead>
+        <tbody>${trades || `<tr><td class="left" colspan="8">還沒有成交</td></tr>`}</tbody>
+      </table>
+    </div>
+    <details class="home-fold book-rules">
+      <summary>團隊操作規則</summary>
+      ${(book.rules || []).map((line) => `<p>${escapeHtml(line)}</p>`).join("")}
+      ${skips ? `<h3>這次沒買的主要原因</h3><ul>${skips}</ul>` : ""}
+      ${examples ? `<h3>資料不足的例子</h3><ul>${examples}</ul>` : ""}
+    </details>`;
+}
+
+async function renderAiTeam() {
+  const root = document.getElementById("aiTeamBody");
+  if (!root) return;
+  try {
+    const response = await fetch(`/data/ai_team_book.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!response.ok) throw new Error("讀不到模擬組合");
+    root.innerHTML = aiTeamHtml(await response.json());
+  } catch (err) {
+    root.innerHTML = `<p class="text-muted">模擬組合還沒有資料。</p>`;
   }
 }
 
