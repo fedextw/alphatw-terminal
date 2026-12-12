@@ -4160,16 +4160,45 @@ function renderDeepDiveRadar(scores) {
   });
 }
 
-async function askStockAi() {
-  if (!STATE.ddData) return;
-  const out = document.getElementById("ddAiOutput");
-  const customPrompt = document.getElementById("ddAiPromptInput").value.trim();
-  const base = STATE.ddData.base || {};
-  const prompt =
-    customPrompt ||
-    `請針對 ${base.code} ${base.name} 提供完整的機構級多空診斷、基本估值體質、技術均線與 RSI/MACD 訊號解讀，以及具體分批進場與停利停損操作計畫。`;
+function explainAiError(message, status) {
+  const text = String(message || "");
+  if (text.includes("GEMINI_API_KEY") || text.includes("API key") || status === 500 && text.includes("環境變數")) {
+    return "AI 診斷目前無法使用。請在 Vercel 這個專案的環境變數加上 GEMINI_API_KEY，然後重新部署。金鑰可在 Google AI Studio 申請。";
+  }
+  if (status === 429) return "AI 診斷現在太忙，請稍後再按一次。";
+  if (status >= 500) return "AI 診斷暫時沒有回應，請稍後再試。";
+  return text || "診斷沒有完成。";
+}
 
-  out.textContent = `Gemini AI 正在整合 ${base.code} ${base.name} 的即時技術指標與財務數據深度分析中...`;
+async function askStockAi() {
+  const button = document.getElementById("ddAskAiBtn");
+  const label = button?.querySelector("span");
+  const top = document.getElementById("ddAiTopStatus");
+  const out = document.getElementById("ddAiOutput");
+  const snapshot = STATE.stockMap.get(STATE.ddCode) || {};
+  const data = STATE.ddData;
+  const base = data?.base || snapshot;
+  const code = base.code || STATE.ddCode;
+  const name = base.name || "";
+  const show = (text) => {
+    if (top) {
+      top.hidden = false;
+      top.textContent = text;
+    }
+    if (out) out.textContent = text;
+  };
+  if (!code) {
+    show("請先選擇一檔股票。");
+    return;
+  }
+  if (button) button.disabled = true;
+  if (label) label.textContent = "診斷中…";
+  show(data
+    ? `正在為 ${code} ${name} 寫診斷，完成後會出現在這頁下方。`
+    : `K 線還在載入。先用每日公開資料為 ${code} ${name} 寫診斷，完成後出現在這頁下方。`);
+  out?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const customPrompt = document.getElementById("ddAiPromptInput")?.value.trim() || "";
+  const prompt = customPrompt || `請用繁體中文、白話，針對 ${code} ${name} 說明風險、營收、估價，以及要留意的價位。`;
   try {
     const resp = await fetch("/api/chat", {
       method: "POST",
@@ -4177,12 +4206,12 @@ async function askStockAi() {
       body: JSON.stringify({
         prompt,
         stockContext: {
-          code: base.code,
-          name: base.name,
+          code,
+          name,
           market: base.market,
           sector: base.sector,
-          price: STATE.ddData.price,
-          changePct: STATE.ddData.changePct,
+          price: data?.price || base.price,
+          changePct: data?.changePct || base.changePct,
           pe: base.pe,
           pb: base.pb,
           yield: base.yield,
@@ -4193,16 +4222,24 @@ async function askStockAi() {
           instNetLots: base.instNetLots || 0,
           marginDiff: base.marginDiff || 0,
           chipSignals: base.chipSignals || [],
-          indicators: STATE.ddData.indicators,
-          scores: STATE.ddData.scores,
-          strategy: STATE.ddData.strategy,
+          indicators: data?.indicators || null,
+          scores: data?.scores || null,
+          strategy: data?.strategy || null,
         },
       }),
     });
-    const json = await resp.json();
-    out.textContent = json.reply || json.error || "分析失敗";
-  } catch (err) {
-    out.textContent = `連線錯誤：${err.message}`;
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || json.error || !json.reply) {
+      show(explainAiError(json.error, resp.status));
+      return;
+    }
+    if (out) out.textContent = json.reply;
+    if (top) top.textContent = "診斷寫好了，請看這頁下方的報告。";
+  } catch {
+    show("連不上診斷服務，請稍後再試。");
+  } finally {
+    if (button) button.disabled = false;
+    if (label) label.textContent = "一鍵 Gemini AI 深度診斷";
   }
 }
 

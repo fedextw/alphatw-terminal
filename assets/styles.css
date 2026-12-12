@@ -2071,6 +2071,8 @@ table.data-table tbody tr:hover {
 .room-admin-link{align-self:flex-start;background:none;border:0;padding:0;color:var(--text-muted);font:inherit;font-size:12px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .room-admin-link[hidden]{display:none}
 .dd-plain{flex-basis:100%;margin:4px 0 0;color:var(--text-secondary);font-size:14px;line-height:1.6}
+.dd-ai-status{flex-basis:100%;margin:0;color:#fde68a;font-size:13px;line-height:1.5}
+.dd-ai-status[hidden]{display:none}
 .chip-rank{margin-bottom:16px;padding:14px}
 .chip-rank-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .chip-rank h3{font-size:14px;margin:0 0 8px}
