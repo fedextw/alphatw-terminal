@@ -5,7 +5,7 @@
     alphaBuy:"強勢研究",hiddenGems:"資優研究",hotEtfs:"熱門 ETF",dividendVault:"股息研究",
     smartMoney:"持股分布",smartMoneyPicks:"持股分布",earlyPositioning:"提早布局",
     ignition:"價量觀察",ignitionPicks:"價量觀察",steadyDividend:"穩健存股",marketCap:"市值型 ETF",
-    highDivStrategy:"高股息 ETF"
+    highDivStrategy:"高股息 ETF",potentialScreen:"潛力股名單",qualityScreen:"優質好股名單"
   };
   const finite = x => typeof x === "number" && Number.isFinite(x);
   const pct = x => finite(x) ? `${x > 0 ? "+" : ""}${x.toFixed(2)}%` : "—";
@@ -177,6 +177,15 @@
     }
     return model ? draw() : load();
   }
-  root.AlphaTWJournal={open};
-  if (typeof module !== "undefined") module.exports={stats,sorted,pct};
+  /* TRACK_1213：某一類名單（潛力股／優質好股）所有已存檔名單，第 5 個交易日的平均表現。沒存過就回 null。 */
+  function presetTrack(raw, group, min) {
+    if (!raw || !Array.isArray(raw.cohorts)) return null;
+    const rows = raw.cohorts.flatMap(c => Array.isArray(c.groups?.[group]) ? c.groups[group] : []);
+    const st = stats(rows, "d5");
+    const need = min || 20;
+    return {listed:rows.length, done:st.done, mean:st.mean, excess:st.excess, benchmarkCount:st.benchmarkCount, min:need,
+      enough: st.done >= need && st.mean != null};
+  }
+  root.AlphaTWJournal={open,presetTrack};
+  if (typeof module !== "undefined") module.exports={stats,sorted,pct,presetTrack};
 })(typeof window === "undefined" ? globalThis : window);

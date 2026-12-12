@@ -233,5 +233,33 @@ class JournalTest(unittest.TestCase):
         self.assertIsNone(journal.parse_index(index, "2026-11"))
 
 
+
+class ScreenGroupTests(unittest.TestCase):
+    """R2_1213：潛力股／優質好股兩份名單也要歸檔；名單價格日跟歸檔交易日對不上就不收。"""
+    def snap(self, price_date):
+        raw = json.loads(make_snapshot("2026-12-04"))
+        raw["updatedAt"] = "2026-12-05 08:03:00 (台灣時間)"
+        for key in ("twseQuotes", "tpexQuotes"):
+            raw["dataHealth"]["sources"][key]["sourceTradeDate"] = "2026-12-04"
+        one = {"code": "1210", "name": "大成", "market": "上市", "exchange": "上市", "totalScore": 88.5,
+               "tags": ["低估價值"], "riskFlags": [], "screenPassed": ["excludeLandmines", "instStreak"], "screenTags": []}
+        raw["screen"] = {"latestPriceDate": price_date, "potential": [one], "quality": [dict(one, code="2006", name="東和鋼鐵")]}
+        return json.dumps(raw).encode()
+
+    def test_screen_lists_are_frozen_when_dates_match(self):
+        state = new_journal()
+        self.assertTrue(journal.capture(state, self.snap("2026-12-04"), time("2026-12-05T08:03:00")))
+        groups = state["cohorts"][0]["groups"]
+        self.assertEqual([r["code"] for r in groups["potentialScreen"]], ["1210"])
+        self.assertEqual([r["code"] for r in groups["qualityScreen"]], ["2006"])
+        self.assertEqual(groups["potentialScreen"][0]["outcomes"]["d5"]["status"], "pending")
+
+    def test_screen_lists_are_skipped_when_price_date_differs(self):
+        state = new_journal()
+        self.assertTrue(journal.capture(state, self.snap("2026-12-03"), time("2026-12-05T08:03:00")))
+        groups = state["cohorts"][0]["groups"]
+        self.assertEqual(groups["potentialScreen"], [])
+        self.assertEqual(groups["qualityScreen"], [])
+
 if __name__ == "__main__":
     unittest.main()
