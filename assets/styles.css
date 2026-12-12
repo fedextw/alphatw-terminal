@@ -2092,3 +2092,19 @@ table.data-table tbody tr:hover {
   .news-feed{grid-template-columns:1fr}
   .news-card{padding:12px}
 }
+/* LAMP_1213 資料燈號（顏色＋文字，不只靠顏色）；UI_1213 日期列與重要日期 */
+.data-lamp { display: inline-flex; align-items: center; gap: 6px; padding: 1px 10px 1px 8px; border-radius: 999px; border: 1px solid transparent; font-size: 12px; font-weight: 700; line-height: 1.6; }
+.data-lamp::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 6px currentColor; }
+.data-lamp.ok { color: #34d399; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.35); }
+.data-lamp.bad { color: #fca5a5; background: rgba(248, 113, 113, 0.14); border-color: rgba(248, 113, 113, 0.55); }
+.data-lamp[hidden] { display: none; }
+.market-date-bar { font-variant-numeric: tabular-nums; }
+#sourceDateLine { color: #94a3b8; }
+.book-card p.book-dates { margin-top: 10px; padding: 6px 10px; border-left: 3px solid var(--accent); background: rgba(56, 189, 248, 0.07); border-radius: 0 8px 8px 0; color: var(--text-primary); font-size: 13px; line-height: 1.6; }
+.book-card p.book-dates[hidden] { display: none; }
+@media (max-width: 800px) {
+  .market-date-bar { gap: 4px 10px; padding: 6px 12px; font-size: 11.5px; line-height: 1.5; }
+}
+/* UI_1213：自選股事件雷達標題重複（外層已有同名標題）→ 隱藏內層那一個；日期列與下方標題留空隙 */
+#eventRadar > .card-header { display: none; }
+.market-date-bar { margin-bottom: 12px; }
