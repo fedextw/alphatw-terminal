@@ -1,0 +1,59 @@
+/* 資料燈號與預期收盤日（2026-12-13）。瀏覽器與 node 測試共用。
+ * 判斷標準：
+ *  1. 「應有的最新收盤日」＝最近一個已經收完盤、且資料該更新的營業日。營業日＝非週六日、非證交所休市日。
+ *     營業日 18:00 以前，應有的是「前一個營業日」（收盤資料約 15:30、16:30 更新，排程有時延遲，給到 18:00）；18:00 以後應有的是當天。
+ *     週末、休市日整天都以「前一個營業日」為準，所以假日不會誤報過期。
+ *  2. 上市、上櫃兩邊的收盤日期，只要有一邊比「應有的收盤日」舊，就亮紅燈；兩邊都不舊亮綠燈。
+ * 休市日清單來源：證交所 OpenAPI「市場開休市日期」116 年表（2027）＋證交所公告 2026-12-25 行憲紀念日休市。2028 年起要補。 */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.AlphaTWLamp = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  const GRACE_HOUR = 18;
+  const HOLIDAYS = new Set([
+    "2026-12-25",
+    "2027-01-01", "2027-02-02", "2027-02-03", "2027-02-04", "2027-02-05", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09", "2027-02-10",
+    "2027-02-28", "2027-03-01", "2027-04-04", "2027-04-05", "2027-04-06", "2027-04-30", "2027-05-01", "2027-06-09", "2027-09-15", "2027-09-28",
+    "2027-10-10", "2027-10-11", "2027-10-25", "2027-12-24", "2027-12-25", "2027-12-31",
+  ]);
+  function taipei(now) {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+    }).formatToParts(now || new Date());
+    const get = (type) => parts.find((p) => p.type === type).value;
+    return { iso: get("year") + "-" + get("month") + "-" + get("day"), hour: Number(get("hour")) };
+  }
+  function addDays(iso, n) {
+    const d = new Date(iso + "T00:00:00Z");
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  }
+  function isTradingDay(iso) {
+    const dow = new Date(iso + "T00:00:00Z").getUTCDay();
+    return dow !== 0 && dow !== 6 && !HOLIDAYS.has(iso);
+  }
+  function expectedTradeDate(now) {
+    const t = taipei(now);
+    let cur = isTradingDay(t.iso) && t.hour >= GRACE_HOUR ? t.iso : addDays(t.iso, -1);
+    for (let i = 0; i < 20 && !isTradingDay(cur); i++) cur = addDays(cur, -1);
+    return cur;
+  }
+  function evaluate(dh, now) {
+    const expected = expectedTradeDate(now);
+    const src = (dh && dh.sources) || {};
+    const dateOf = (k) => (src[k] && (src[k].dataDate || src[k].sourceTradeDate)) || "";
+    const official = ["twseQuotes", "tpexQuotes"].map(dateOf).filter(Boolean).sort();
+    const oldest = official[0] || (dh && dh.tradeDate) || "";
+    const md = (s) => (s ? s.slice(5).replace("-", "/") : "--");
+    if (!oldest) return { ok: false, expected, oldest, label: "資料狀態不明", title: "讀不到收盤日期，請稍後再看。" };
+    const ok = oldest >= expected;
+    return {
+      ok, expected, oldest,
+      label: ok ? "資料正常" : "資料過期",
+      title: ok
+        ? "上市、上櫃收盤資料都已到 " + md(oldest) + "（應有的最新收盤日 " + md(expected) + "）。"
+        : "收盤資料還停在 " + md(oldest) + "，應該已更新到 " + md(expected) + "。",
+    };
+  }
+  return { evaluate, expectedTradeDate, isTradingDay, HOLIDAYS, GRACE_HOUR };
+});

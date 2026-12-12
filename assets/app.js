@@ -2943,6 +2943,7 @@ function taipeiParts(now = new Date()) {
 }
 
 function expectedTradeDate(now = new Date()) {
+  if (window.AlphaTWLamp) return window.AlphaTWLamp.expectedTradeDate(now);   // LAMP_1213：含休市日、18:00 前以前一營業日為準
   const parts = taipeiParts(now);
   const cursor = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)));
   if (parts.hour < 15 || parts.weekday === "Sat" || parts.weekday === "Sun") cursor.setUTCDate(cursor.getUTCDate() - 1);
@@ -2958,6 +2959,15 @@ function renderMarketDateBar() {
   if (!dh || !tradeEl || !sourceEl || !banner) return;
   const sources = dh.sources || {};
   const dateOf = (key) => sources[key]?.dataDate || sources[key]?.sourceTradeDate || "";
+  const lampEl = document.getElementById("dataLamp");   // LAMP_1213
+  if (lampEl && window.AlphaTWLamp) {
+    const lamp = window.AlphaTWLamp.evaluate(dh, new Date());
+    lampEl.hidden = false;
+    lampEl.className = "data-lamp " + (lamp.ok ? "ok" : "bad");
+    lampEl.textContent = lamp.label;
+    lampEl.title = lamp.title;
+    lampEl.setAttribute("aria-label", lamp.label + "：" + lamp.title);
+  }
   tradeEl.innerHTML = `行情交易日 <strong>${escapeHtml(dh.tradeDate || "--")}</strong>`;
   const bits = [
     ["上市", dateOf("twseQuotes")],
@@ -2980,6 +2990,8 @@ function renderMarketDateBar() {
   else if (split) banner.textContent = `上市收盤是 ${twseDate}，上櫃是 ${tpexDate}，兩邊日期不一樣。`;
   else banner.textContent = stale ? `收盤資料還停在 ${oldest}，尚未更新到 ${expected}。` : "";
 }
+
+setInterval(() => { try { renderMarketDateBar(); } catch (e) {} }, 5 * 60 * 1000);   // LAMP_1213：不重新整理頁面，過了 18:00 也會自己變燈
 
 function screenRowsFor(keys) {
   if (!keys.length) return null;
@@ -6248,7 +6260,8 @@ async function askGlobalAi(presetPrompt) {
 function bookChart(history) {
   const rows = history || [];
   if (!rows.length) return "";
-  const width = 640, height = 200, padL = 42, padR = 14, padT = 16, padB = 28;
+  const box = document.getElementById("aiTeamBody");   // CHART_1213：依畫面寬度畫，手機上字不會縮到看不清
+  const width = Math.max(300, Math.min(860, Math.round((box && box.clientWidth) || 640) - 24)), height = width < 480 ? 170 : 200, padL = 38, padR = 14, padT = 16, padB = 30;
   const nums = rows.flatMap((row) => [row.index, row.taiexIndex].filter((value) => value != null));
   let min = Math.min(100, ...nums);
   let max = Math.max(100, ...nums);
@@ -6262,9 +6275,15 @@ function bookChart(history) {
   const dots = (key) => rows.map((row, index) => row[key] == null ? "" :
     `<circle cx="${x(index).toFixed(1)}" cy="${y(row[key]).toFixed(1)}" r="3.5"></circle>`).join("");
   const yTicks = [max, 100, min].filter((value, index, all) => all.indexOf(value) === index);
+  const dec = max - min < 6 ? 1 : 0;
+  const md = (s) => String(s || "").slice(5).replace("-", "/");
+  const xDates = rows.length === 1
+    ? `<text x="${x(0).toFixed(1)}" y="${height - 8}" text-anchor="middle" class="book-axis">${md(rows[0].date)}</text>`
+    : `<text x="${padL}" y="${height - 8}" class="book-axis">${md(rows[0].date)}</text><text x="${width - padR}" y="${height - 8}" text-anchor="end" class="book-axis">${md(rows[rows.length - 1].date)}</text>`;
   return `<svg class="book-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="組合和加權指數走勢，都從 100 起算">
     <line x1="${padL}" y1="${y(100).toFixed(1)}" x2="${width - padR}" y2="${y(100).toFixed(1)}" class="book-base"></line>
-    ${yTicks.map((value) => `<text x="4" y="${(y(value) + 4).toFixed(1)}" class="book-axis">${value.toFixed(0)}</text>`).join("")}
+    ${yTicks.map((value) => `<text x="4" y="${(y(value) + 4).toFixed(1)}" class="book-axis">${value.toFixed(dec)}</text>`).join("")}
+    ${xDates}
     <path d="${line("taiexIndex")}" class="book-line-index"></path>
     <path d="${line("index")}" class="book-line-port"></path>
     <g class="book-dots-index">${dots("taiexIndex")}</g>
@@ -6305,6 +6324,7 @@ function aiTeamHtml(book) {
         <div><dt>目標價</dt><dd class="mono">${fmtPrice(item.targetPrice)}</dd></div>
         <div><dt>停損價</dt><dd class="mono">${fmtPrice(item.stopPrice)}</dd></div>
       </dl>
+      <p class="book-dates" data-book-dates="${escapeHtml(item.code)}" hidden></p>
       <p><strong>買進原因</strong>　${escapeHtml(item.reason || "")}</p>
       <p><strong>目標價怎麼算</strong>　${escapeHtml(item.targetNote || "")}</p>
       <p><strong>停損價怎麼算</strong>　${escapeHtml(item.stopNote || "")}</p>
@@ -6336,7 +6356,7 @@ function aiTeamHtml(book) {
     </div>
     <section class="card book-chart-card" aria-label="淨值走勢">
       ${bookChart(book.navHistory)}
-      <p class="book-legend"><i class="book-swatch book-swatch-port"></i>組合　<i class="book-swatch book-swatch-index"></i>加權指數　都從 100 起算${latest.index != null ? `，目前組合 ${fmtNum(latest.index, 2)}、指數 ${fmtNum(latest.taiexIndex, 2)}` : ""}</p>
+      <p class="book-legend"><i class="book-swatch book-swatch-port"></i>組合　<i class="book-swatch book-swatch-index"></i>加權指數　都從 100 起算${latest.index != null ? `，目前組合 ${fmtNum(latest.index, 2)}、指數 ${fmtNum(latest.taiexIndex, 2)}` : ""}${(book.navHistory || []).length < 2 ? "。目前只有第 1 個收盤日，第 2 個收盤日起才連得成線" : (latest.index != null && latest.taiexIndex != null ? `，組合${latest.index >= latest.taiexIndex ? "領先" : "落後"}指數 ${fmtNum(Math.abs(latest.index - latest.taiexIndex), 2)} 點` : "")}</p>
     </section>
     ${(book.notes || []).map((note) => `<p class="book-note-line">${escapeHtml(note)}</p>`).join("")}
     <h2 class="book-heading">持股</h2>
@@ -6358,13 +6378,50 @@ function aiTeamHtml(book) {
     </details>`;
 }
 
+/* DATES_1213：持股重要日期。只用證交所、櫃買中心公開資料（api/event-radar）：
+ * 法說會＝重大訊息裡明寫的「法人說明會日期」，只列今天以後的；月營收＝最近已公布的月份，下一期標「法定最晚日」（每月 10 日前）。
+ * 查不到就不顯示，不推算、不編日期。 */
+async function fillBookDates(book) {
+  const codes = (book.holdings || []).map((h) => h.code).filter(Boolean);
+  if (!codes.length || codes.length > 40) return;
+  let data;
+  try {
+    const resp = await fetch("/api/event-radar?codes=" + encodeURIComponent(codes.join(",")), { signal: AbortSignal.timeout(20000) });
+    if (!resp.ok) return;
+    data = await resp.json();
+  } catch (err) { return; }
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei" }).format(new Date());
+  for (const code of codes) {
+    const el = document.querySelector(`[data-book-dates="${code}"]`);
+    if (!el) continue;
+    const events = (data.events || []).filter((e) => e.code === code);
+    const parts = [];
+    const meeting = events.filter((e) => e.type === "法說公告" && e.scheduled && e.scheduled >= today).sort((a, b) => a.scheduled.localeCompare(b.scheduled))[0];
+    if (meeting) parts.push(`法說會 ${meeting.scheduled}（${escapeHtml(String(meeting.source || "").replace(" OpenAPI", "") || "交易所")}公告）`);
+    const rev = events.filter((e) => e.type === "月營收" && /^\d{4}-\d{2}$/.test(e.period || "")).sort((a, b) => b.period.localeCompare(a.period))[0];
+    if (rev) {
+      const [y, m] = rev.period.split("-").map(Number);
+      const yoy = Number.isFinite(rev.yoy) ? `（年增 ${rev.yoy >= 0 ? "+" : ""}${rev.yoy.toFixed(1)}%）` : "";
+      parts.push(`${m} 月營收已公布${yoy}`);
+      const nextMonth = m === 12 ? 1 : m + 1;                       // 下一期營收的月份
+      const dlYear = m === 12 ? y + 1 : y, dlMonth = m === 12 ? 2 : (m === 11 ? 1 : m + 2);   // 法定期限＝再下個月 10 日
+      const dlY = m === 11 || m === 12 ? y + 1 : y;
+      const dl = dlY + "-" + String(dlMonth).padStart(2, "0") + "-10";
+      if (dl >= today) parts.push(`${nextMonth} 月營收最晚 ${dlMonth}/10 前公布（法定期限）`);
+    }
+    if (parts.length) { el.innerHTML = "<strong>重要日期</strong>　" + parts.join("　｜　"); el.hidden = false; }
+  }
+}
+
 async function renderAiTeam() {
   const root = document.getElementById("aiTeamBody");
   if (!root) return;
   try {
     const response = await fetch(`/data/ai_team_book.json?t=${Date.now()}`, { cache: "no-store" });
     if (!response.ok) throw new Error("讀不到模擬組合");
-    root.innerHTML = aiTeamHtml(await response.json());
+    const book = await response.json();
+    root.innerHTML = aiTeamHtml(book);
+    fillBookDates(book);   // DATES_1213
   } catch (err) {
     root.innerHTML = `<p class="text-muted">模擬組合還沒有資料。</p>`;
   }
