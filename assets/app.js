@@ -595,6 +595,25 @@ function researchEvidence(st, list = "alphaBuy") {
     <p>反證／風險：${esc(counter)}</p>
     <p>名單交易日 ${esc(date)} · ${esc(st.exchange === "上櫃" ? "櫃買中心" : "證交所")}，依公開資料計算</p>`;
 }
+/* WHY_1213：今日重點每一檔直接寫一句白話理由。只用名單當天已有的數字與已通過的條件，沒有的就不寫；
+ * 風險提醒沿用名單自己的標記（riskFlags）。 */
+function plainWhy(st) {
+  const parts = [];
+  if (st.market === "ETF") {
+    if (st.tradeValue > 0) parts.push(`成交額 ${fmtNum(st.tradeValue, 2)} 億元`);
+    if (st.etfCategory) parts.push(String(st.etfCategory));
+  } else {
+    if (Number(st.revYoY) > 0) parts.push(`月營收年增 ${fmtNum(st.revYoY, Number(st.revYoY) >= 10 ? 0 : 1)}%`);
+    for (const key of ["revenueGrowth", "trendUp", "instStreak", "profitQuality", "noChase"]) {
+      if ((st.screenPassed || []).includes(key) && FILTER_BADGE[key]) parts.push(FILTER_BADGE[key]);
+    }
+    if (parts.length < 3 && st.pe > 0 && (st.tags || []).includes("低本益比黑馬")) parts.push(`本益比 ${fmtNum(st.pe, 1)} 倍`);
+  }
+  const flags = (st.riskFlags || []).map((x) => String(x)).filter(Boolean);
+  const line = parts.slice(0, 4).join("、");
+  return { line: line || "綜合評分居前", warn: flags.slice(0, 1).join("") };
+}
+
 function renderResearchHome() {
   renderResearchQuoteStatus();
   const s = STATE.summary;
@@ -612,6 +631,7 @@ function renderResearchHome() {
     : "";
   document.getElementById("researchMarketSummary").textContent = `${move}${crowd}${sectors}`;
   renderHomePresets();
+  renderPresetTrack();   // TRACK_1213
   const holder = document.getElementById("researchHomePicks");
   if (!holder) return;
   const picks = s.picks?.alphaBuy || [];
@@ -621,7 +641,7 @@ function renderResearchHome() {
   holder.innerHTML = picks.slice(0,3).filter(st => /^[0-9A-Z]{4,6}$/.test(st.code)).map(st =>
     `<article class="research-card">
        <button class="research-open" onclick="openStockDeepDive('${st.code}')"><span class="mono">${st.code}</span> ${escapeHtml(st.name)} <span class="mono home-mini-score">${st.totalScore ?? ""}</span></button>
-       <details><summary>為什麼入選</summary>${researchEvidence(st)}</details>
+       <details class="research-why"><summary>${escapeHtml(plainWhy(st).line)}${plainWhy(st).warn ? ` <em class="research-warn">${escapeHtml(plainWhy(st).warn)}</em>` : ""}</summary>${researchEvidence(st)}</details>
      </article>`).join("") || '<p class="text-muted">目前沒有今日重點。</p>';
 }
 
@@ -638,6 +658,37 @@ function openHomePreset(name) {
   STATE.screenFilters = [...keys];
   switchView("alpha");
   loadAllStocks().then(() => renderAlphaView());
+}
+
+/* TRACK_1213：潛力股／優質好股入選後的實際表現。資料來自選股成績簿（每天收盤凍結的名單，用第 5 個交易日收盤結算）。
+ * 已結算的檔數不到 20 檔就只寫「累積中」，不給平均數字。 */
+const PRESET_TRACK_MIN = 20;
+let presetTrackModel;
+function renderPresetTrack() {
+  const els = { potentialScreen: document.getElementById("homePotentialTrack"), qualityScreen: document.getElementById("homeQualityTrack") };
+  if (!els.potentialScreen && !els.qualityScreen) return;
+  const draw = () => {
+    for (const [group, el] of Object.entries(els)) {
+      if (!el) continue;
+      const t = window.AlphaTWJournal?.presetTrack?.(presetTrackModel, group, PRESET_TRACK_MIN);
+      if (!t) { el.hidden = true; continue; }
+      el.hidden = false;
+      if (!t.enough) {
+        el.textContent = t.listed
+          ? `入選後表現：累積中（已存 ${t.listed} 檔、已結算 ${t.done} 檔，滿 ${t.min} 檔才算）`
+          : `入選後表現：累積中（已結算 0 檔，滿 ${t.min} 檔才算）`;
+      } else {
+        const sg = (x) => (x > 0 ? "+" : "") + x.toFixed(2);
+        el.textContent = `入選後第 5 個交易日（已扣費用）：平均 ${sg(t.mean)}%，${t.excess == null ? "" : Math.abs(t.excess) < 0.005 ? "和大盤差不多，" : "比大盤" + (t.excess > 0 ? "多 " : "少 ") + Math.abs(t.excess).toFixed(2) + " 個百分點，"}共 ${t.done} 檔。不代表未來`;
+      }
+    }
+  };
+  if (presetTrackModel !== undefined) return draw();
+  presetTrackModel = null;
+  fetch("/data/pick_journal.json", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => { presetTrackModel = j && Array.isArray(j.cohorts) ? j : null; draw(); })
+    .catch(() => { presetTrackModel = null; });
 }
 
 function renderHomePresets() {
@@ -6303,6 +6354,34 @@ function signedMoney(value) {
   return `${sign}${fmtInt(number)}`;
 }
 
+/* RISK_1213：持股離停損、離目標還有多少；團隊整體離最高值回落多少。數字全由 ai_team_book.json 現算，缺資料就不顯示。 */
+function bookRiskLine(item) {
+  const price = Number(item.price), stop = Number(item.stopPrice), target = Number(item.targetPrice);
+  if (!(price > 0)) return "";
+  const parts = [];
+  let warn = false;
+  if (stop > 0) {
+    const gap = (price - stop) / price * 100;
+    if (gap <= 0) { parts.push(`已低於停損價 ${fmtPrice(stop)}`); warn = true; }
+    else { parts.push(`離停損價還有 ${gap.toFixed(1)}%（${fmtPrice(stop)}）`); warn = gap < 3; }
+  }
+  if (target > 0) {
+    const gap = (target - price) / price * 100;
+    parts.push(gap <= 0 ? `已到目標價 ${fmtPrice(target)}` : `離目標價還差 ${gap.toFixed(1)}%（${fmtPrice(target)}）`);
+  }
+  if (!parts.length) return "";
+  return `<p class="book-risk${warn ? " book-risk-warn" : ""}"><strong>現價位置</strong>　${parts.join("　｜　")}</p>`;
+}
+
+function bookPeakText(book) {
+  const rows = (book.navHistory || []).filter((r) => Number(r.equity) > 0);
+  const equity = Number(book.equity);
+  if (rows.length < 2 || !(equity > 0)) return "離最高值回落：累積中（要有 2 個收盤日以上才算）";
+  const peak = Math.max(...rows.map((r) => Number(r.equity)), equity);
+  const drop = (peak - equity) / peak * 100;
+  return drop < 0.005 ? "目前就是最高值" : `離最高值（${fmtInt(peak)}）回落 ${drop.toFixed(1)}%`;
+}
+
 function aiTeamHtml(book) {
   const up = (value) => chgClass(value);
   const holdings = book.holdings || [];
@@ -6324,6 +6403,7 @@ function aiTeamHtml(book) {
         <div><dt>目標價</dt><dd class="mono">${fmtPrice(item.targetPrice)}</dd></div>
         <div><dt>停損價</dt><dd class="mono">${fmtPrice(item.stopPrice)}</dd></div>
       </dl>
+      ${bookRiskLine(item)}
       <p class="book-dates" data-book-dates="${escapeHtml(item.code)}" hidden></p>
       <p><strong>買進原因</strong>　${escapeHtml(item.reason || "")}</p>
       <p><strong>目標價怎麼算</strong>　${escapeHtml(item.targetNote || "")}</p>
@@ -6358,6 +6438,7 @@ function aiTeamHtml(book) {
       ${bookChart(book.navHistory)}
       <p class="book-legend"><i class="book-swatch book-swatch-port"></i>組合　<i class="book-swatch book-swatch-index"></i>加權指數　都從 100 起算${latest.index != null ? `，目前組合 ${fmtNum(latest.index, 2)}、指數 ${fmtNum(latest.taiexIndex, 2)}` : ""}${(book.navHistory || []).length < 2 ? "。目前只有第 1 個收盤日，第 2 個收盤日起才連得成線" : (latest.index != null && latest.taiexIndex != null ? `，組合${latest.index >= latest.taiexIndex ? "領先" : "落後"}指數 ${fmtNum(Math.abs(latest.index - latest.taiexIndex), 2)} 點` : "")}</p>
     </section>
+    <p class="book-peak">${escapeHtml(bookPeakText(book))}</p>
     ${(book.notes || []).map((note) => `<p class="book-note-line">${escapeHtml(note)}</p>`).join("")}
     <h2 class="book-heading">持股</h2>
     ${cards}

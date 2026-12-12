@@ -26,7 +26,12 @@ GROUPS = {
     "hotEtfs": ("成交額（億元）", "tradeValue"),
     "smartMoneyPicks": ("持股分布評分", "smartMoneyScore"),
     "ignitionPicks": ("成交量倍率", "volRatio"),
+    # R2_1213：首頁「潛力股」「優質好股」兩份名單也每天凍結一份，之後才能誠實回答「這兩個名單入選後到底表現如何」。
+    "potentialScreen": ("綜合評分", "totalScore"),
+    "qualityScreen": ("綜合評分", "totalScore"),
 }
+SCREEN_GROUPS = {"potentialScreen": "potential", "qualityScreen": "quality"}   # 名單來源：market_summary.screen.<key>
+SCREEN_LIMIT = 30
 PERIODS = {"d5": 5, "d20": 20}
 TWSE_REPORT = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
 TPEX_REPORT = "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes"
@@ -36,6 +41,7 @@ FEES = {"commissionPerSidePct": 0.1425, "stockSellTaxPct": 0.3,
 METHOD = {
     "id": "price-only-v1",
     "limitPerGroup": LIMIT,
+    "screenGroupLimit": SCREEN_LIMIT,
     "entry": "名單鎖定日之後第一個台股交易日開盤（名單若在盤前鎖定，也從隔一個交易日起算）。",
     "exit": "從進場交易日算第 1 日，以第 5／20 個台股交易日收盤衡量。",
     "calendar": "證交所加權指數歷史資料所載實際交易日；不以平日推算。",
@@ -173,9 +179,16 @@ def capture(journal, raw_snapshot, now, source_commit=None, allow_seed=False):
         return False
     groups = {}
     for group, (score_label, score_key) in GROUPS.items():
-        values = source.get(group, []) if group.endswith("Picks") else (source.get("picks") or {}).get(group, [])
+        limit = LIMIT
+        if group in SCREEN_GROUPS:
+            screen = snap.get("screen") or {}
+            # 只在「名單的價格日」跟這次歸檔的交易日一致時才收，否則寧可不收（不拿舊名單充數）
+            values = screen.get(SCREEN_GROUPS[group], []) if date_iso(screen.get("latestPriceDate")) == source_date else []
+            limit = SCREEN_LIMIT
+        else:
+            values = source.get(group, []) if group.endswith("Picks") else (source.get("picks") or {}).get(group, [])
         group_rows = []
-        for rank, pick in enumerate(values[:LIMIT], 1):
+        for rank, pick in enumerate(values[:limit], 1):
             if not re.fullmatch(r"[0-9A-Z]{4,6}", str(pick.get("code", ""))):
                 continue
             signals = {k: pick[k] for k in SIGNALS if k in pick and pick[k] is not None}
