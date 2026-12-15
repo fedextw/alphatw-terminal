@@ -1221,6 +1221,18 @@ function applyLiveQuotesPayload(data) {
   renderNotificationBell();
   renderPriceAlertsList();
   evaluateBrowserNotifications();
+
+  // 盤中日期列跟這次報價走，不讓快照上的上一個收盤日一直掛著。
+  const compact = String(data.taiex?.date || Object.values(qMap).find((q) => q && q.date)?.date || "");
+  if (/^\d{8}$/.test(compact)) {
+    STATE.liveSession = {
+      date: `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`,
+      time: String(data.quoteTime || "").trim(),
+      open: Boolean(data.isMarketOpen),
+      delayed: data.dataStatus === "delayed_fallback",
+    };
+    renderMarketDateBar();
+  }
 }
 
 /* ---------- AbortController Timeout Helper & Unified MarketDataClient ---------- */
@@ -3020,6 +3032,18 @@ function renderMarketDateBar() {
     lampEl.setAttribute("aria-label", lamp.label + "：" + lamp.title);
   }
   tradeEl.innerHTML = `行情交易日 <strong>${escapeHtml(dh.tradeDate || "--")}</strong>`;
+  const live = STATE.liveSession;
+  const taipeiToday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  if (live && live.date === taipeiToday && live.time) {
+    const kind = live.delayed ? "延遲報價" : "即時報價";
+    tradeEl.innerHTML = `盤中 <strong>${escapeHtml(live.date)}</strong>　${kind} ${escapeHtml(live.time)}`;
+    if (lampEl && lampEl.classList.contains("ok")) {
+      const closeDay = dh.tradeDate && dh.tradeDate < live.date ? `，收盤檔還是 ${dh.tradeDate}` : "";
+      const note = `盤中${kind}到 ${live.time}${closeDay}。18:00 後才要求換成今天的收盤。`;
+      lampEl.title = note;
+      lampEl.setAttribute("aria-label", `${lampEl.textContent}：${note}`);
+    }
+  }
   const expected = expectedTradeDate();
   // 2026-12-15：與資料燈號同一套判斷——盤後同步補滿全市場時，落後的來源日期視為已補到 tradeDate
   const lampSync = window.AlphaTWLamp && window.AlphaTWLamp.overlayCoversMarket

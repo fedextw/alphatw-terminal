@@ -201,10 +201,13 @@ async function fetchYahooQuote(symbol) {
   const closes = (result.indicators?.quote?.[0]?.close || []).filter((v) => v != null && Number.isFinite(v));
   const price = parseNum(meta.regularMarketPrice) ?? (closes.length ? closes[closes.length - 1] : null);
   if (price == null) return null;
+  // previousClose 是前一交易日收盤。chartPreviousClose 常是這段圖的起點，拿來算漲跌會把盤中跌幅放大。
+  const priorBar = closes.length >= 2 ? closes[closes.length - 2] : null;
   const prevClose =
-    parseNum(meta.chartPreviousClose) ??
     parseNum(meta.previousClose) ??
-    (closes.length >= 2 ? closes[closes.length - 2] : price);
+    priorBar ??
+    parseNum(meta.chartPreviousClose) ??
+    price;
   const change = round2(price - prevClose);
   const changePct = prevClose > 0 ? round2((change / prevClose) * 100) : 0;
   const ts = meta.regularMarketTime || 0;
