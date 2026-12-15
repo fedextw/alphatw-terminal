@@ -3020,21 +3020,21 @@ function renderMarketDateBar() {
     lampEl.setAttribute("aria-label", lamp.label + "：" + lamp.title);
   }
   tradeEl.innerHTML = `行情交易日 <strong>${escapeHtml(dh.tradeDate || "--")}</strong>`;
-  const bits = [
-    ["上市", dateOf("twseQuotes")],
-    ["上櫃", dateOf("tpexQuotes")],
-    ["集保", dh.tdccDate || dateOf("tdccDispersion")],
-    ["月營收", dateOf("twseRevenue")],
-    ["季報", dateOf("fundamentals")],
-    ["法人", dateOf("instFlow")],
-  ].filter((item) => item[1]).map(([label, value]) => `${label} ${value}`);
-  sourceEl.textContent = bits.join(" · ") || "各來源日期尚未標記";
   const expected = expectedTradeDate();
   // 2026-12-15：與資料燈號同一套判斷——盤後同步補滿全市場時，落後的來源日期視為已補到 tradeDate
   const lampSync = window.AlphaTWLamp && window.AlphaTWLamp.overlayCoversMarket
     && window.AlphaTWLamp.overlayCoversMarket(Number(dh.intradaySyncedCount || 0), Number(dh.totalSecurities || 0));
   const syncedDate = lampSync ? (dh.tradeDate || "") : "";
   const effDate = (key) => { const d = dateOf(key); return syncedDate && d && syncedDate > d ? syncedDate : d; };
+  const bits = [
+    ["上市", effDate("twseQuotes")],
+    ["上櫃", effDate("tpexQuotes")],
+    ["集保", dh.tdccDate || dateOf("tdccDispersion")],
+    ["月營收", dateOf("twseRevenue")],
+    ["季報", dateOf("fundamentals")],
+    ["法人", dateOf("instFlow")],
+  ].filter((item) => item[1]).map(([label, value]) => `${label} ${value}`);
+  sourceEl.textContent = bits.join(" · ") || "各來源日期尚未標記";
   const official = ["twseQuotes", "tpexQuotes"].map(effDate).filter(Boolean).sort();
   const oldest = official[0] || dh.tradeDate;
   const stale = Boolean(oldest && expected && oldest < expected);
