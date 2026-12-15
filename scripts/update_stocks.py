@@ -1842,6 +1842,18 @@ def main():
         taiex = prev_summary["taiex"]
         used_cache["taiexCandles"] = True
         print("[FALLBACK] taiex candles restored from previous cache.")
+    # 2026-12-15：Yahoo 的加權指數日K在隔天早上常把前一交易日那根留成空白，去掉空白後最後一根會退回更早一天，
+    # 盤前更新就會把首頁加權指數換成舊收盤。若抓到的最後一根比上次發布的還舊，就沿用上次發布的加權指數。
+    prev_taiex = prev_summary.get("taiex") or {}
+    prev_candles = prev_taiex.get("candles") or []
+    new_candles = taiex.get("candles") or []
+    if prev_candles and new_candles and str(new_candles[-1].get("time", "")) < str(prev_candles[-1].get("time", "")):
+        print(
+            f"[FALLBACK] taiex last candle {new_candles[-1].get('time')} older than published {prev_candles[-1].get('time')}; keeping published TAIEX.",
+            flush=True,
+        )
+        taiex = prev_taiex
+        used_cache["taiexCandles"] = True
     if not us_leaders and (prev_summary.get("usSupplyChain") or {}).get("usLeaders"):
         us_leaders = prev_summary["usSupplyChain"]["usLeaders"]
         usd_twd = prev_summary["usSupplyChain"].get("usdTwd", usd_twd)
@@ -2335,6 +2347,20 @@ def main():
     for key, stamp in (("twseQuotes", twse_date), ("tpexQuotes", tpex_date)):
         health_sources[key]["sourceTradeDate"] = stamp.isoformat() if stamp else None
         health_sources[key]["dataDate"] = health_sources[key]["sourceTradeDate"]
+    # 2026-12-15：交易所收盤檔落後、但盤後同步已把幾乎全市場價格補到較新的交易日時，
+    # 把該邊的資料日改記成補到的交易日（來源檔本身的日期仍留在 sourceTradeDate），避免首頁誤報「資料過期」。
+    synced_iso = roc_to_iso(trade_date_roc) if trade_date_roc else ""
+    if (
+        mis_date_roc
+        and synced_iso
+        and all_stocks
+        and intraday_synced_count >= math.ceil(len(all_stocks) * 0.9)
+    ):
+        for key in ("twseQuotes", "tpexQuotes"):
+            src = health_sources[key]
+            if not src.get("usedCache") and src.get("dataDate") and src["dataDate"] < synced_iso:
+                src["dataDate"] = synced_iso
+                src["syncedFromOverlay"] = True
     health_sources["tdccDispersion"]["dataDate"] = tdcc_date or None
     health_sources["twseRevenue"]["dataDate"] = revenue_month or None
     health_sources["tpexRevenue"]["dataDate"] = revenue_month or None

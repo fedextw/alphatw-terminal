@@ -29,3 +29,18 @@ test("上市、上櫃只要有一邊落後就亮紅燈；沒有日期時不亮�
   assert.equal(L.evaluate(dh("2026-12-14", "2026-12-14"), at("2026-12-14T19:00:00")).ok, true);
   assert.equal(L.evaluate({}, at("2026-12-14T19:00:00")).ok, false);
 });
+
+test("證交所收盤檔落後、但盤後同步已補滿全市場：以補到的交易日判斷，不誤報過期", () => {
+  const synced = { tradeDate: "2026-12-14", totalSecurities: 2330, intradaySyncedCount: 2323,
+    sources: { twseQuotes: { dataDate: "2026-12-11" }, tpexQuotes: { dataDate: "2026-12-14" } } };
+  assert.equal(L.evaluate(synced, at("2026-12-15T08:20:00")).label, "資料正常");
+  assert.equal(L.evaluate(synced, at("2026-12-14T23:30:00")).label, "資料正常");
+  // 同步沒補滿、或根本沒同步：仍以來源日期判斷，照樣亮紅燈
+  assert.equal(L.evaluate({ ...synced, intradaySyncedCount: 100 }, at("2026-12-15T08:20:00")).label, "資料過期");
+  assert.equal(L.evaluate({ ...synced, intradaySyncedCount: 0 }, at("2026-12-15T08:20:00")).label, "資料過期");
+  // 整個交易日真的沒更新（tradeDate 也停在 12/11）：照樣亮紅燈
+  assert.equal(L.evaluate({ ...synced, tradeDate: "2026-12-11" }, at("2026-12-15T08:20:00")).label, "資料過期");
+  // 補到的日期比應有的舊：照樣亮紅燈
+  const old = { ...synced, tradeDate: "2026-12-11", sources: { twseQuotes: { dataDate: "2026-12-10" }, tpexQuotes: { dataDate: "2026-12-11" } } };
+  assert.equal(L.evaluate(old, at("2026-12-15T08:20:00")).label, "資料過期");
+});

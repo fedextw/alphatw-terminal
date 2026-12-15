@@ -3030,11 +3030,16 @@ function renderMarketDateBar() {
   ].filter((item) => item[1]).map(([label, value]) => `${label} ${value}`);
   sourceEl.textContent = bits.join(" · ") || "各來源日期尚未標記";
   const expected = expectedTradeDate();
-  const official = ["twseQuotes", "tpexQuotes"].map(dateOf).filter(Boolean).sort();
+  // 2026-12-15：與資料燈號同一套判斷——盤後同步補滿全市場時，落後的來源日期視為已補到 tradeDate
+  const lampSync = window.AlphaTWLamp && window.AlphaTWLamp.overlayCoversMarket
+    && window.AlphaTWLamp.overlayCoversMarket(Number(dh.intradaySyncedCount || 0), Number(dh.totalSecurities || 0));
+  const syncedDate = lampSync ? (dh.tradeDate || "") : "";
+  const effDate = (key) => { const d = dateOf(key); return syncedDate && d && syncedDate > d ? syncedDate : d; };
+  const official = ["twseQuotes", "tpexQuotes"].map(effDate).filter(Boolean).sort();
   const oldest = official[0] || dh.tradeDate;
   const stale = Boolean(oldest && expected && oldest < expected);
-  const twseDate = dateOf("twseQuotes");
-  const tpexDate = dateOf("tpexQuotes");
+  const twseDate = effDate("twseQuotes");
+  const tpexDate = effDate("tpexQuotes");
   const split = twseDate && tpexDate && twseDate !== tpexDate;
   banner.hidden = !(stale || split);
   if (split && stale) banner.textContent = `上市收盤還是 ${twseDate}，上櫃已是 ${tpexDate}，還沒齊到 ${expected}。`;

@@ -38,11 +38,21 @@
     for (let i = 0; i < 20 && !isTradingDay(cur); i++) cur = addDays(cur, -1);
     return cur;
   }
+  function overlayCoversMarket(synced, total) {
+    return total > 0 && synced >= Math.ceil(total * 0.9);
+  }
   function evaluate(dh, now) {
     const expected = expectedTradeDate(now);
     const src = (dh && dh.sources) || {};
     const dateOf = (k) => (src[k] && (src[k].dataDate || src[k].sourceTradeDate)) || "";
-    const official = ["twseQuotes", "tpexQuotes"].map(dateOf).filter(Boolean).sort();
+    // 2026-12-15：證交所收盤檔（STOCK_DAY_ALL）有時晚上仍停在前一天，更新程式會用盤後同步把全市場價格補到當天，
+    // 並把 dataHealth.tradeDate 記成補到的那一天。這時上市的來源日期仍是舊的，不能拿來判斷過期。
+    // 只有「補到的檔數涵蓋幾乎全市場（至少九成）」時，才把落後的那一邊視為已補到 tradeDate。
+    const synced = Number((dh && dh.intradaySyncedCount) || 0);
+    const total = Number((dh && dh.totalSecurities) || 0);
+    const syncedDate = overlayCoversMarket(synced, total) ? ((dh && dh.tradeDate) || "") : "";
+    const official = ["twseQuotes", "tpexQuotes"].map(dateOf).filter(Boolean)
+      .map((d) => (syncedDate && syncedDate > d ? syncedDate : d)).sort();
     const oldest = official[0] || (dh && dh.tradeDate) || "";
     const md = (s) => (s ? s.slice(5).replace("-", "/") : "--");
     if (!oldest) return { ok: false, expected, oldest, label: "資料狀態不明", title: "讀不到收盤日期，請稍後再看。" };
@@ -55,5 +65,5 @@
         : "收盤資料還停在 " + md(oldest) + "，應該已更新到 " + md(expected) + "。",
     };
   }
-  return { evaluate, expectedTradeDate, isTradingDay, HOLIDAYS, GRACE_HOUR };
+  return { evaluate, overlayCoversMarket, expectedTradeDate, isTradingDay, HOLIDAYS, GRACE_HOUR };
 });
