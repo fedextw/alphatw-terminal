@@ -1894,7 +1894,7 @@ table.data-table tbody tr:hover {
 .home-mini-open {
   width: 100%;
   display: grid;
-  grid-template-columns: 4.6em minmax(0, 1fr) auto;
+  grid-template-columns: 4.2em minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
   background: transparent;
@@ -1908,6 +1908,7 @@ table.data-table tbody tr:hover {
   padding: 0;
 }
 .home-mini-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-mini-px { font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
 .home-mini-score {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
@@ -2120,4 +2121,7 @@ table.data-table tbody tr:hover {
 .book-card p.book-risk strong{color:var(--text-primary,#e6edf5)}
 .book-card p.book-risk-warn{color:#f5c26b}
 .book-peak{margin:6px 0 0;font-size:13px;color:var(--text-secondary,#b7c6d6)}
+.book-priced{margin:8px 0 6px;font-size:13px;line-height:1.5;color:var(--text-secondary,#b7c6d6)}
+.book-hourly{margin:0 0 12px;font-size:13px}
+.book-hourly th,.book-hourly td{padding:4px 8px}
 @media (max-width:640px){.home-track{grid-column:1/-1}}

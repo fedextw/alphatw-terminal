@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import date, datetime
 
@@ -11,6 +12,7 @@ from scripts.ai_team_book import (
     judge,
     load_book,
     load_market,
+    mark_to_market,
     session_closed,
     settle,
     tax_on,
@@ -150,6 +152,31 @@ class BookRuleTests(unittest.TestCase):
         shipping = sum(item["marketValue"] for item in book["holdings"] if item["sector"] == "航運業")
         self.assertLessEqual(shipping / book["equity"], 0.40)
         self.assertGreaterEqual(len(book["holdings"]), 6)
+
+    def test_intraday_mark_updates_value_without_trading(self):
+        market = market_of(eight_names())
+        book = advance(None, market, OPEN)
+        trades = json.loads(json.dumps(book["trades"]))
+        held = book["holdings"][0]
+        for stock in market["stocks"]:
+            if stock["code"] == held["code"]:
+                stock["price"] = round(stock["price"] * 1.04, 2)
+        now = datetime(2026, 12, 11, 10, 15, tzinfo=TAIPEI)
+        marked = mark_to_market(book, market, now)
+        self.assertEqual(marked["trades"], trades)
+        self.assertEqual(marked["lastTradeDate"], book["lastTradeDate"])
+        self.assertEqual({item["code"] for item in marked["holdings"]}, {item["code"] for item in book["holdings"]})
+        changed = next(item for item in marked["holdings"] if item["code"] == held["code"])
+        self.assertNotEqual(changed["price"], held["price"])
+        self.assertEqual(marked["cash"] + marked["marketValue"], marked["equity"])
+        self.assertEqual(len(marked["hourlyNav"]), 1)
+        self.assertEqual(marked["hourlyNav"][0]["time"], "2026-12-11 10:00")
+        again = mark_to_market(marked, market, now.replace(minute=40))
+        self.assertEqual(len(again["hourlyNav"]), 1)
+        later = mark_to_market(marked, market, datetime(2026, 12, 11, 11, 5, tzinfo=TAIPEI))
+        self.assertEqual(len(later["hourlyNav"]), 2)
+        self.assertIsNone(mark_to_market(book, market, datetime(2026, 12, 11, 15, 10, tzinfo=TAIPEI)))
+        self.assertIsNone(advance(None, market, now))
 
     def test_intraday_does_not_trade_and_same_close_is_not_repeated(self):
         market = market_of(eight_names())

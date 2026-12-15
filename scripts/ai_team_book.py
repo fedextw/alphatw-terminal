@@ -721,6 +721,55 @@ def _apply_buys(book, judged, day, refill, banned):
     book["skipExamples"] = examples
 
 
+def mark_to_market(book, market, now):
+    """盤中只更新現價、市值、損益和總值，不買賣、不改成交紀錄。每小時留一個總值點。"""
+    if not book or not book.get("holdings") or not isinstance(now, datetime):
+        return None
+    local = now.astimezone(TAIPEI)
+    if local.weekday() >= 5:
+        return None
+    minute = local.hour * 60 + local.minute
+    if minute < 9 * 60 or minute > 14 * 60 + 5:
+        return None
+    trade_date = market.get("tradeDate")
+    if trade_date != local.date():
+        return None
+    quotes = _quotes(market)
+    if not any(quotes.get(item["code"]) for item in book["holdings"]):
+        return None
+    marked = deepcopy(book)
+    _mark(marked, quotes)
+    taiex = number(market.get("taiex"))
+    if taiex and taiex > 0:
+        marked["taiex"] = taiex
+        base = marked.get("taiexBase") or 0
+        marked["taiexReturnPct"] = round((marked["taiex"] / base - 1) * 100, 2) if base else None
+    marked["marketValue"] = sum(item["marketValue"] for item in marked["holdings"])
+    marked["equity"] = marked["cash"] + marked["marketValue"]
+    marked["returnPct"] = round((marked["equity"] / START_CASH - 1) * 100, 2)
+    marked["pricedAt"] = local.strftime("%Y-%m-%d %H:%M") + " (台灣時間)"
+    hour = local.strftime("%Y-%m-%d %H:00")
+    today = local.date().isoformat()
+    hourly = [item for item in (marked.get("hourlyNav") or []) if str(item.get("time", "")).startswith(today)]
+    if not any(item.get("time") == hour for item in hourly):
+        base = marked.get("taiexBase") or 0
+        hourly.append({
+            "time": hour,
+            "equity": marked["equity"],
+            "cash": marked["cash"],
+            "marketValue": marked["marketValue"],
+            "index": round(marked["equity"] / START_CASH * 100, 2),
+            "taiex": marked.get("taiex"),
+            "taiexIndex": round(marked["taiex"] / base * 100, 2) if base else None,
+        })
+    marked["hourlyNav"] = hourly
+    same_equity = marked["equity"] == book.get("equity") and marked.get("taiex") == book.get("taiex")
+    same_hours = [item.get("time") for item in hourly] == [item.get("time") for item in (book.get("hourlyNav") or [])]
+    if same_equity and same_hours and book.get("pricedAt") == marked["pricedAt"]:
+        return book
+    return marked
+
+
 def advance(book, market, now):
     trade_date = market["tradeDate"]
     if not isinstance(trade_date, date):
@@ -889,7 +938,21 @@ def main():
     existing = load_book()
     updated = advance(existing, market, now)
     if updated is None or updated is existing:
-        print("[AI團隊] 這個交易日不需更新（盤中，或已經處理過）。")
+        marked = mark_to_market(existing, market, now)
+        if marked is None or marked is existing:
+            print("[AI團隊] 這個交易日不需更新（非盤中，或報價沒有變）。")
+            return 0
+        if marked["cash"] + marked["marketValue"] != marked["equity"]:
+            print("[AI團隊] 盤中估價加總不對，沒有寫入。")
+            return 1
+        if marked.get("trades") != (existing or {}).get("trades") or marked.get("lastTradeDate") != (existing or {}).get("lastTradeDate"):
+            print("[AI團隊] 盤中估價不該改到成交紀錄。")
+            return 1
+        save_book(marked)
+        print(
+            f"[AI團隊] 盤中估價 {marked['pricedAt']} 總值 {marked['equity']} "
+            f"現金 {marked['cash']} 報酬 {marked['returnPct']}%"
+        )
         return 0
     issues = book_problems(updated)
     if issues:

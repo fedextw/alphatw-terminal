@@ -566,9 +566,21 @@ function setQuoteStatus(id, info, fallback) {
   el.textContent = info ? info.label : fallback;
   el.dataset.kind = info?.fresh ? "fresh" : "check";
 }
+function taipeiSession(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Taipei", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  const weekday = get("weekday");
+  const hm = Number(get("hour")) * 60 + Number(get("minute"));
+  const open = !["Sat", "Sun"].includes(weekday) && hm >= 9 * 60 && hm <= 13 * 60 + 30;
+  return { open };
+}
 function renderResearchQuoteStatus() {
   const day = STATE.summary?.dataHealth?.tradeDate;
-  const fallback = day ? `盤後快照 · 交易日 ${day} · 非即時` : "報價時間未確認 · 非即時";
+  const fallback = taipeiSession().open
+    ? "正在讀取今天的盤中報價"
+    : (day ? `收盤資料 · 交易日 ${day}` : "報價時間未確認");
   setQuoteStatus("researchQuoteStatus", STATE.indexQuote, fallback);
   setQuoteStatus("taiexQuoteStatus", STATE.indexQuote, fallback);
   setQuoteStatus("ddQuoteStatus", STATE.quoteMeta.get(STATE.ddCode), fallback);
@@ -635,12 +647,12 @@ function renderResearchHome() {
   const holder = document.getElementById("researchHomePicks");
   if (!holder) return;
   const picks = s.picks?.alphaBuy || [];
-  const key = `${s.updatedAt || ""}:${picks.slice(0,3).map(x => x.code).join(",")}`;
+  const key = picks.slice(0, 3).map((x) => `${x.code}:${x.price}:${x.changePct}`).join(",");
   if (holder.dataset.snapshot === key) return;
   holder.dataset.snapshot = key;
   holder.innerHTML = picks.slice(0,3).filter(st => /^[0-9A-Z]{4,6}$/.test(st.code)).map(st =>
     `<article class="research-card">
-       <button class="research-open" onclick="openStockDeepDive('${st.code}')"><span class="mono">${st.code}</span> ${escapeHtml(st.name)} <span class="mono home-mini-score">${st.totalScore ?? ""}</span></button>
+       <button class="research-open" onclick="openStockDeepDive('${st.code}')"><span class="mono">${st.code}</span> ${escapeHtml(st.name)} <span class="mono">${fmtPrice(st.price)} ${fmtSignedPct(st.changePct)}</span> <span class="mono home-mini-score">${st.totalScore ?? ""}</span></button>
        <details class="research-why"><summary>${escapeHtml(plainWhy(st).line)}${plainWhy(st).warn ? ` <em class="research-warn">${escapeHtml(plainWhy(st).warn)}</em>` : ""}</summary>${researchEvidence(st)}</details>
      </article>`).join("") || '<p class="text-muted">目前沒有今日重點。</p>';
 }
@@ -706,6 +718,7 @@ function renderHomePresets() {
         <button type="button" class="home-mini-open" onclick="openStockDeepDive('${stock.code}')">
           <span class="mono">${stock.code}</span>
           <span class="home-mini-name">${escapeHtml(stock.name || "")}</span>
+          <span class="mono home-mini-px ${chgClass(stock.changePct)}">${fmtPrice(stock.price)} ${fmtSignedPct(stock.changePct)}</span>
           <span class="mono home-mini-score">${stock.totalScore ?? "--"}</span>
         </button>
         <div class="home-mini-badges">${passedBadgeHtml(stock)}</div>
@@ -868,6 +881,12 @@ function syncStockQuoteEverywhere(code, q) {
         if (item.code === code) patch(item);
       });
     }
+    (s.screen?.potential || []).forEach((item) => {
+      if (item.code === code) patch(item);
+    });
+    (s.screen?.quality || []).forEach((item) => {
+      if (item.code === code) patch(item);
+    });
     (s.exDividendCalendar || []).forEach((ev) => {
       if (ev.code === code) {
         ev.price = price;
@@ -900,13 +919,13 @@ function collectPriorityLiveCodes() {
   // expand to 56 codes only on dense table views (screener/alpha/smartmoney/dividend)
   const denseViews = new Set(["screener", "alpha", "smartmoney", "dividend"]);
   const totalCap = denseViews.has(STATE.currentView) ? 56 : 28;
-  const addCode = (code) => {
+  const addCode = (code, hint) => {
     if (!code || tseSet.size + otcSet.size >= totalCap) return;
     const c = String(code).trim().toUpperCase();
     if (!/^[0-9A-Z]{4,6}$/.test(c)) return;
     const st = STATE.stockMap.get(c);
-    const isOtc = st ? st.exchange === "上櫃" || st.market === "上櫃" : false;
-    if (isOtc) otcSet.add(c);
+    const market = st?.exchange || st?.market || hint || "";
+    if (market === "上櫃") otcSet.add(c);
     else tseSet.add(c);
   };
 
@@ -942,6 +961,14 @@ function collectPriorityLiveCodes() {
   (STATE.watchlist || []).forEach(addCode);
   (STATE.paperTrades || []).forEach((t) => addCode(t.code));
 
+  // 首頁看得到的名單先抓，避免名額被大型權值股占滿後，名單還停在上一份快照。
+  if (!denseViews.has(STATE.currentView)) {
+    (s.screen?.potential || []).slice(0, 8).forEach((x) => addCode(x.code, x.exchange || x.market));
+    (s.screen?.quality || []).slice(0, 8).forEach((x) => addCode(x.code, x.exchange || x.market));
+  }
+  if (STATE.currentView === "aiteam") {
+    (STATE.aiBook?.holdings || []).forEach((x) => addCode(x.code, x.exchange || x.market));
+  }
   // Priority 3: Core Taiwan weighted + OTC leaders & top curated picks for marquee/dashboard
   ["2330", "2317", "2454", "2308", "2382", "6669", "0050", "0056", "00878", "00919", "6488", "8069"].forEach(addCode);
   (s.picks?.alphaBuy || []).slice(0, 12).forEach((x) => addCode(x.code));
@@ -1087,7 +1114,11 @@ function applyLiveQuotesPayload(data) {
 
   // 3. Patch Taiwan Stock Quotes atomically across stockMap, allStocks, picks, exDividendCalendar & Deep Dive
   const qMap = data.quotes || {};
+  const snapDay = s.dataHealth?.tradeDate || "";
   Object.entries(qMap).forEach(([code, q]) => {
+    const rawDay = String(q.date || "");
+    const isoDay = rawDay.length === 8 ? `${rawDay.slice(0, 4)}-${rawDay.slice(4, 6)}-${rawDay.slice(6, 8)}` : "";
+    if (isoDay && snapDay && isoDay < snapDay) return;
     const meta = AlphaTWResearch.quoteInfo(q, data.dataStatus, q.quoteType === "trade" || q.quoteType === "bidask" ? "TWSE MIS" : data.source);
     if (!data.isMarketOpen) meta.fresh = false;
     STATE.quoteMeta.set(code, meta);
@@ -3035,11 +3066,14 @@ function renderMarketDateBar() {
   const live = STATE.liveSession;
   const taipeiToday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   if (live && live.date === taipeiToday && live.time) {
-    const kind = live.delayed ? "延遲報價" : "即時報價";
-    tradeEl.innerHTML = `盤中 <strong>${escapeHtml(live.date)}</strong>　${kind} ${escapeHtml(live.time)}`;
+    const session = live.open ? "盤中" : "收盤";
+    const kind = live.delayed ? "延遲報價" : (live.open ? "即時報價" : "收盤價");
+    tradeEl.innerHTML = `${session} <strong>${escapeHtml(live.date)}</strong>　${kind} ${escapeHtml(live.time)}`;
     if (lampEl && lampEl.classList.contains("ok")) {
       const closeDay = dh.tradeDate && dh.tradeDate < live.date ? `，收盤檔還是 ${dh.tradeDate}` : "";
-      const note = `盤中${kind}到 ${live.time}${closeDay}。18:00 後才要求換成今天的收盤。`;
+      const note = live.open
+        ? `盤中${kind}到 ${live.time}${closeDay}。18:00 後才要求換成今天的收盤。`
+        : `最近報價 ${live.time}${closeDay}。收盤檔更新後以交易所收盤為準。`;
       lampEl.title = note;
       lampEl.setAttribute("aria-label", `${lampEl.textContent}：${note}`);
     }
@@ -6411,6 +6445,16 @@ function bookPeakText(book) {
   return drop < 0.005 ? "目前就是最高值" : `離最高值（${fmtInt(peak)}）回落 ${drop.toFixed(1)}%`;
 }
 
+function bookHourRows(book) {
+  const rows = (book.hourlyNav || []).filter((row) => row && row.time && Number(row.equity) > 0);
+  if (!rows.length) return "";
+  const body = rows.map((row, index) => {
+    const diff = index ? Number(row.equity) - Number(rows[index - 1].equity) : null;
+    return `<tr><td class="left">${escapeHtml(row.time)}</td><td class="mono">${fmtInt(row.equity)}</td><td class="${diff == null ? "" : chgClass(diff)}">${diff == null ? "—" : signedMoney(diff)}</td></tr>`;
+  }).join("");
+  return `<table class="data-table book-hourly"><thead><tr><th class="left">時間</th><th>總值</th><th>和前一小時</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+
 function aiTeamHtml(book) {
   const up = (value) => chgClass(value);
   const holdings = book.holdings || [];
@@ -6463,6 +6507,8 @@ function aiTeamHtml(book) {
       <div class="book-kpi"><span>現金</span><strong>${fmtInt(book.cash)}</strong></div>
       <div class="book-kpi"><span>實驗進度</span><strong class="book-day">${escapeHtml(book.dayLabel || "")}</strong></div>
     </div>
+    <p class="book-priced">${escapeHtml(book.pricedAt ? `最後估價 ${book.pricedAt}` : "估價時間還沒有")}${escapeHtml(book.priceNote || "")}</p>
+    ${bookHourRows(book)}
     <section class="card book-chart-card" aria-label="淨值走勢">
       ${bookChart(book.navHistory)}
       <p class="book-legend"><i class="book-swatch book-swatch-port"></i>組合　<i class="book-swatch book-swatch-index"></i>加權指數　都從 100 起算${latest.index != null ? `，目前組合 ${fmtNum(latest.index, 2)}、指數 ${fmtNum(latest.taiexIndex, 2)}` : ""}${(book.navHistory || []).length < 2 ? "。目前只有第 1 個收盤日，第 2 個收盤日起才連得成線" : (latest.index != null && latest.taiexIndex != null ? `，組合${latest.index >= latest.taiexIndex ? "領先" : "落後"}指數 ${fmtNum(Math.abs(latest.index - latest.taiexIndex), 2)} 點` : "")}</p>
@@ -6523,15 +6569,84 @@ async function fillBookDates(book) {
   }
 }
 
+function bookRoundMoney(shares, price) {
+  return Math.round(Number(shares) * Number(price));
+}
+function taipeiStamp(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type) => parts.find((p) => p.type === type).value;
+  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
+}
+async function refreshBookPrices(book) {
+  const holdings = book.holdings || [];
+  if (!holdings.length) return book;
+  const tse = [];
+  const otc = [];
+  holdings.forEach((item) => {
+    const known = STATE.stockMap?.get(item.code);
+    const market = item.exchange || item.market || known?.exchange || known?.market || "";
+    (market === "上櫃" ? otc : tse).push(item.code);
+  });
+  let data;
+  try {
+    data = await MarketDataClient.fetchFocusedQuotes({ tse, otc, scope: "focus", includeGlobal: false, force: true });
+  } catch (err) {
+    return book;
+  }
+  if (!data || data.dataStatus === "cache_fallback") return book;
+  const quotes = data.quotes || {};
+  const floorDay = book.lastTradeDate || book.asOf || "";
+  let touched = false;
+  holdings.forEach((item) => {
+    const quote = quotes[item.code];
+    if (!quote || !(Number(quote.price) > 0)) return;
+    const raw = String(quote.date || "");
+    const iso = raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}` : "";
+    if (iso && floorDay && iso < floorDay && !data.isMarketOpen) return;
+    item.price = Number(quote.price);
+    item.marketValue = bookRoundMoney(item.shares, item.price);
+    item.pnl = item.marketValue - Number(item.cost || 0);
+    item.pnlPct = item.cost ? Math.round(item.pnl / item.cost * 10000) / 100 : null;
+    touched = true;
+  });
+  if (!touched) return book;
+  book.marketValue = holdings.reduce((sum, item) => sum + item.marketValue, 0);
+  book.equity = Number(book.cash || 0) + book.marketValue;
+  book.returnPct = Math.round((book.equity / book.startCash - 1) * 10000) / 100;
+  if (data.taiex && Number(data.taiex.price) > 0 && book.taiexBase) {
+    book.taiex = Number(data.taiex.price);
+    book.taiexReturnPct = Math.round((book.taiex / book.taiexBase - 1) * 10000) / 100;
+  }
+  const stamp = taipeiStamp();
+  book.pricedAt = `${stamp} (台灣時間)`;
+  book.priceNote = data.isMarketOpen ? "。盤中估價，買賣仍等收盤才記。" : "。收盤時段改看最新報價，正式收盤檔更新後以檔案為準。";
+  const hour = `${stamp.slice(0, 13)}:00`;
+  const rows = (book.hourlyNav || []).slice();
+  const found = rows.find((row) => row.time === hour);
+  if (found) found.equity = book.equity;
+  else rows.push({ time: hour, equity: book.equity, cash: book.cash, marketValue: book.marketValue });
+  book.hourlyNav = rows.filter((row) => String(row.time || "").startsWith(stamp.slice(0, 10)));
+  return book;
+}
 async function renderAiTeam() {
   const root = document.getElementById("aiTeamBody");
   if (!root) return;
+  const token = (STATE.bookRefresh = (STATE.bookRefresh || 0) + 1);
   try {
     const response = await fetch(`/data/ai_team_book.json?t=${Date.now()}`, { cache: "no-store" });
     if (!response.ok) throw new Error("讀不到模擬組合");
     const book = await response.json();
+    STATE.aiBook = book;
     root.innerHTML = aiTeamHtml(book);
     fillBookDates(book);   // DATES_1213
+    const live = await refreshBookPrices(book);
+    if (token !== STATE.bookRefresh) return;
+    STATE.aiBook = live;
+    root.innerHTML = aiTeamHtml(live);
+    fillBookDates(live);
   } catch (err) {
     root.innerHTML = `<p class="text-muted">模擬組合還沒有資料。</p>`;
   }
