@@ -1783,7 +1783,8 @@ table.data-table tbody tr:hover {
   .mobile-dock button[aria-current],.mobile-dock button[aria-expanded=true]{color:#8ceee3;background:#21394a;border-radius:8px}
   .mobile-more:not([hidden]){position:fixed;bottom:calc(68px + env(safe-area-inset-bottom));left:12px;right:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));z-index:76;box-shadow:0 4px 24px #000}
   .mobile-more button{text-align:left;padding:8px;border-radius:6px;background:#1b2d3e;margin:3px}
-  .main-content {padding-bottom:calc(156px + env(safe-area-inset-bottom))}
+  .main-content {padding-bottom:calc(168px + env(safe-area-inset-bottom))}
+  html { scroll-padding-bottom: calc(168px + env(safe-area-inset-bottom)); }
   .research-home{padding:14px}
   .research-grid{grid-template-columns:1fr}
   .research-card:nth-child(n+3){display:none}
@@ -2010,6 +2011,7 @@ table.data-table tbody tr:hover {
   .home-mini-list,
   .home-more { grid-column: 1 / -1; }
   .home-preset-btn { font-size: 16px; min-height: 52px; padding: 10px; }
+  .home-preset-grid { padding-bottom: 132px; }
   .home-mini-badges { margin-left: 0; }
 }
 .research-search-empty{padding:24px;text-align:center;color:#b7c8da;font-size:14px}
