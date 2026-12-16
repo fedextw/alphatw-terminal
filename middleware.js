@@ -4,6 +4,8 @@ export const config = {
 
 export default function middleware(request) {
   const url = new URL(request.url);
-  url.pathname = url.pathname.endsWith("ai_team_book.json") ? "/api/live-book" : "/api/live-summary";
+  const read = url.pathname.endsWith("ai_team_book.json") ? "book" : "summary";
+  url.pathname = "/api/intraday-tick";
+  url.searchParams.set("read", read);
   return Response.rewrite(url);
 }

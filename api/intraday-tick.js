@@ -2,7 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { applyIntradayBook, patchSummary, inSession } = require("./_lib/intraday-book");
+const { applyIntradayBook, patchSummary, inSession, pickNewerBook, pickNewerSummary } = require("./_lib/intraday-book");
 const { readOverlay, writeOverlay } = require("./_lib/intraday-store");
 
 function readJson(name) {
@@ -58,7 +58,33 @@ async function fetchMis(channels) {
   return { map, index };
 }
 
+async function serve(res, kind) {
+  const overlay = await readOverlay();
+  if (kind === "book") {
+    const book = pickNewerBook(readJson("ai_team_book.json"), overlay && overlay.book);
+    if (!book) {
+      res.status(404).json({ ok: false });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json(book);
+    return;
+  }
+  const summary = pickNewerSummary(readJson("market_summary.json"), overlay && overlay.summary);
+  if (!summary) {
+    res.status(404).json({ ok: false });
+    return;
+  }
+  res.setHeader("Cache-Control", "no-store");
+  res.status(200).json(summary);
+}
+
 module.exports = async function handler(req, res) {
+  const kind = String((req.query && req.query.read) || "");
+  if (kind === "book" || kind === "summary") {
+    await serve(res, kind);
+    return;
+  }
   if (req.method !== "GET" && req.method !== "POST") {
     res.status(405).json({ ok: false });
     return;
@@ -69,26 +95,22 @@ module.exports = async function handler(req, res) {
     return;
   }
   try {
-    const fileBook = readJson("ai_team_book.json");
-    const fileSummary = readJson("market_summary.json");
     const overlay = await readOverlay();
-    const book = overlay && overlay.book ? overlay.book : fileBook;
-    const summary = overlay && overlay.summary ? overlay.summary : fileSummary;
+    const book = (overlay && overlay.book) || readJson("ai_team_book.json");
+    const summary = (overlay && overlay.summary) || readJson("market_summary.json");
     if (!book) {
       res.status(500).json({ ok: false, error: "讀不到模擬組合" });
       return;
     }
     const codes = (book.holdings || []).map((item) => item.code).filter(Boolean);
-    const channels = ["tse_t00.tw", ...codes.map((code) => `tse_${code}.tw`)];
-    const { map, index } = await fetchMis(channels);
+    const { map, index } = await fetchMis(["tse_t00.tw", ...codes.map((code) => `tse_${code}.tw`)]);
     const marked = applyIntradayBook(book, map, index, now);
     if (!marked.changed) {
       res.status(200).json({ ok: true, skipped: marked.reason || "沒有新報價" });
       return;
     }
     const nextSummary = patchSummary(summary || {}, index, Object.keys(map).length, now);
-    const savedAt = marked.stamp;
-    await writeOverlay({ savedAt, book: marked.book, summary: nextSummary });
+    await writeOverlay({ savedAt: marked.stamp, book: marked.book, summary: nextSummary });
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
       ok: true,
