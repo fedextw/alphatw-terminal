@@ -3,9 +3,11 @@ export const config = {
 };
 
 export default function middleware(request) {
-  const url = new URL(request.url);
-  const read = url.pathname.endsWith("ai_team_book.json") ? "book" : "summary";
-  url.pathname = "/api/intraday-tick";
-  url.searchParams.set("read", read);
-  return Response.rewrite(url);
+  const incoming = new URL(request.url);
+  const read = incoming.pathname.endsWith("ai_team_book.json") ? "book" : "summary";
+  const dest = new URL("/api/intraday-tick", incoming.origin);
+  dest.searchParams.set("read", read);
+  return new Response(null, {
+    headers: { "x-middleware-rewrite": dest.pathname + dest.search },
+  });
 }
