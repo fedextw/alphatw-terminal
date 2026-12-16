@@ -1783,7 +1783,7 @@ table.data-table tbody tr:hover {
   .mobile-dock button[aria-current],.mobile-dock button[aria-expanded=true]{color:#8ceee3;background:#21394a;border-radius:8px}
   .mobile-more:not([hidden]){position:fixed;bottom:calc(68px + env(safe-area-inset-bottom));left:12px;right:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));z-index:76;box-shadow:0 4px 24px #000}
   .mobile-more button{text-align:left;padding:8px;border-radius:6px;background:#1b2d3e;margin:3px}
-  .main-content {padding-bottom:calc(86px + env(safe-area-inset-bottom))}
+  .main-content {padding-bottom:calc(156px + env(safe-area-inset-bottom))}
   .research-home{padding:14px}
   .research-grid{grid-template-columns:1fr}
   .research-card:nth-child(n+3){display:none}
@@ -1966,6 +1966,9 @@ table.data-table tbody tr:hover {
 .book-facts dt { color: var(--text-muted); font-size: 12px; line-height: 1.4; }
 .book-facts dd { font-variant-numeric: tabular-nums; font-weight: 650; line-height: 1.45; }
 .book-card p { color: var(--text-secondary); font-size: 13.5px; line-height: 1.7; margin-top: 8px; }
+.book-more { margin-top: 8px; }
+.book-more summary { cursor: pointer; color: var(--accent); font-size: 13px; line-height: 1.5; min-height: 32px; }
+.book-more p { margin-top: 6px; }
 .book-card strong { color: var(--text-primary); font-weight: 700; }
 .book-note-line { color: var(--text-secondary); margin: 8px 0; }
 .book-trades { margin-bottom: 14px; }

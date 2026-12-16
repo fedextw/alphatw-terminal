@@ -65,8 +65,8 @@ function applyIntradayBook(book, quoteByCode, taiex, now = new Date()) {
   }
   next.pricedAt = `${t.stamp} (台灣時間)`;
   next.priceNote = t.hour * 60 + t.minute <= 13 * 60 + 30
-    ? "。盤中估價，買賣仍等收盤才記。"
-    : "。收盤後估價，正式收盤檔更新後以檔案為準。";
+    ? "盤中估價，買賣仍等收盤才記。"
+    : "收盤後估價，正式收盤檔更新後以檔案為準。";
   const hourly = (next.hourlyNav || []).filter((row) => String(row.time || "").startsWith(t.date));
   const point = {
     time: t.hourKey,

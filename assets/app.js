@@ -6445,6 +6445,35 @@ function bookPeakText(book) {
   return drop < 0.005 ? "目前就是最高值" : `離最高值（${fmtInt(peak)}）回落 ${drop.toFixed(1)}%`;
 }
 
+function bookPointIndex(point, book) {
+  if (!point) return { index: null, taiexIndex: null };
+  const index = point.index != null ? Number(point.index) : (book.startCash ? Number(point.equity) / book.startCash * 100 : null);
+  const taiexIndex = point.taiexIndex != null ? Number(point.taiexIndex) : (book.taiexBase && point.taiex ? Number(point.taiex) / book.taiexBase * 100 : null);
+  return { index, taiexIndex };
+}
+function bookLegendText(book) {
+  const daily = (book.navHistory || []).filter((row) => row && row.date).at(-1);
+  const hourly = (book.hourlyNav || []).filter((row) => row && row.time && Number(row.equity) > 0).at(-1);
+  const parts = ["加權指數　都從 100 起算"];
+  if ((book.navHistory || []).length < 2) parts.push("目前只有第 1 個收盤日，第 2 個收盤日起才連得成線");
+  if (daily) {
+    const shown = bookPointIndex(daily, book);
+    const day = String(daily.date).slice(5).replace("-", "/");
+    if (shown.index != null && shown.taiexIndex != null) {
+      parts.push(`收盤 ${day}：組合 ${fmtNum(shown.index, 2)}、指數 ${fmtNum(shown.taiexIndex, 2)}`);
+    }
+  }
+  if (hourly) {
+    const shown = bookPointIndex(hourly, book);
+    const when = String(hourly.time).slice(5).replace("-", "/");
+    if (shown.index != null && shown.taiexIndex != null) {
+      const lead = shown.index >= shown.taiexIndex ? "領先" : "落後";
+      parts.push(`最近一小時 ${when}：組合 ${fmtNum(shown.index, 2)}、指數 ${fmtNum(shown.taiexIndex, 2)}，組合${lead}指數 ${fmtNum(Math.abs(shown.index - shown.taiexIndex), 2)} 點`);
+    }
+  }
+  if (book.pricedAt) parts.push(`上方總值的時間是 ${book.pricedAt}`);
+  return parts.join("。");
+}
 function bookHourRows(book) {
   const rows = (book.hourlyNav || []).filter((row) => row && row.time && Number(row.equity) > 0);
   if (!rows.length) return "";
@@ -6478,10 +6507,13 @@ function aiTeamHtml(book) {
       </dl>
       ${bookRiskLine(item)}
       <p class="book-dates" data-book-dates="${escapeHtml(item.code)}" hidden></p>
-      <p><strong>買進原因</strong>　${escapeHtml(item.reason || "")}</p>
-      <p><strong>目標價怎麼算</strong>　${escapeHtml(item.targetNote || "")}</p>
-      <p><strong>停損價怎麼算</strong>　${escapeHtml(item.stopNote || "")}</p>
-      <p><strong>預計持有</strong>　${escapeHtml(item.holdPlan || "")}</p>
+      <details class="book-more">
+        <summary>買賣說明</summary>
+        <p><strong>買進原因</strong>　${escapeHtml(item.reason || "")}</p>
+        <p><strong>目標價怎麼算</strong>　${escapeHtml(item.targetNote || "")}</p>
+        <p><strong>停損價怎麼算</strong>　${escapeHtml(item.stopNote || "")}</p>
+        <p><strong>預計持有</strong>　${escapeHtml(item.holdPlan || "")}</p>
+      </details>
     </article>`).join("") || `<p class="text-muted">目前沒有持股。</p>`;
   const trades = (book.trades || []).map((item) => `
     <tr>
@@ -6496,7 +6528,6 @@ function aiTeamHtml(book) {
     </tr>`).join("");
   const skips = (book.skipSummary || []).slice(0, 8).map((item) => `<li>${escapeHtml(item.reason)}　${fmtInt(item.count)} 檔</li>`).join("");
   const examples = (book.skipExamples || []).map((item) => `<li><span class="mono">${item.code}</span> ${escapeHtml(item.name)}：${escapeHtml(item.reason)}</li>`).join("");
-  const latest = (book.navHistory || []).at(-1) || {};
   return `
     <p class="book-disclaimer">${escapeHtml(book.disclaimer || "這是模擬。沒有連接任何券商，也不會真的下單。")}</p>
     <div class="book-kpis">
@@ -6507,11 +6538,11 @@ function aiTeamHtml(book) {
       <div class="book-kpi"><span>現金</span><strong>${fmtInt(book.cash)}</strong></div>
       <div class="book-kpi"><span>實驗進度</span><strong class="book-day">${escapeHtml(book.dayLabel || "")}</strong></div>
     </div>
-    <p class="book-priced">${escapeHtml(book.pricedAt ? `最後估價 ${book.pricedAt}` : "估價時間還沒有")}${escapeHtml(book.priceNote || "")}</p>
+    <p class="book-priced">${escapeHtml(book.pricedAt ? `最後估價 ${book.pricedAt}` : "估價時間還沒有")}${book.priceNote ? `。${escapeHtml(String(book.priceNote).replace(/^[。．\s]+/, ""))}` : ""}</p>
     ${bookHourRows(book)}
     <section class="card book-chart-card" aria-label="淨值走勢">
       ${bookChart(book.navHistory)}
-      <p class="book-legend"><i class="book-swatch book-swatch-port"></i>組合　<i class="book-swatch book-swatch-index"></i>加權指數　都從 100 起算${latest.index != null ? `，目前組合 ${fmtNum(latest.index, 2)}、指數 ${fmtNum(latest.taiexIndex, 2)}` : ""}${(book.navHistory || []).length < 2 ? "。目前只有第 1 個收盤日，第 2 個收盤日起才連得成線" : (latest.index != null && latest.taiexIndex != null ? `，組合${latest.index >= latest.taiexIndex ? "領先" : "落後"}指數 ${fmtNum(Math.abs(latest.index - latest.taiexIndex), 2)} 點` : "")}</p>
+      <p class="book-legend"><i class="book-swatch book-swatch-port"></i>組合　<i class="book-swatch book-swatch-index"></i>${escapeHtml(bookLegendText(book))}</p>
     </section>
     <p class="book-peak">${escapeHtml(bookPeakText(book))}</p>
     ${(book.notes || []).map((note) => `<p class="book-note-line">${escapeHtml(note)}</p>`).join("")}
@@ -6622,13 +6653,15 @@ async function refreshBookPrices(book) {
   }
   const stamp = taipeiStamp();
   book.pricedAt = `${stamp} (台灣時間)`;
-  book.priceNote = data.isMarketOpen ? "。盤中估價，買賣仍等收盤才記。" : "。收盤時段改看最新報價，正式收盤檔更新後以檔案為準。";
-  const hour = `${stamp.slice(0, 13)}:00`;
-  const rows = (book.hourlyNav || []).slice();
-  const found = rows.find((row) => row.time === hour);
-  if (found) found.equity = book.equity;
-  else rows.push({ time: hour, equity: book.equity, cash: book.cash, marketValue: book.marketValue });
-  book.hourlyNav = rows.filter((row) => String(row.time || "").startsWith(stamp.slice(0, 10)));
+  book.priceNote = data.isMarketOpen ? "盤中估價，買賣仍等收盤才記。" : "收盤後沿用最後報價，正式收盤檔更新後以檔案為準。";
+  if (data.isMarketOpen) {
+    const hour = `${stamp.slice(0, 13)}:00`;
+    const rows = (book.hourlyNav || []).slice();
+    const found = rows.find((row) => row.time === hour);
+    if (found) found.equity = book.equity;
+    else rows.push({ time: hour, equity: book.equity, cash: book.cash, marketValue: book.marketValue });
+    book.hourlyNav = rows.filter((row) => String(row.time || "").startsWith(stamp.slice(0, 10)));
+  }
   return book;
 }
 async function renderAiTeam() {
