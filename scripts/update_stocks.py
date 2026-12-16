@@ -865,9 +865,10 @@ def score_security(item, sox_pct):
     pe = item["pe"]
     pb = item["pb"]
     div_yield = item["yield"]
-    rev_yoy = item["revYoY"]
-    cum_yoy = item["cumRevYoY"]
-    rev_mom = item["revMoM"]
+    rev_yoy = item.get("revYoY", 0.0) or 0.0
+    # 盤中從快取補回的股票有時沒有這兩欄。缺了就當 0，不能讓整次更新中止。
+    cum_yoy = item.get("cumRevYoY", 0.0) or 0.0
+    rev_mom = item.get("revMoM", 0.0) or 0.0
     sector = item["sector"]
 
     vg = 50.0
@@ -1853,7 +1854,7 @@ def main():
             flush=True,
         )
         taiex = prev_taiex
-        used_cache["taiexCandles"] = True
+        # 沿用的是已經發布、比較新的那串日K，不是抓取失敗。不要把它記成「改用快取」而讓來源顯示失敗。
     if not us_leaders and (prev_summary.get("usSupplyChain") or {}).get("usLeaders"):
         us_leaders = prev_summary["usSupplyChain"]["usLeaders"]
         usd_twd = prev_summary["usSupplyChain"].get("usdTwd", usd_twd)
@@ -2216,8 +2217,22 @@ def main():
     if mis_date_roc:
         trade_date_roc = mis_date_roc
 
+    # 盤中同步若已把今天的 K 棒補上，這串日K就是有效的，不要再標成快取失敗。
+    last_candle = str(((taiex.get("candles") or [{}])[-1]).get("time") or "")
+    today_iso = datetime.now(TW_TZ).date().isoformat()
+    if len(taiex.get("candles") or []) >= 60 and last_candle >= today_iso:
+        used_cache.pop("taiexCandles", None)
+
     # Do not write any market files or advance timestamps on stale/undated input.
-    check_market_publication(trade_date_roc, prev_summary, datetime.now(TW_TZ).date())
+    try:
+        check_market_publication(trade_date_roc, prev_summary, datetime.now(TW_TZ).date())
+    except ValueError as exc:
+        old = market_trade_date((prev_summary.get("dataHealth") or {}).get("tradeDate") or prev_summary.get("tradeDateRoc"))
+        new = market_trade_date(trade_date_roc)
+        if old and new and new < old:
+            print(f"[SKIP] 這次行情日 {new} 比已發布的 {old} 舊，不覆蓋。", flush=True)
+            return
+        raise
 
     normal_stocks = [s for s in all_stocks if s["market"] != "ETF"]
     etf_stocks = [s for s in all_stocks if s["market"] == "ETF"]

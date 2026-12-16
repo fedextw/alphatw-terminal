@@ -37,5 +37,21 @@
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]
     }
-  ]
+  ],
+  "schedules": {
+    "intraday-book": {
+      "schedule": "5 9-13 * * 1-5",
+      "path": "/api/intraday-tick",
+      "requestMethod": "GET",
+      "timezone": "Asia/Taipei",
+      "jitter": 15
+    },
+    "after-close-book": {
+      "schedule": "40 13 * * 1-5",
+      "path": "/api/intraday-tick",
+      "requestMethod": "GET",
+      "timezone": "Asia/Taipei",
+      "jitter": 15
+    }
+  }
 }
