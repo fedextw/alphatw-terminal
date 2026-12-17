@@ -1,10 +1,11 @@
 import unittest
 
 from scripts.market_publication import quote_update_error
-from scripts.mops_history import single_quarter_metrics
+from scripts.mops_history import apply_statement_snapshots, single_quarter_metrics, statement_gap
 from scripts.screen_filters import evaluate, months_consecutive, quarters_adjacent
 from scripts.screen_history import (
-    empty, fill_institutional, metrics_for, record_fundamentals, record_institutional, record_prices, record_revenue,
+    empty, fill_fundamentals, fill_institutional, metrics_for, record_fundamentals, record_institutional,
+    record_prices, record_revenue,
 )
 
 
@@ -120,6 +121,30 @@ class ScreenFilterTests(unittest.TestCase):
         self.assertEqual(filled, 1)
         self.assertEqual(data["foreignNet"]["2330"], [5])
         self.assertEqual(data["trustNet"]["6488"], [4])
+
+    def test_new_quarter_is_stored_as_single_quarter_without_replacing_old_numbers(self):
+        data = empty()
+        record_fundamentals(data, "2026Q1", [{"code": "2330", "eps": 1, "grossMargin": 40, "roe": 5}])
+        record_fundamentals(data, "2026Q2", [
+            {"code": "2330", "eps": 9, "grossMargin": None, "roe": None},
+            {"code": "3105", "eps": None, "grossMargin": None, "roe": None},
+        ])
+        self.assertTrue(statement_gap(data, "2026Q3"))
+        company = {"eps": 1, "rev": 100, "gp": 40, "ni": 10, "equity": 200}
+        later = {"eps": 3, "rev": 220, "gp": 88, "ni": 25, "equity": 210}
+        newest = {"eps": 6, "rev": 400, "gp": 160, "ni": 40, "equity": 220}
+        apply_statement_snapshots(data, [
+            ("2026Q1", {"2330": company, "3105": company}),
+            ("2026Q2", {"2330": later, "3105": later}),
+            ("2026Q3", {"2330": newest, "3105": newest}),
+        ])
+        self.assertEqual(data["eps"]["2330"][1], 9)
+        self.assertEqual(data["eps"]["3105"][1], 2)
+        self.assertEqual(data["fundQuarters"][-1], "2026Q3")
+        self.assertEqual(data["eps"]["3105"][-1], 3)
+        self.assertEqual(data["grossMargin"]["2330"][1], 40)
+        self.assertEqual(fill_fundamentals(data, "2026Q2", [{"code": "2330", "eps": 2, "grossMargin": 40, "roe": 1}]), 0)
+        self.assertEqual(data["eps"]["2330"][1], 9)
 
 
 if __name__ == "__main__":

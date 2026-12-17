@@ -96,8 +96,8 @@ module.exports = async function handler(req, res) {
   }
   try {
     const overlay = await readOverlay();
-    const book = (overlay && overlay.book) || readJson("ai_team_book.json");
-    const summary = (overlay && overlay.summary) || readJson("market_summary.json");
+    const book = pickNewerBook(readJson("ai_team_book.json"), overlay && overlay.book);
+    const summary = pickNewerSummary(readJson("market_summary.json"), overlay && overlay.summary);
     if (!book) {
       res.status(500).json({ ok: false, error: "讀不到模擬組合" });
       return;

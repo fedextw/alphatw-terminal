@@ -1,10 +1,12 @@
 import json
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from scripts.ai_team_book import (
     RULES,
+    _skip_report,
     advance,
+    advance_shadow,
     book_problems,
     fair_value,
     fee_on,
@@ -15,6 +17,7 @@ from scripts.ai_team_book import (
     mark_to_market,
     session_closed,
     settle,
+    shadow_problems,
     tax_on,
 )
 from zoneinfo import ZoneInfo
@@ -105,7 +108,8 @@ class FeeTests(unittest.TestCase):
 
     def test_session_uses_the_close_not_the_intraday_print(self):
         day = date(2026, 12, 11)
-        self.assertFalse(session_closed(day, datetime(2026, 12, 11, 14, 30, tzinfo=TAIPEI)))
+        self.assertFalse(session_closed(day, datetime(2026, 12, 11, 14, 29, tzinfo=TAIPEI)))
+        self.assertTrue(session_closed(day, datetime(2026, 12, 11, 14, 30, tzinfo=TAIPEI)))
         self.assertTrue(session_closed(day, datetime(2026, 12, 11, 14, 31, tzinfo=TAIPEI)))
         self.assertTrue(session_closed(day, datetime(2026, 12, 12, 9, 0, tzinfo=TAIPEI)))
 
@@ -203,6 +207,9 @@ class BookRuleTests(unittest.TestCase):
         self.assertEqual(trade["fee"], fee)
         self.assertEqual(trade["tax"], tax)
         self.assertGreater(tax, 0)
+        self.assertEqual(trade["realizedPnl"], gross - fee - tax - target["cost"])
+        self.assertEqual(trade["targetPrice"], target["targetPrice"])
+        self.assertEqual(trade["stopPrice"], target["stopPrice"])
         self.assertNotIn(target["code"], {item["code"] for item in sold["holdings"]})
         self.assertEqual(sold["cash"] + sold["marketValue"], sold["equity"])
         self.assertEqual(book_problems(sold), [])
@@ -227,11 +234,148 @@ class LiveBookTests(unittest.TestCase):
         self.assertGreaterEqual(len(saved["navHistory"]), 1)
         self.assertEqual(saved["navHistory"][0]["index"], round(saved["navHistory"][0]["equity"] / 300000 * 100, 2))
         # 同一個收盤日不再重選，避免下午報價變動把早上的建倉蓋掉。
-        self.assertIs(advance(saved, market, OPEN), saved)
-        fresh = advance(None, market, OPEN)
+        closed_day = date.fromisoformat(saved["lastTradeDate"])
+        held = dict(market, tradeDate=closed_day)
+        same_close = datetime.combine(closed_day, time(15, 0), tzinfo=TAIPEI)
+        self.assertIs(advance(saved, held, same_close), saved)
+        fresh_now = datetime.combine(market["tradeDate"], time(15, 0), tzinfo=TAIPEI)
+        fresh = advance(None, market, fresh_now)
         self.assertEqual(book_problems(fresh), [])
         self.assertGreaterEqual(len(fresh["holdings"]), 6)
         self.assertLessEqual(len(fresh["holdings"]), 10)
+
+
+def shadow_market(pairs, day, taiex=18000, dates=(), closes=()):
+    market = market_of(pairs, day=day, taiex=taiex)
+    market["tradingDates"] = list(dates)
+    market["taiexCloses"] = list(closes) or [taiex] * 20
+    return market
+
+
+def at_close(day):
+    return datetime.combine(day, time(14, 30), tzinfo=TAIPEI)
+
+
+class RecordTests(unittest.TestCase):
+    def test_skip_summary_groups_reasons_that_differ_only_by_numbers(self):
+        rows = [
+            {"passed": False, "code": "A", "name": "甲", "reason": "合理價只比股價高 3.2%，不到 8%", "tradeValue": 2},
+            {"passed": False, "code": "B", "name": "乙", "reason": "合理價只比股價高 -4.0%，不到 8%", "tradeValue": 1},
+            {"passed": False, "code": "C", "name": "丙", "reason": "近 20 日最低收盤 10.5 元，離買價超過 15%，這次不買", "tradeValue": 1},
+            {"passed": False, "code": "D", "name": "丁", "reason": "近 20 日最低收盤 22 元，離買價超過 15%，這次不買", "tradeValue": 1},
+        ]
+        summary, examples = _skip_report(rows, set())
+        reasons = {item["reason"]: item["count"] for item in summary}
+        self.assertEqual(reasons["合理價沒有比股價至少高 8%"], 2)
+        self.assertEqual(reasons["近 20 日最低收盤離買價超過 15%，這次不買"], 2)
+        self.assertEqual(len(summary), 2)
+        self.assertIn("3.2%", examples[0]["reason"])
+
+    def test_profit_score_uses_the_latest_adjacent_quarters(self):
+        metrics = metrics_for(100)
+        metrics["fundQuarters"] = ["2026Q1", "2026Q2", "2026Q3"]
+        metrics["eps"] = [1.0, 1.1, 1.4]
+        metrics["grossMargin"] = [30.0, 31.0, 33.0]
+        metrics["roe"] = [8.0, 8.5, 9.0]
+        row = judge(stock_for("3105", "半導體業", 100), metrics)
+        self.assertTrue(row["passed"])
+        self.assertIn("2026Q2 對 2026Q3", row["reason"])
+        self.assertNotIn("2026Q1 對 2026Q2", row["reason"])
+        metrics["eps"] = [1.0, 1.1, None]
+        metrics["grossMargin"] = [30.0, 31.0, None]
+        fallback = judge(stock_for("3105", "半導體業", 100), metrics)
+        self.assertTrue(fallback["passed"])
+        self.assertIn("2026Q1 對 2026Q2", fallback["reason"])
+        metrics["fundQuarters"] = ["2026Q1", "2026Q3"]
+        metrics["eps"] = [1.0, 1.4]
+        metrics["grossMargin"] = [30.0, 33.0]
+        skipped = judge(stock_for("3105", "半導體業", 100), metrics)
+        self.assertFalse(skipped["passed"])
+        self.assertIn("不是相鄰", skipped["reason"])
+
+
+class ShadowBookTests(unittest.TestCase):
+    def test_shadow_drops_the_eight_percent_gate_and_widens_the_chase_limit(self):
+        cheap = stock_for("LOW", "食品", 100, pe=13.5, pb=1.4, revYoY=5)
+        cheap["yield"] = 5
+        metrics = metrics_for(100, revenue=[5, 6, 7])
+        official = judge(cheap, metrics)
+        shadow = judge(cheap, metrics, profile="shadow")
+        self.assertFalse(official["passed"])
+        self.assertIn("不到 8%", official["reason"])
+        self.assertTrue(shadow["passed"])
+        chased = stock_for("HIGH", "航運", 100)
+        chased_metrics = metrics_for(100)
+        chased_metrics["closes"] = [86] * 70
+        self.assertFalse(judge(chased, chased_metrics)["passed"])
+        self.assertTrue(judge(chased, chased_metrics, profile="shadow")["passed"])
+        chased_metrics["price"] = 112
+        too_high = stock_for("HIGHER", "航運", 112)
+        blocked = judge(too_high, chased_metrics, profile="shadow")
+        self.assertFalse(blocked["passed"])
+        self.assertIn("25%", blocked["reason"])
+
+    def test_other_sector_does_not_share_one_industry_cap(self):
+        pairs = [(stock_for(f"O{i}", "其他", 20 + i, tradeValue=5), metrics_for(20 + i)) for i in range(4)]
+        pairs += [(stock_for(f"Z{i}", f"產業{i}", 20, tradeValue=1), metrics_for(20)) for i in range(4)]
+        day = date(2026, 12, 17)
+        shadow = advance_shadow(None, shadow_market(pairs, day), at_close(day))
+        self.assertEqual(shadow_problems(shadow), [])
+        others = [item for item in shadow["holdings"] if item["sector"] == "其他"]
+        self.assertEqual(len(others), 4)
+        self.assertEqual(len({item["industry"] for item in others}), 4)
+
+    def test_drawdown_exits_everything_until_the_index_reclaims_its_month_average(self):
+        day = date(2026, 12, 17)
+        pairs = eight_names()
+        shadow = advance_shadow(None, shadow_market(pairs, day), at_close(day))
+        self.assertGreaterEqual(len(shadow["holdings"]), 6)
+        self.assertNotIn("shadow", advance(None, market_of(pairs), OPEN))
+        crashed = []
+        for stock, metrics in pairs:
+            price = round(stock["price"] * 0.8, 2)
+            crashed.append((stock_for(stock["code"], stock["sector"], price), metrics_for(price)))
+        day2 = date(2026, 12, 18)
+        flat = advance_shadow(shadow, shadow_market(crashed, day2, taiex=17000, closes=[18000] * 20), at_close(day2))
+        self.assertEqual(flat["holdings"], [])
+        self.assertTrue(flat["sidelined"])
+        self.assertTrue(all("回吐 10%" in item["reason"] for item in flat["trades"] if item["side"] == "賣出"))
+        self.assertTrue(all(item.get("realizedPnl") is not None and item.get("targetPrice") and item.get("stopPrice") for item in flat["trades"] if item["side"] == "賣出"))
+        day3 = date(2026, 12, 21)
+        back = advance_shadow(
+            flat,
+            shadow_market(pairs, day3, taiex=19000, dates=["2026-12-18", "2026-12-21"], closes=[18000] * 20),
+            at_close(day3),
+        )
+        self.assertFalse(back["sidelined"])
+        self.assertGreaterEqual(len(back["holdings"]), 6)
+        self.assertEqual(shadow_problems(back), [])
+
+    def test_review_waits_five_trading_days(self):
+        day = date(2026, 12, 17)
+        pairs = eight_names()
+        shadow = advance_shadow(None, shadow_market(pairs, day), at_close(day))
+        held = shadow["holdings"][0]
+        weak = []
+        for stock, metrics in pairs:
+            price = stock["price"]
+            row_metrics = metrics_for(price)
+            if stock["code"] == held["code"]:
+                price = round(held["stopPrice"] * 1.01, 2)
+                row_metrics = metrics_for(price)
+                row_metrics["closes"] = [price * 1.08] * 70
+                row_metrics["price"] = price
+            weak.append((stock_for(stock["code"], stock["sector"], price), row_metrics))
+        day2 = date(2026, 12, 18)
+        held_still = advance_shadow(shadow, shadow_market(weak, day2, dates=["2026-12-18"]), at_close(day2))
+        self.assertIn(held["code"], {item["code"] for item in held_still["holdings"]})
+        day5 = date(2026, 12, 24)
+        dates = ["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]
+        reviewed = advance_shadow(held_still, shadow_market(weak, day5, dates=dates), at_close(day5))
+        self.assertNotIn(held["code"], {item["code"] for item in reviewed["holdings"]})
+        sold = next(item for item in reviewed["trades"] if item["code"] == held["code"] and item["side"] == "賣出")
+        self.assertIn("定期檢討", sold["reason"])
+        self.assertEqual(shadow_problems(reviewed), [])
 
 
 if __name__ == "__main__":

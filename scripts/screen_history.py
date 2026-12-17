@@ -171,6 +171,46 @@ def record_fundamentals(data, quarter, rows):
     return True
 
 
+def fill_fundamentals(data, quarter, rows):
+    """Fill missing eps, gross margin or ROE for one stored quarter. Does not replace a stored number."""
+    if quarter not in data["fundQuarters"]:
+        return record_fundamentals(data, quarter, rows)
+    index = data["fundQuarters"].index(quarter)
+    width = len(data["fundQuarters"])
+    filled = 0
+    for row in rows:
+        code = str(row.get("code") or "")
+        if not code:
+            continue
+        payload = (row.get("eps"), row.get("grossMargin"), row.get("roe"))
+        wrote = False
+        for key, value in (("eps", payload[0]), ("grossMargin", payload[1]), ("roe", payload[2])):
+            if value is None:
+                continue
+            series = data[key].setdefault(code, [None] * width)
+            if len(series) < width:
+                series.extend([None] * (width - len(series)))
+            if series[index] is None:
+                series[index] = value
+                wrote = True
+        if wrote:
+            filled += 1
+    return filled
+
+
+def fundamental_counts(data):
+    quarters = data.get("fundQuarters") or []
+    if not quarters:
+        return "", 0, 0, 0
+    index = len(quarters) - 1
+
+    def count(key):
+        return sum(1 for series in data.get(key, {}).values() if index < len(series) and series[index] is not None)
+
+    eps = count("eps")
+    return quarters[-1], eps, count("grossMargin"), eps
+
+
 def fill_institutional(data, day, rows):
     """Fill missing foreign/trust prints for one already stored session. Does not replace a stored number."""
     if day not in data["instDates"]:

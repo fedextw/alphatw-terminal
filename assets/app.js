@@ -493,6 +493,10 @@ function openWatchlistEvents() {
 }
 
 function switchView(viewName, updateRoute = true, scroll = true) {
+  if (viewName !== "aiteam" && STATE.aiTeamTimer) {
+    clearInterval(STATE.aiTeamTimer);
+    STATE.aiTeamTimer = null;
+  }
   if (updateRoute) setJournalRoute(viewName);
   STATE.currentView = viewName;
   if (["screener", "portfolio", "builder", "pk"].includes(viewName)) loadAllStocks();
@@ -6515,7 +6519,12 @@ function aiTeamHtml(book) {
         <p><strong>預計持有</strong>　${escapeHtml(item.holdPlan || "")}</p>
       </details>
     </article>`).join("") || `<p class="text-muted">目前沒有持股。</p>`;
-  const trades = (book.trades || []).map((item) => `
+  const trades = (book.trades || []).map((item) => {
+    const sold = item.side === "賣出";
+    const pnl = sold && item.realizedPnl != null ? `<td class="mono ${up(item.realizedPnl)}">${signedMoney(item.realizedPnl)}</td>` : `<td class="mono">—</td>`;
+    const target = sold && item.targetPrice != null ? fmtPrice(item.targetPrice) : "—";
+    const stop = sold && item.stopPrice != null ? fmtPrice(item.stopPrice) : "—";
+    return `
     <tr>
       <td class="left">${escapeHtml(item.date)}</td>
       <td>${escapeHtml(item.side)}</td>
@@ -6524,8 +6533,12 @@ function aiTeamHtml(book) {
       <td class="mono">${fmtInt(item.shares)}</td>
       <td class="mono">${fmtInt(item.fee)}</td>
       <td class="mono">${fmtInt(item.tax)}</td>
+      ${pnl}
+      <td class="mono">${target}</td>
+      <td class="mono">${stop}</td>
       <td class="left book-trade-reason">${escapeHtml(item.reason || "")}</td>
-    </tr>`).join("");
+    </tr>`;
+  }).join("");
   const skips = (book.skipSummary || []).slice(0, 8).map((item) => `<li>${escapeHtml(item.reason)}　${fmtInt(item.count)} 檔</li>`).join("");
   const examples = (book.skipExamples || []).map((item) => `<li><span class="mono">${item.code}</span> ${escapeHtml(item.name)}：${escapeHtml(item.reason)}</li>`).join("");
   return `
@@ -6538,6 +6551,7 @@ function aiTeamHtml(book) {
       <div class="book-kpi"><span>現金</span><strong>${fmtInt(book.cash)}</strong></div>
       <div class="book-kpi"><span>實驗進度</span><strong class="book-day">${escapeHtml(book.dayLabel || "")}</strong></div>
     </div>
+    ${shadowCompareLine(book)}
     <p class="book-priced">${escapeHtml(book.pricedAt ? `最後估價 ${book.pricedAt}` : "估價時間還沒有")}${book.priceNote ? `。${escapeHtml(String(book.priceNote).replace(/^[。．\s]+/, ""))}` : ""}</p>
     ${bookHourRows(book)}
     <section class="card book-chart-card" aria-label="淨值走勢">
@@ -6552,9 +6566,9 @@ function aiTeamHtml(book) {
     <div class="table-wrap book-trades">
       <table class="data-table">
         <thead><tr>
-          <th class="left">日期</th><th>買賣</th><th class="left">股票</th><th>價格</th><th>股數</th><th>手續費</th><th>證交稅</th><th class="left">原因</th>
+          <th class="left">日期</th><th>買賣</th><th class="left">股票</th><th>價格</th><th>股數</th><th>手續費</th><th>證交稅</th><th>已實現損益</th><th>原目標價</th><th>原停損價</th><th class="left">原因</th>
         </tr></thead>
-        <tbody>${trades || `<tr><td class="left" colspan="8">還沒有成交</td></tr>`}</tbody>
+        <tbody>${trades || `<tr><td class="left" colspan="11">還沒有成交</td></tr>`}</tbody>
       </table>
     </div>
     <details class="home-fold book-rules">
@@ -6600,6 +6614,57 @@ async function fillBookDates(book) {
   }
 }
 
+function shadowCompareLine(book) {
+  const shadow = book.shadow;
+  if (!shadow || !shadow.asOf) {
+    return `<p class="book-shadow">影子帳本從 2026-12-17 以 30 萬元起算，今天收盤後才開始記。正式帳本的買賣規則沒有改。</p>`;
+  }
+  const day = (value) => String(value || "").slice(5).replace("-", "/");
+  const line = `影子 ${fmtSignedPct(shadow.returnPct)}（${day(shadow.startDate)} 起）　正式 ${fmtSignedPct(book.returnPct)}（${day(book.startDate)} 起）　加權 ${fmtSignedPct(shadow.taiexReturnPct)}（與影子同一天起算）`;
+  const holdings = shadow.holdings || [];
+  const body = holdings.length
+    ? holdings.map((item) => `<tr><td class="left"><span class="mono">${item.code}</span> ${escapeHtml(item.name)}</td><td class="${chgClass(item.pnl)}">${signedMoney(item.pnl)}</td><td class="mono">${fmtPrice(item.targetPrice)}</td><td class="mono">${fmtPrice(item.stopPrice)}</td></tr>`).join("")
+    : `<tr><td class="left" colspan="4">${shadow.sidelined ? "已全部出場，等加權指數站回月線再買。" : "目前沒有持股。"}</td></tr>`;
+  return `<details class="book-shadow">
+    <summary>${escapeHtml(line)}</summary>
+    <p class="book-shadow-note">${escapeHtml(shadow.rulesNote || "影子帳本用另一套選股，不影響正式帳本。")}</p>
+    <table class="data-table book-hourly"><thead><tr><th class="left">影子持股</th><th>損益</th><th>目標</th><th>停損</th></tr></thead><tbody>${body}</tbody></table>
+  </details>`;
+}
+function taipeiClock(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Taipei", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type) => parts.find((part) => part.type === type).value;
+  return { weekday: get("weekday"), hour: Number(get("hour")), minute: Number(get("minute")) };
+}
+function aiTeamSessionOpen(now = new Date()) {
+  const clock = taipeiClock(now);
+  if (clock.weekday === "Sat" || clock.weekday === "Sun") return false;
+  const minute = clock.hour * 60 + clock.minute;
+  return minute >= 9 * 60 && minute <= 13 * 60 + 30;
+}
+function armAiTeamRefresh() {
+  if (STATE.aiTeamTimer) clearInterval(STATE.aiTeamTimer);
+  STATE.aiTeamTimer = setInterval(() => {
+    if (STATE.currentView !== "aiteam") {
+      clearInterval(STATE.aiTeamTimer);
+      STATE.aiTeamTimer = null;
+      return;
+    }
+    if (!aiTeamSessionOpen()) return;
+    renderAiTeam();
+  }, 60000);
+}
+function paintAiTeam(root, book) {
+  const top = window.scrollY;
+  const opened = Boolean(root.querySelector(".book-shadow[open], .book-shadow") && root.querySelector(".book-shadow")?.open);
+  root.innerHTML = aiTeamHtml(book);
+  const again = root.querySelector(".book-shadow");
+  if (opened && again) again.open = true;
+  if (top) window.scrollTo({ top, behavior: "instant" });
+  fillBookDates(book);
+}
 function bookRoundMoney(shares, price) {
   return Math.round(Number(shares) * Number(price));
 }
@@ -6673,13 +6738,12 @@ async function renderAiTeam() {
     if (!response.ok) throw new Error("讀不到模擬組合");
     const book = await response.json();
     STATE.aiBook = book;
-    root.innerHTML = aiTeamHtml(book);
-    fillBookDates(book);   // DATES_1213
+    paintAiTeam(root, book);
     const live = await refreshBookPrices(book);
     if (token !== STATE.bookRefresh) return;
     STATE.aiBook = live;
-    root.innerHTML = aiTeamHtml(live);
-    fillBookDates(live);
+    paintAiTeam(root, live);
+    if (STATE.currentView === "aiteam") armAiTeamRefresh();
   } catch (err) {
     root.innerHTML = `<p class="text-muted">模擬組合還沒有資料。</p>`;
   }

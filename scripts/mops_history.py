@@ -8,6 +8,11 @@ quarter's ending parent equity. Missing inputs stay missing.
 """
 import re
 from datetime import date
+
+try:
+    from .screen_history import fill_fundamentals, record_fundamentals
+except ImportError:
+    from screen_history import fill_fundamentals, record_fundamentals
 from html.parser import HTMLParser
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -208,11 +213,11 @@ def fetch_revenue_month(roc_year, month, market):
     return parse_revenue_html(raw)
 
 
-def fetch_statement(page, roc_year, season, market):
+def fetch_statement(page, roc_year, season, market, timeout=50):
     raw = _get(STATEMENT_URL.format(page=page), {
         "encodeURIComponent": "1", "step": "1", "firstin": "1", "off": "1", "isQuery": "Y",
         "TYPEK": market, "year": str(int(roc_year)), "season": str(int(season)),
-    }, timeout=50)
+    }, timeout=timeout)
     parser = _Rows()
     parser.feed(raw.decode("utf-8", "replace"))
     return statement_snapshot(parser.rows, "income" if page == "t163sb04" else "balance")
@@ -253,6 +258,80 @@ def fetch_tpex_institutional(day):
             "trustNetLots": int(round((trust or 0) / 1000.0)),
         })
     return rows
+
+
+def statement_gap(history, quarter, missing_ratio=0.15):
+    """True when this quarter is absent or too many names that reported before are still empty."""
+    quarters = history.get("fundQuarters") or []
+    if quarter not in quarters:
+        return True
+    index = quarters.index(quarter)
+    tracked = 0
+    missing = 0
+    for series in (history.get("eps") or {}).values():
+        if not any(value is not None for value in series[:index]):
+            continue
+        tracked += 1
+        if index >= len(series) or series[index] is None:
+            missing += 1
+    if tracked == 0:
+        return True
+    return missing / tracked >= missing_ratio
+
+
+def apply_statement_snapshots(history, snapshots):
+    """Convert cumulative statements to single quarters and fill the history.
+
+    Existing numbers are kept. Empty cells and a missing newer quarter are written.
+    Snapshots must be contiguous from Q1; a gap would subtract the wrong season.
+    """
+    quarters, derived = single_quarter_metrics(snapshots)
+    for index, quarter in enumerate(quarters):
+        rows = []
+        for code, triples in derived.items():
+            eps, margin, roe = triples[index]
+            if eps is None and margin is None and roe is None:
+                continue
+            rows.append({"code": code, "eps": eps, "grossMargin": margin, "roe": roe})
+        if quarter in (history.get("fundQuarters") or []):
+            fill_fundamentals(history, quarter, rows)
+        else:
+            record_fundamentals(history, quarter, rows)
+    return quarters
+
+
+def sync_statement_history(history, day):
+    """Pull the latest official season and store single-quarter figures."""
+    target = expected_statement_quarter(day)
+    year = int(target[:4])
+    season = int(target[-1])
+    wanted = [f"{year}Q{q}" for q in range(1, season + 1)]
+    if not any(statement_gap(history, quarter) for quarter in wanted):
+        return target
+    snapshots = []
+    roc_year = year - 1911
+    for quarter_no in range(1, season + 1):
+        income, balance = {}, {}
+        for market in ("sii", "otc"):
+            for page, sink in (("t163sb04", income), ("t163sb05", balance)):
+                for attempt in range(2):
+                    try:
+                        sink.update(fetch_statement(page, roc_year, quarter_no, market, timeout=20))
+                        break
+                    except OSError as exc:
+                        print(f"[statement] {year}Q{quarter_no} {market} {page} {type(exc).__name__}", flush=True)
+        merged = merge_snapshot(income, balance)
+        eps_count = sum(1 for item in merged.values() if item.get("eps") is not None)
+        quarter = f"{year}Q{quarter_no}"
+        print(f"[statement] {quarter} eps={eps_count}", flush=True)
+        if eps_count < 800:
+            print(f"[statement] stop at {quarter}; later seasons would not be single-quarter", flush=True)
+            break
+        snapshots.append((quarter, merged))
+    if snapshots:
+        apply_statement_snapshots(history, snapshots)
+    stored = history.get("fundQuarters") or []
+    return stored[-1] if stored else ""
 
 
 def recent_revenue_months(end, count=15):

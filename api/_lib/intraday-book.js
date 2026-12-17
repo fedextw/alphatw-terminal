@@ -139,16 +139,75 @@ function stampKey(value) {
   return String(value || "").slice(0, 16);
 }
 
+function bookAsOf(book) {
+  if (!book) return "";
+  return String(book.asOf || book.lastTradeDate || "").slice(0, 10);
+}
+
+function summaryAsOf(summary) {
+  if (!summary) return "";
+  const health = summary.dataHealth || {};
+  const trade = health.tradeDate || summary.tradeDate || "";
+  if (trade) return String(trade).slice(0, 10);
+  const candles = (summary.taiex && summary.taiex.candles) || [];
+  const last = candles[candles.length - 1];
+  return last && last.time ? String(last.time).slice(0, 10) : "";
+}
+
+function chooseNewer(fileItem, overlayItem, fileDate, overlayDate, fileStamp, overlayStamp) {
+  if (!overlayItem) return fileItem;
+  if (!fileItem) return overlayItem;
+  if (fileDate && overlayDate && fileDate !== overlayDate) {
+    return overlayDate > fileDate ? overlayItem : fileItem;
+  }
+  if (fileDate && !overlayDate) return fileItem;
+  if (overlayDate && !fileDate) return overlayItem;
+  if (!overlayStamp) return fileItem;
+  if (!fileStamp) return overlayItem;
+  return overlayStamp >= fileStamp ? overlayItem : fileItem;
+}
+
+function mergeHourlyNav(primary, secondary) {
+  if (!primary) return secondary;
+  if (!secondary) return primary;
+  const byTime = new Map();
+  for (const row of secondary.hourlyNav || []) {
+    if (row && row.time) byTime.set(String(row.time), row);
+  }
+  for (const row of primary.hourlyNav || []) {
+    if (row && row.time) byTime.set(String(row.time), row);
+  }
+  const hourly = [...byTime.values()].sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const next = JSON.parse(JSON.stringify(primary));
+  next.hourlyNav = hourly;
+  return next;
+}
+
 function pickNewerBook(fileBook, overlayBook) {
-  if (!overlayBook || !overlayBook.pricedAt) return fileBook;
-  if (!fileBook || !fileBook.pricedAt) return overlayBook;
-  return stampKey(overlayBook.pricedAt) >= stampKey(fileBook.pricedAt) ? overlayBook : fileBook;
+  const winner = chooseNewer(
+    fileBook,
+    overlayBook,
+    bookAsOf(fileBook),
+    bookAsOf(overlayBook),
+    stampKey(fileBook && fileBook.pricedAt),
+    stampKey(overlayBook && overlayBook.pricedAt),
+  );
+  if (!winner) return winner;
+  const other = winner === overlayBook ? fileBook : overlayBook;
+  // 帳本日期不同代表兩套持股。只合併同一天帳本的小時點，避免舊組合的估價混進新帳本。
+  if (!other || bookAsOf(winner) !== bookAsOf(other)) return winner;
+  return mergeHourlyNav(winner, other);
 }
 
 function pickNewerSummary(fileSummary, overlaySummary) {
-  if (!overlaySummary || !overlaySummary.updatedAt) return fileSummary;
-  if (!fileSummary || !fileSummary.updatedAt) return overlaySummary;
-  return stampKey(overlaySummary.updatedAt) >= stampKey(fileSummary.updatedAt) ? overlaySummary : fileSummary;
+  return chooseNewer(
+    fileSummary,
+    overlaySummary,
+    summaryAsOf(fileSummary),
+    summaryAsOf(overlaySummary),
+    stampKey(fileSummary && fileSummary.updatedAt),
+    stampKey(overlaySummary && overlaySummary.updatedAt),
+  );
 }
 
 module.exports = {

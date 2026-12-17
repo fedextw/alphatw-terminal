@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 from collections import defaultdict
 from copy import deepcopy
@@ -57,6 +58,20 @@ STOP_GAP = 0.08
 MAX_LOSS = 0.15
 REPLACE_GAP = 8
 WEEKLY_REPLACEMENTS = 2
+SHADOW_START = date(2026, 12, 17)
+SHADOW_CHASE = 1.25
+SHADOW_DRAWDOWN = 0.10
+SHADOW_REVIEW_GAP = 5
+SHADOW_MAX_PER_INDUSTRY = 3
+SHADOW_WEIGHTS = {"六十日": 0.30, "高點": 0.25, "營收": 0.15, "獲利": 0.15, "籌碼": 0.15}
+SHADOW_NOTE = (
+    "影子帳本從 2026-12-17 以 30 萬元另記，不改正式帳本，也不會真的下單。"
+    "拿掉合理價至少要高 8% 的門檻，收盤高於月線 25% 以內才買。"
+    "分數以 60 日漲幅、以及接近目前收盤歷史的最高價為主，再看月營收年增、獲利品質、法人籌碼。"
+    "同一產業最多 3 檔；標成「其他」的股票不視為同一產業。"
+    "組合從高點回吐 10% 就全部賣出，等加權指數站回月線再買。"
+    "檢討至少隔 5 個交易日。每筆都記原因、目標價、停損價。"
+)
 WEIGHTS = {"營收": 0.25, "獲利": 0.25, "估值": 0.20, "趨勢": 0.15, "籌碼": 0.10, "流動性": 0.05}
 HOLD_PLAN = "到目標價或停損價就賣。每個新的一週檢討一次，條件變差，或分數落後其他候選 8 分以上才換，一週最多換 2 檔。沒有賣出的話，最長抱到 2027-06-11。"
 RULES = (
@@ -71,7 +86,7 @@ RULES = (
     "綜合評分滿分 100。營收占 25%：看最近三個月年增率的中位數，0% 給 55 分、20% 給 100 分，中間按比例；中位數超過 80% 改給 70 分，避免基期太低。獲利占 25%：盈餘、毛利率、股東權益報酬率近兩季都沒變差給 100；沒有報酬率資料給 85；報酬率變差給 70；盈餘或毛利率有一項變差給 45。估值占 20%：合理價比股價高 8% 給 60 分、高 20% 給 100 分；本益比超過 25 倍扣 10 分，本益比在 8 到 18 倍加 5 分。趨勢占 15%：依上面的 100、70、55、45 給分；股價比月線高 8% 以上時，趨勢分再降到 80 以下；收盤落在近 20 日區間最上緣則最高 75。籌碼占 10%：外資或投信連續 3 日買超給 100，只有當天法人合計買超給 70，否則 40。流動性占 5%：近 20 日均量 3000 張以上 100、1000 張以上 80、其餘 60。若同一檔也在潛力股或優質好股名單，各加 2 分，總分不超過 100。這 2 分不是入場條件。",
     "分散：目標 8 檔，最少 6 檔、最多 10 檔。單檔市值不超過總值 20%，同一產業不超過 40%，現金至少留總值的 10%。可以買零股。以這個預算買不起 1 股的，不買。合格股票不夠 6 檔時，不為了湊數放寬條件。",
     "費用：買和賣的手續費都是成交金額的 0.1425%，四捨五入到 1 元，不打折，也不另收 20 元最低手續費。賣出再收證券交易稅 0.3%，同樣四捨五入到 1 元。成交金額也四捨五入到 1 元。",
-    "賣出：收盤價觸及或超過目標價就賣；收盤價跌到停損價或更低就賣。每個新的一週再檢查一次。硬性條件不再符合的，當週賣出。分數還在，但已經落後其他合格股票 8 分以上的，一週最多再換 2 檔。當天剛賣出的股票，同一天不再買回。持股若少於 6 檔，當天就補回，不必等到下週。同一天的收盤只處理一次。台北時間 14:30 以前不交易，避免用到盤中價。",
+    "賣出：收盤價觸及或超過目標價就賣；收盤價跌到停損價或更低就賣。每個新的一週再檢查一次。硬性條件不再符合的，當週賣出。分數還在，但已經落後其他合格股票 8 分以上的，一週最多再換 2 檔。當天剛賣出的股票，同一天不再買回。持股若少於 6 檔，當天就補回，不必等到下週。同一天的收盤只處理一次。台北時間 14:30 起才依收盤價交易，14:30 以前不交易，避免用到盤中價。",
     "總值＝現金＋持股市值。走勢把總值和加權指數都從 100 起算。加權指數用網站同一份收盤資料；某天沒有指數時，沿用前一個已記錄的點，不另編。",
 )
 
@@ -179,7 +194,7 @@ def day_number(as_of):
 
 
 def session_closed(trade_date, now):
-    """14:30 以前的快照可能仍是盤中價，不拿來成交。"""
+    """14:30 以前的快照可能仍是盤中價，不拿來成交。14:30 整起算收盤。"""
     if not isinstance(now, datetime):
         return False
     local = now.astimezone(TAIPEI)
@@ -187,7 +202,7 @@ def session_closed(trade_date, now):
         return True
     if trade_date > local.date():
         return False
-    return (local.hour, local.minute) > (14, 30)
+    return (local.hour, local.minute) >= (14, 30)
 
 
 def fair_value(price, pe, pb, yield_pct, rev_yoy):
@@ -254,19 +269,42 @@ def _revenue_gate(metrics):
 
 
 def _profit_gate(metrics):
-    quarters = list(metrics.get("fundQuarters") or [])
+    """Compare the newest adjacent quarters that both have EPS and gross margin.
+
+    A newer empty slot is not the quarter to score. Cumulative figures are not
+    compared here; callers store single-quarter numbers.
+    """
+    quarters = [str(item) for item in (metrics.get("fundQuarters") or [])]
     eps = list(metrics.get("eps") or [])
     margin = list(metrics.get("grossMargin") or [])
     roe = list(metrics.get("roe") or [])
-    if len(quarters) < 2 or len(eps) < 2 or len(margin) < 2:
+    width = min(len(quarters), len(eps), len(margin))
+    if width < 2:
         return None, "獲利季度不足，沒有相鄰兩季的每股盈餘和毛利率"
-    if not quarters_adjacent(quarters[-2], quarters[-1]):
-        return None, "最近兩季的財報不是相鄰季度"
-    if eps[-1] is None or eps[-2] is None or margin[-1] is None or margin[-2] is None:
+    chosen = None
+    for index in range(width - 1, 0, -1):
+        if None in (eps[index], eps[index - 1], margin[index], margin[index - 1]):
+            continue
+        if not quarters_adjacent(quarters[index - 1], quarters[index]):
+            continue
+        chosen = index
+        break
+    if chosen is None:
+        if not quarters_adjacent(quarters[-2], quarters[-1]):
+            return None, "最近兩季的財報不是相鄰季度"
         return None, "最近兩季的每股盈餘或毛利率缺資料"
-    if eps[-1] <= 0:
+    if eps[chosen] <= 0:
         return None, "最新一季每股盈餘不是正數"
-    return {"eps": eps[-2:], "margin": margin[-2:], "roe": roe, "quarters": quarters[-2:]}, None
+    roe_pair = [
+        roe[chosen - 1] if chosen - 1 < len(roe) else None,
+        roe[chosen] if chosen < len(roe) else None,
+    ]
+    return {
+        "eps": [eps[chosen - 1], eps[chosen]],
+        "margin": [margin[chosen - 1], margin[chosen]],
+        "roe": roe_pair,
+        "quarters": [quarters[chosen - 1], quarters[chosen]],
+    }, None
 
 
 def _score_parts(price, closes, ma20, ma60, ma60_prev, revenue, profit, upside, pe, foreign, trust, inst_today, avg_lots):
@@ -282,14 +320,17 @@ def _score_parts(price, closes, ma20, ma60, ma60_prev, revenue, profit, upside, 
     roe = profit["roe"]
     roe_known = len(roe) >= 2 and roe[-1] is not None and roe[-2] is not None
     roe_up = roe_known and roe[-1] >= roe[-2]
+    quarter_label = ""
+    if profit.get("quarters"):
+        quarter_label = f"{profit['quarters'][0]} 對 {profit['quarters'][1]}，"
     if eps_up and margin_up and roe_up:
-        profit_score, profit_note = 100, "每股盈餘、毛利率、股東權益報酬率近兩季都沒有變差"
+        profit_score, profit_note = 100, f"{quarter_label}每股盈餘、毛利率、股東權益報酬率這兩季都沒有變差"
     elif eps_up and margin_up and not roe_known:
-        profit_score, profit_note = 85, "每股盈餘和毛利率近兩季沒有變差；沒有股東權益報酬率，這項不估"
+        profit_score, profit_note = 85, f"{quarter_label}每股盈餘和毛利率這兩季沒有變差；沒有股東權益報酬率，這項不估"
     elif eps_up and margin_up:
-        profit_score, profit_note = 70, "每股盈餘和毛利率沒有變差，但股東權益報酬率變差"
+        profit_score, profit_note = 70, f"{quarter_label}每股盈餘和毛利率沒有變差，但股東權益報酬率變差"
     else:
-        profit_score, profit_note = 45, "每股盈餘或毛利率有一項變差"
+        profit_score, profit_note = 45, f"{quarter_label}每股盈餘或毛利率有一項變差"
     value_score = 60 + min(40, max(0, upside - MIN_UPSIDE) * 40 / 0.12)
     value_note = f"合理價比股價高 {upside * 100:.1f}%"
     if pe is not None and pe > 25:
@@ -370,7 +411,41 @@ def _stop(price, closes):
     return stop, note + f"對齊最小跳動後是 {fmt_price(stop)} 元。"
 
 
-def judge(stock, metrics, potential=(), quality=()):
+def _shadow_industry(stock):
+    """「其他」是官方的雜項桶，裡面是不同產業，影子帳本不把它們算成同一類。"""
+    sector = (stock.get("sector") or "").strip()
+    if sector in ("", "其他"):
+        return f"未分類:{stock.get('code')}"
+    return sector
+
+
+def _shadow_score_parts(price, closes, revenue, profit, foreign, trust, inst_today, avg_lots):
+    parts, notes = _score_parts(
+        price, closes, price, price, price, revenue, profit, 0.1, None, foreign, trust, inst_today, avg_lots,
+    )
+    base = closes[-61] if len(closes) >= 61 else closes[0]
+    change = (price / base - 1) if base else 0
+    sixty = round(clamp((change + 0.20) / 0.60 * 100), 1)
+    high = max(closes) if closes else price
+    gap = 0 if not high else 1 - (price / high)
+    near = round(clamp((0.25 - gap) / 0.25 * 100), 1)
+    window = len(closes)
+    return {
+        "六十日": sixty,
+        "高點": near,
+        "營收": parts["營收"],
+        "獲利": parts["獲利"],
+        "籌碼": parts["籌碼"],
+    }, {
+        "六十日": f"近 60 個交易日漲幅 {change * 100:.1f}%",
+        "高點": f"收盤距這 {window} 個交易日最高價 {gap * 100:.1f}%。價格歷史還沒滿 52 週，先用這段最高收盤",
+        "營收": notes["營收"],
+        "獲利": notes["獲利"],
+        "籌碼": notes["籌碼"],
+    }
+
+
+def judge(stock, metrics, potential=(), quality=(), profile="official"):
     code = str(stock.get("code") or "")
     name = stock.get("name") or ""
     base = {"code": code, "name": name, "passed": False, "score": None, "tradeValue": number(stock.get("tradeValue")) or 0}
@@ -410,8 +485,10 @@ def judge(stock, metrics, potential=(), quality=()):
         return {**base, "sector": sector, "price": price, "reason": "均線歷史不足"}
     if not (price > ma20 or price > ma60):
         return {**base, "sector": sector, "price": price, "reason": "收盤在月線和季線下方，這次不買"}
-    if price > ma20 * 1.15:
-        return {**base, "sector": sector, "price": price, "reason": "收盤高於月線 15% 以上，不追高"}
+    chase_limit = SHADOW_CHASE if profile == "shadow" else 1.15
+    if price > ma20 * chase_limit:
+        gap_pct = 25 if profile == "shadow" else 15
+        return {**base, "sector": sector, "price": price, "reason": f"收盤高於月線 {gap_pct}% 以上，不追高"}
     pe = number(stock.get("pe"))
     pb = number(stock.get("pb"))
     yield_pct = number(stock.get("yield"))
@@ -422,7 +499,7 @@ def judge(stock, metrics, potential=(), quality=()):
     if fair is None:
         return {**base, "sector": sector, "price": price, "reason": fair_note}
     upside = fair / price - 1
-    if upside < MIN_UPSIDE:
+    if profile != "shadow" and upside < MIN_UPSIDE:
         return {**base, "sector": sector, "price": price, "reason": f"合理價只比股價高 {upside * 100:.1f}%，不到 8%"}
     target = floor_tick(fair)
     if target <= price:
@@ -433,31 +510,43 @@ def judge(stock, metrics, potential=(), quality=()):
     foreign = metrics.get("foreignNet") or []
     trust = metrics.get("trustNet") or []
     inst_today = number(stock.get("instNetLots"))
-    parts, part_notes = _score_parts(
-        price, closes, ma20, ma60, ma60_prev, revenue, profit, upside, pe, foreign, trust, inst_today, avg_lots,
-    )
-    score = sum(parts[key] * WEIGHTS[key] for key in WEIGHTS)
+    if profile == "shadow":
+        parts, part_notes = _shadow_score_parts(
+            price, closes, revenue, profit, foreign, trust, inst_today, avg_lots,
+        )
+        weights = SHADOW_WEIGHTS
+    else:
+        parts, part_notes = _score_parts(
+            price, closes, ma20, ma60, ma60_prev, revenue, profit, upside, pe, foreign, trust, inst_today, avg_lots,
+        )
+        weights = WEIGHTS
+    score = sum(parts[key] * weights[key] for key in weights)
     presets = []
-    if code in potential:
-        presets.append("潛力股")
-        score += 2
-    if code in quality:
-        presets.append("優質好股")
-        score += 2
+    if profile != "shadow":
+        if code in potential:
+            presets.append("潛力股")
+            score += 2
+        if code in quality:
+            presets.append("優質好股")
+            score += 2
     score = round(min(100, score), 1)
-    part_text = "、".join(f"{key} {parts[key]:.0f}" for key in ("營收", "獲利", "估值", "趨勢", "籌碼", "流動性"))
-    preset_text = f"同時出現在{'、'.join(presets)}。" if presets else "不是靠潛力股或優質好股名單才入選。"
-    reason = (
-        f"綜合評分 {score:.1f}（{part_text}）。"
-        f"{part_notes['營收']}。{part_notes['獲利']}。{part_notes['趨勢']}。{part_notes['籌碼']}。"
-        f"{preset_text}"
-    )
+    part_text = "、".join(f"{key} {parts[key]:.0f}" for key in weights)
+    if profile == "shadow":
+        reason = f"影子評分 {score:.1f}（{part_text}）。" + "。".join(part_notes[key] for key in weights) + "。"
+    else:
+        preset_text = f"同時出現在{'、'.join(presets)}。" if presets else "不是靠潛力股或優質好股名單才入選。"
+        reason = (
+            f"綜合評分 {score:.1f}（{part_text}）。"
+            f"{part_notes['營收']}。{part_notes['獲利']}。{part_notes['趨勢']}。{part_notes['籌碼']}。"
+            f"{preset_text}"
+        )
     target_note = f"目標價 {fmt_price(target)} 元就是合理價 {fair:.2f} 元往下對齊跳動單位。{fair_note}。"
     return {
         "passed": True,
         "code": code,
         "name": name,
         "sector": sector,
+        "industry": _shadow_industry(stock) if profile == "shadow" else sector,
         "price": price,
         "score": score,
         "scoreParts": parts,
@@ -547,6 +636,7 @@ def _buy(book, row, shares, day):
         "code": row["code"],
         "name": row["name"],
         "sector": row["sector"],
+        "industry": row.get("industry") or row["sector"],
         "buyDate": day.isoformat(),
         "buyPrice": row["price"],
         "shares": shares,
@@ -569,7 +659,8 @@ def _buy(book, row, shares, day):
 
 def _sell(book, holding, price, day, reason):
     gross, fee, tax = settle(holding["shares"], price, True)
-    book["cash"] += gross - fee - tax
+    proceeds = gross - fee - tax
+    book["cash"] += proceeds
     book["trades"].append({
         "date": day.isoformat(),
         "side": "賣出",
@@ -580,6 +671,9 @@ def _sell(book, holding, price, day, reason):
         "amount": gross,
         "fee": fee,
         "tax": tax,
+        "realizedPnl": proceeds - int(holding.get("cost") or 0),
+        "targetPrice": holding.get("targetPrice"),
+        "stopPrice": holding.get("stopPrice"),
         "reason": reason,
     })
     book["holdings"] = [item for item in book["holdings"] if item["code"] != holding["code"]]
@@ -681,6 +775,16 @@ def _judge_all(market):
     return judged
 
 
+def _skip_bucket(reason):
+    """Group skip lines that only differ by a price or a percent."""
+    text = str(reason or "未通過")
+    if re.match(r"^合理價只比股價高 .+%，不到 8%$", text):
+        return "合理價沒有比股價至少高 8%"
+    if re.match(r"^近 20 日最低收盤 .+元，離買價超過 15%，這次不買$", text):
+        return "近 20 日最低收盤離買價超過 15%，這次不買"
+    return text
+
+
 def _skip_report(judged, chosen_codes):
     counts = defaultdict(int)
     examples = []
@@ -689,7 +793,7 @@ def _skip_report(judged, chosen_codes):
             if row["code"] not in chosen_codes:
                 counts["評分較後面，這次名額不夠"] += 1
             continue
-        reason = row.get("reason") or "未通過"
+        reason = _skip_bucket(row.get("reason"))
         counts[reason] += 1
         if reason not in ("指數股票型基金不買", "不是上市或上櫃普通股") and "成交量" not in reason and "成交金額" not in reason:
             examples.append(row)
@@ -913,6 +1017,12 @@ def load_market(root=ROOT):
         "quality": {item["code"] for item in screen.get("quality") or []},
         "updatedAt": summary.get("updatedAt"),
         "metrics": metrics,
+        "tradingDates": [str(item) for item in (history.get("priceDates") or [])],
+        "taiexCloses": [
+            price for price in (
+                number(candle.get("close")) for candle in ((summary.get("taiex") or {}).get("candles") or [])
+            ) if price and price > 0
+        ],
     }
 
 
@@ -932,6 +1042,309 @@ def save_book(book, path=BOOK_PATH):
     os.replace(name, path)
 
 
+def _sessions_since(dates, start, end):
+    start_s = start if isinstance(start, str) else start.isoformat()
+    end_s = end.isoformat()
+    seen = set()
+    count = 0
+    for item in list(dates) + [end_s]:
+        text = str(item)
+        if text in seen:
+            continue
+        seen.add(text)
+        if start_s < text <= end_s:
+            count += 1
+    return count
+
+
+def _index_above_month(market):
+    closes = [item for item in (market.get("taiexCloses") or []) if item and item > 0]
+    price = number(market.get("taiex"))
+    if price and price > 0 and (not closes or abs(closes[-1] - price) > 0.0001):
+        closes = closes + [price]
+    average = moving_average(closes, 20)
+    if not price or average is None:
+        return False
+    return price > average
+
+
+def _shadow_totals(book, as_of):
+    book["marketValue"] = sum(item["marketValue"] for item in book["holdings"])
+    book["equity"] = book["cash"] + book["marketValue"]
+    book["returnPct"] = round((book["equity"] / book["startCash"] - 1) * 100, 2)
+    base = book.get("taiexBase") or 0
+    book["taiexReturnPct"] = round((book["taiex"] / base - 1) * 100, 2) if base else None
+    book["asOf"] = as_of.isoformat()
+    book["holdings"].sort(key=lambda item: (-(item.get("score") or 0), item["code"]))
+
+
+def _shadow_snapshot(book, as_of, carried):
+    base = book["taiexBase"]
+    point = {
+        "date": as_of.isoformat(),
+        "equity": book["equity"],
+        "cash": book["cash"],
+        "marketValue": book["marketValue"],
+        "index": round(book["equity"] / book["startCash"] * 100, 2),
+        "taiex": book["taiex"],
+        "taiexIndex": round(book["taiex"] / base * 100, 2) if base else None,
+    }
+    if carried:
+        point["taiexCarried"] = True
+    history = [item for item in book["navHistory"] if item["date"] != as_of.isoformat()]
+    history.append(point)
+    book["navHistory"] = history
+
+
+def new_shadow(taiex, day):
+    return {
+        "title": "影子帳本",
+        "disclaimer": "這是另一套模擬。不影響正式帳本，也不會真的下單。",
+        "startDate": day.isoformat(),
+        "startCash": START_CASH,
+        "cash": START_CASH,
+        "marketValue": 0,
+        "equity": START_CASH,
+        "returnPct": 0,
+        "taiexBase": taiex,
+        "taiex": taiex,
+        "taiexReturnPct": 0,
+        "peakEquity": START_CASH,
+        "sidelined": False,
+        "lastTradeDate": None,
+        "lastReviewDate": None,
+        "asOf": None,
+        "holdings": [],
+        "trades": [],
+        "navHistory": [],
+        "rulesNote": SHADOW_NOTE,
+    }
+
+
+def _judge_shadow(market):
+    potential = set(market.get("potential") or [])
+    quality = set(market.get("quality") or [])
+    return [
+        judge(stock, market["metrics"](stock), potential, quality, profile="shadow")
+        for stock in market["stocks"]
+    ]
+
+
+def _shadow_allocation_fits(chosen, holdings, cash):
+    equity = cash + sum(item["marketValue"] for item in holdings)
+    invested = sum(item["marketValue"] for item in holdings)
+    room_total = max(0, (1 - CASH_FLOOR) * equity - invested)
+    if not chosen:
+        return False, 0
+    slot = min(MAX_NAME * equity, room_total / len(chosen))
+    slot = int(Decimal(str(slot)).to_integral_value(rounding=ROUND_FLOOR))
+    if slot <= 0:
+        return False, slot
+    counts = defaultdict(int)
+    for item in list(holdings) + list(chosen):
+        counts[item.get("industry") or item.get("sector")] += 1
+    if any(count > SHADOW_MAX_PER_INDUSTRY for count in counts.values()):
+        return False, slot
+    if any(affordable_shares(slot, row["price"]) < 1 for row in chosen):
+        return False, slot
+    return True, slot
+
+
+def plan_shadow_buys(candidates, holdings, cash, banned=()):
+    held = {item["code"] for item in holdings} | set(banned)
+    ranked = _rank([row for row in candidates if row.get("passed") and row["code"] not in held])
+    chosen = []
+    while len(holdings) + len(chosen) < TARGET_NAMES:
+        added = None
+        already = {row["code"] for row in chosen}
+        for row in ranked:
+            if row["code"] in already:
+                continue
+            if _shadow_allocation_fits(chosen + [row], holdings, cash)[0]:
+                added = row
+                break
+        if added is None:
+            break
+        chosen.append(added)
+    if not chosen:
+        return []
+    _ok, slot = _shadow_allocation_fits(chosen, holdings, cash)
+    return [(row, affordable_shares(slot, row["price"])) for row in chosen]
+
+
+def _apply_shadow_buys(book, judged, day, banned):
+    for row, shares in plan_shadow_buys(judged, book["holdings"], book["cash"], banned):
+        if shares >= 1:
+            _buy(book, row, shares, day)
+
+
+def advance_shadow(shadow, market, now):
+    """Shadow ledger. Official holdings and rules are not touched."""
+    trade_date = market.get("tradeDate")
+    if not isinstance(trade_date, date) or trade_date < SHADOW_START:
+        return shadow
+    if not session_closed(trade_date, now):
+        return shadow
+    if shadow and shadow.get("lastTradeDate") == trade_date.isoformat():
+        return shadow
+    taiex = number(market.get("taiex"))
+    opening = shadow is None
+    if opening:
+        if not taiex or taiex <= 0:
+            return None
+        shadow = new_shadow(taiex, trade_date)
+    else:
+        shadow = deepcopy(shadow)
+        if taiex and taiex > 0:
+            shadow["taiex"] = taiex
+        elif shadow.get("navHistory"):
+            shadow["taiex"] = shadow["navHistory"][-1]["taiex"]
+        else:
+            return shadow
+    dates = [str(item) for item in (market.get("tradingDates") or [])]
+    judged = _judge_shadow(market)
+    by_code = {row["code"]: row for row in judged}
+    _mark(shadow, _quotes(market))
+    _shadow_totals(shadow, trade_date)
+    peak = shadow.get("peakEquity") or shadow["startCash"]
+    sold_today = set()
+    reentered = False
+    dropped = peak and (peak - shadow["equity"]) / peak >= SHADOW_DRAWDOWN
+    if shadow.get("sidelined"):
+        if not _index_above_month(market):
+            _shadow_snapshot(shadow, trade_date, not taiex)
+            shadow["lastTradeDate"] = trade_date.isoformat()
+            return shadow
+        shadow["sidelined"] = False
+        reentered = True
+    elif (not opening) and dropped:
+        for holding in list(shadow["holdings"]):
+            if holding.get("stalePrice"):
+                continue
+            _sell(shadow, holding, holding["price"], trade_date, "組合從高點回吐 10%，全部出場")
+        shadow["sidelined"] = True
+        shadow["peakEquity"] = peak
+        _shadow_totals(shadow, trade_date)
+        _shadow_snapshot(shadow, trade_date, not taiex)
+        shadow["lastTradeDate"] = trade_date.isoformat()
+        return shadow
+    for holding in list(shadow["holdings"]):
+        if holding.get("stalePrice"):
+            continue
+        price = holding["price"]
+        if price >= holding["targetPrice"]:
+            sold_today.add(holding["code"])
+            _sell(shadow, holding, price, trade_date, f"收盤 {fmt_price(price)} 元，到達目標價 {fmt_price(holding['targetPrice'])} 元")
+        elif price <= holding["stopPrice"]:
+            sold_today.add(holding["code"])
+            _sell(shadow, holding, price, trade_date, f"收盤 {fmt_price(price)} 元，跌到停損價 {fmt_price(holding['stopPrice'])} 元")
+    review = (not opening) and _sessions_since(dates, shadow.get("lastReviewDate") or shadow["startDate"], trade_date) >= SHADOW_REVIEW_GAP
+    if review:
+        for holding in list(shadow["holdings"]):
+            current = by_code.get(holding["code"])
+            if current is None or not current.get("passed"):
+                if holding.get("stalePrice"):
+                    continue
+                why = current["reason"] if current else "今天的資料裡找不到這檔"
+                sold_today.add(holding["code"])
+                _sell(shadow, holding, holding["price"], trade_date, f"定期檢討：{why}")
+        replaced = 0
+        while replaced < WEEKLY_REPLACEMENTS and shadow["holdings"]:
+            weakest = min(shadow["holdings"], key=lambda item: (by_code.get(item["code"], {}).get("score") or 0, item["code"]))
+            weak_score = by_code.get(weakest["code"], {}).get("score") or 0
+            held_codes = {item["code"] for item in shadow["holdings"]}
+            challenger = next((row for row in _rank(judged) if row.get("passed") and row["code"] not in held_codes), None)
+            if challenger is None or challenger["score"] < weak_score + REPLACE_GAP:
+                break
+            sold_today.add(weakest["code"])
+            _sell(
+                shadow, weakest, weakest["price"], trade_date,
+                f"定期檢討：這檔今天 {weak_score:.1f} 分，{challenger['code']} {challenger['name']} 有 {challenger['score']:.1f} 分，落後超過 8 分",
+            )
+            replaced += 1
+        shadow["lastReviewDate"] = trade_date.isoformat()
+    if opening:
+        shadow["lastReviewDate"] = trade_date.isoformat()
+    _apply_shadow_buys(shadow, judged, trade_date, sold_today)
+    _shadow_totals(shadow, trade_date)
+    # 出場後再買，高點從這次買回的總值重算，避免隔天又因舊高點立刻全部賣掉。
+    shadow["peakEquity"] = shadow["equity"] if reentered or shadow["equity"] > peak else peak
+    _shadow_snapshot(shadow, trade_date, (not taiex or taiex <= 0) and not opening)
+    shadow["lastTradeDate"] = trade_date.isoformat()
+    shadow["rulesNote"] = SHADOW_NOTE
+    return shadow
+
+
+def shadow_problems(shadow):
+    if not shadow:
+        return []
+    issues = []
+    if shadow["cash"] + shadow["marketValue"] != shadow["equity"]:
+        issues.append("影子帳本現金加市值不等於總值")
+    counts = defaultdict(int)
+    equity = shadow["equity"] or 1
+    for holding in shadow["holdings"]:
+        key = holding.get("industry") or holding.get("sector")
+        counts[key] += 1
+        if holding["marketValue"] / equity > MAX_NAME + 0.001:
+            issues.append(f"{holding['code']} 超過總值 20%")
+        if not (holding["stopPrice"] < holding["buyPrice"] < holding["targetPrice"]):
+            issues.append(f"{holding['code']} 目標價或停損價不合理")
+    for key, count in counts.items():
+        if count > SHADOW_MAX_PER_INDUSTRY:
+            issues.append(f"{key} 超過 3 檔")
+    if shadow.get("sidelined") and shadow["holdings"]:
+        issues.append("出場後還留著持股")
+    return issues
+
+
+def complete_trade_records(book):
+    """Fill realized P&L on older sells from the matching buy. Do not invent a missing target or stop."""
+    if not book:
+        return False
+    changed = False
+    lots = {}
+    for trade in book.get("trades") or []:
+        if trade.get("side") == "買進":
+            lots[trade.get("code")] = trade
+            continue
+        if trade.get("side") != "賣出":
+            continue
+        buy = lots.get(trade.get("code"))
+        if trade.get("realizedPnl") is None and buy and buy.get("shares") == trade.get("shares"):
+            cost = int(buy.get("amount") or 0) + int(buy.get("fee") or 0)
+            proceeds = int(trade.get("amount") or 0) - int(trade.get("fee") or 0) - int(trade.get("tax") or 0)
+            trade["realizedPnl"] = proceeds - cost
+            changed = True
+        if buy:
+            for key in ("targetPrice", "stopPrice"):
+                if trade.get(key) is None and buy.get(key) is not None:
+                    trade[key] = buy[key]
+                    changed = True
+    return changed
+
+
+def _attach_shadow(book, market, now):
+    if book is None:
+        return False
+    changed = False
+    shadow = advance_shadow(book.get("shadow"), market, now)
+    if shadow is not book.get("shadow"):
+        issues = shadow_problems(shadow)
+        if issues:
+            for issue in issues:
+                print(f"[AI團隊] 影子帳本沒寫入：{issue}")
+        else:
+            book["shadow"] = shadow
+            changed = True
+    if complete_trade_records(book):
+        changed = True
+    if book.get("rules") != list(RULES):
+        book["rules"] = list(RULES)
+        changed = True
+    return changed
+
+
 def main():
     market = load_market()
     now = datetime.now(TAIPEI)
@@ -939,21 +1352,32 @@ def main():
     updated = advance(existing, market, now)
     if updated is None or updated is existing:
         marked = mark_to_market(existing, market, now)
-        if marked is None or marked is existing:
+        base = marked if marked is not None and marked is not existing else existing
+        if base is None:
             print("[AI團隊] 這個交易日不需更新（非盤中，或報價沒有變）。")
             return 0
-        if marked["cash"] + marked["marketValue"] != marked["equity"]:
-            print("[AI團隊] 盤中估價加總不對，沒有寫入。")
-            return 1
-        if marked.get("trades") != (existing or {}).get("trades") or marked.get("lastTradeDate") != (existing or {}).get("lastTradeDate"):
-            print("[AI團隊] 盤中估價不該改到成交紀錄。")
-            return 1
-        save_book(marked)
-        print(
-            f"[AI團隊] 盤中估價 {marked['pricedAt']} 總值 {marked['equity']} "
-            f"現金 {marked['cash']} 報酬 {marked['returnPct']}%"
-        )
+        if marked is not None and marked is not existing:
+            if marked["cash"] + marked["marketValue"] != marked["equity"]:
+                print("[AI團隊] 盤中估價加總不對，沒有寫入。")
+                return 1
+            if marked.get("trades") != (existing or {}).get("trades") or marked.get("lastTradeDate") != (existing or {}).get("lastTradeDate"):
+                print("[AI團隊] 盤中估價不該改到成交紀錄。")
+                return 1
+        side = _attach_shadow(base, market, now)
+        if (marked is None or marked is existing) and not side:
+            print("[AI團隊] 這個交易日不需更新（非盤中，或報價沒有變）。")
+            return 0
+        save_book(base)
+        if marked is not None and marked is not existing:
+            print(
+                f"[AI團隊] 盤中估價 {marked['pricedAt']} 總值 {marked['equity']} "
+                f"現金 {marked['cash']} 報酬 {marked['returnPct']}%"
+            )
+        else:
+            print("[AI團隊] 已補上收盤紀錄或影子帳本。")
         return 0
+    if not _attach_shadow(updated, market, now) and updated.get("rules") != list(RULES):
+        updated["rules"] = list(RULES)
     issues = book_problems(updated)
     if issues:
         for issue in issues:
@@ -964,6 +1388,12 @@ def main():
         f"[AI團隊] {updated['asOf']} {updated['dayLabel']} 總值 {updated['equity']} "
         f"現金 {updated['cash']} 報酬 {updated['returnPct']}% 持股 {len(updated['holdings'])} 檔"
     )
+    shadow = updated.get("shadow") or {}
+    if shadow.get("asOf"):
+        print(
+            f"[AI團隊] 影子帳本 {shadow['asOf']} 總值 {shadow['equity']} "
+            f"報酬 {shadow['returnPct']}% 持股 {len(shadow.get('holdings') or [])} 檔"
+        )
     for holding in updated["holdings"]:
         print(
             f"  {holding['code']} {holding['name']} {holding['shares']}股 "

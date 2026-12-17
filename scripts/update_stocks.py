@@ -22,13 +22,15 @@ if __package__:
     from .screen_filters import MIN_AVG_VOLUME_LOTS, PRESETS, evaluate as evaluate_screen
     from .screen_history import coverage as history_coverage
     from .screen_history import load as load_screen_history
-    from .screen_history import metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
+    from .screen_history import fundamental_counts, metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
+    from .mops_history import sync_statement_history
 else:
     from market_publication import check_market_publication, market_trade_date, quote_update_error
     from screen_filters import MIN_AVG_VOLUME_LOTS, PRESETS, evaluate as evaluate_screen
     from screen_history import coverage as history_coverage
     from screen_history import load as load_screen_history
-    from screen_history import metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
+    from screen_history import fundamental_counts, metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
+    from mops_history import sync_statement_history
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -1629,62 +1631,6 @@ def month_key(raw):
     return ""
 
 
-def quarter_key(year, quarter):
-    text_y = re.sub(r"\D", "", str(year or ""))
-    text_q = re.sub(r"\D", "", str(quarter or ""))
-    if not text_y or not text_q:
-        return ""
-    year_n = int(text_y)
-    if year_n < 1911:
-        year_n += 1911
-    return f"{year_n}Q{int(text_q)}"
-
-
-def optional_number(value):
-    if value is None or str(value).strip() in ("", "-", "--", "---", "N/A", "nan", "None", "null"):
-        return None
-    try:
-        number = float(str(value).replace(",", ""))
-    except ValueError:
-        return None
-    if math.isnan(number) or math.isinf(number):
-        return None
-    return number
-
-
-def fetch_fundamentals(session):
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        eps_job = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap14_L", "TWSE quarterly EPS")
-        margin_job = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap17_L", "TWSE gross margin")
-        otc_job = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap14_O", "TPEx quarterly EPS")
-        eps_rows = eps_job.result() if isinstance(eps_job.result(), list) else []
-        margin_rows = margin_job.result() if isinstance(margin_job.result(), list) else []
-        otc_rows = otc_job.result() if isinstance(otc_job.result(), list) else []
-    quarter = ""
-    by_code = {}
-    for row in eps_rows:
-        code = str(row.get("公司代號") or "").strip()
-        quarter = quarter or quarter_key(row.get("年度"), row.get("季別"))
-        if code:
-            by_code[code] = {"code": code, "eps": optional_number(row.get("基本每股盈餘(元)")), "grossMargin": None, "roe": None}
-    for row in margin_rows:
-        code = str(row.get("公司代號") or "").strip()
-        quarter = quarter or quarter_key(row.get("年度"), row.get("季別"))
-        if not code:
-            continue
-        item = by_code.setdefault(code, {"code": code, "eps": None, "grossMargin": None, "roe": None})
-        item["grossMargin"] = optional_number(row.get("毛利率(%)(營業毛利)/(營業收入)"))
-    for row in otc_rows:
-        code = str(row.get("SecuritiesCompanyCode") or "").strip()
-        quarter = quarter or quarter_key(row.get("Year"), row.get("季別"))
-        if not code:
-            continue
-        item = by_code.setdefault(code, {"code": code, "eps": None, "grossMargin": None, "roe": None})
-        if item["eps"] is None:
-            item["eps"] = optional_number(row.get("基本每股盈餘"))
-    return quarter, list(by_code.values()), len(eps_rows), len(margin_rows), len(otc_rows)
-
-
 def annotate_screen(stocks, history):
     for stock in stocks:
         if stock.get("market") == "ETF":
@@ -2193,10 +2139,12 @@ def main():
     fund_quarter = ""
     n_eps = n_gm = n_otc = 0
     try:
-        fund_quarter, fund_rows, n_eps, n_gm, n_otc = fetch_fundamentals(session)
-        print(f"[OK] Fundamentals quarter={fund_quarter or '--'} eps={n_eps} margin={n_gm} otcEps={n_otc}")
+        synced = sync_statement_history(history, datetime.now(TW_TZ).date())
+        print(f"[OK] Fundamentals single-quarter through {synced or '--'}")
     except Exception as exc:
         print(f"[WARN] Fundamentals unavailable ({type(exc).__name__})")
+    fund_quarter, n_eps, n_gm, n_otc = fundamental_counts(history)
+    print(f"[OK] Fundamentals quarter={fund_quarter or '--'} eps={n_eps} margin={n_gm}")
     save_screen_history(history)
     close_board = None
     if quotes_fresh:
@@ -2381,7 +2329,10 @@ def main():
     health_sources["tpexRevenue"]["dataDate"] = revenue_month or None
     health_sources["instFlow"]["dataDate"] = official_iso or health_sources["twseQuotes"].get("dataDate")
     health_sources["fundamentals"]["dataDate"] = fund_quarter or None
-    health_sources["fundamentals"]["note"] = "ROE 公開檔未提供"
+    if history_coverage(history).get("roeAvailable"):
+        health_sources["fundamentals"]["note"] = "單季數字由官方年初累計數相減。ROE 是單季歸屬母公司淨利除以當季期末權益。"
+    else:
+        health_sources["fundamentals"]["note"] = "單季數字由官方年初累計數相減。ROE 還沒有同時取得淨利與權益。"
     health_warnings = []
     if twse_date and tpex_date and twse_date != tpex_date:
         health_warnings.append(f"交易所行情日期不同：上市 {twse_date}／上櫃 {tpex_date}")
