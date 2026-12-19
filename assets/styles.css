@@ -2133,3 +2133,40 @@ table.data-table tbody tr:hover {
 .book-hourly{margin:0 0 12px;font-size:13px}
 .book-hourly th,.book-hourly td{padding:4px 8px}
 @media (max-width:640px){.home-track{grid-column:1/-1}}
+
+/* OPT_1219：選股新進／掉出榜、AI 團隊本週實戰摘要、未來 48 小時重點事件提醒 */
+.home-diff-line{margin:6px 0 0;font-size:12.5px;line-height:1.45;color:#93c5fd}
+.home-diff-line[hidden]{display:none}
+.badge-new-in{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:10.5px;font-weight:700;background:rgba(56,189,248,.18);color:#7dd3fc;border:1px solid rgba(56,189,248,.35);margin-left:5px;white-space:nowrap}
+.screen-diff-box{margin:0 0 16px;padding:14px 16px;border-left:3px solid #38bdf8}
+.screen-diff-box[hidden]{display:none}
+.screen-diff-head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.screen-diff-title{font-size:14px;font-weight:700;color:var(--text-primary,#e6edf5)}
+.screen-diff-meta{font-size:12px;color:var(--text-muted,#8fa3b8)}
+.screen-diff-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.screen-diff-col h3{margin:0 0 6px;font-size:13px;font-weight:700;color:var(--text-primary,#e6edf5)}
+.screen-diff-col ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.screen-diff-col li{font-size:12.5px;line-height:1.5;color:var(--text-secondary,#b7c6d6);padding:6px 8px;border-radius:8px;background:rgba(15,23,42,.45)}
+.screen-diff-stock{background:none;border:none;padding:0;color:#7dd3fc;font:inherit;font-weight:700;cursor:pointer;margin-right:6px}
+.screen-diff-stock:hover{text-decoration:underline}
+.screen-diff-empty{font-size:12.5px;color:var(--text-muted,#8fa3b8);margin:0}
+.book-weekly-card{margin:12px 0 14px;padding:14px 16px;border-left:3px solid #38bdf8}
+.book-weekly-head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.book-weekly-head h2{margin:0;font-size:15px;font-weight:700;color:var(--text-primary,#e6edf5)}
+.book-weekly-period{font-size:12px;color:var(--text-muted,#8fa3b8)}
+.book-weekly-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.book-weekly-item{padding:8px 10px;border-radius:8px;background:rgba(15,23,42,.45)}
+.book-weekly-item span{display:block;font-size:12px;color:var(--text-muted,#8fa3b8);margin-bottom:3px}
+.book-weekly-item strong{font-size:13.5px;color:var(--text-primary,#e6edf5);line-height:1.45}
+.book-weekly-alerts{display:grid;gap:5px;font-size:13px;line-height:1.55;color:var(--text-secondary,#b7c6d6)}
+.book-weekly-alerts p{margin:0}
+.book-weekly-warn{color:#f5c26b}
+.upcoming-48h-box{margin:0 0 14px;padding:12px 14px;border-radius:10px;border:1px solid rgba(245,194,107,.45);border-left:4px solid #f59e0b;background:rgba(245,158,11,.09)}
+.upcoming-48h-box[hidden]{display:none}
+.upcoming-48h-title{font-size:13.5px;font-weight:700;color:#fcd34d;margin-bottom:6px}
+.upcoming-48h-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.upcoming-48h-list li{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px;font-size:12.5px;line-height:1.5;color:var(--text-primary,#e6edf5)}
+.upcoming-48h-when{background:rgba(245,158,11,.25);color:#fde68a;border:1px solid rgba(245,158,11,.45);font-weight:700}
+@media (max-width:720px){
+  .screen-diff-cols,.book-weekly-grid{grid-template-columns:1fr}
+}

@@ -1,10 +1,11 @@
-const CACHE_NAME = "alphatw-archive-v4";
+const CACHE_NAME = "alphatw-archive-v5";
 const SHELL_ASSETS = [
   "/",
   "/assets/styles.css",
   "/assets/data-lamp.js",
   "/assets/app.js",
   "/assets/research.js",
+  "/assets/study-insights.js",
   "/assets/event-radar.js",
   "/assets/pick-journal.js",
   "/assets/news-impact-rules.js",

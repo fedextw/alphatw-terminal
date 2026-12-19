@@ -112,6 +112,25 @@
       b.addEventListener('click',()=>{state.active=name;state.limit=14;build(state);root.querySelector('[aria-pressed="true"]')?.focus();});
       tabs.append(b);
     }
+    const studyInsights=global.AlphaTWStudyInsights||(typeof require==='function'?require('./study-insights.js'):null);
+    const allMerged=[...local,...(upstream?.events||[])];
+    const upcoming48h=studyInsights?.collectUpcoming48hEvents?studyInsights.collectUpcoming48hEvents(allMerged):[];
+    let upcomingBox=null;
+    if(upcoming48h.length){
+      upcomingBox=elem('section','','upcoming-48h-box');
+      upcomingBox.setAttribute('aria-label','未來 48 小時重點事件');
+      const uTitle=elem('div','未來 48 小時重點事件（'+upcoming48h.length+' 筆）','upcoming-48h-title');
+      const uList=elem('ul','','upcoming-48h-list');
+      for(const item of upcoming48h){
+        const uli=elem('li');
+        const whenBadge=elem('span',item.whenLabel,'badge upcoming-48h-when');
+        const typeBadge=elem('span',item.type,'badge badge-accent');
+        const txt=elem('span',' '+item.code+' '+item.name+'・'+item.date+'・'+item.detail);
+        uli.append(whenBadge,typeBadge,txt);
+        uList.append(uli);
+      }
+      upcomingBox.append(uTitle,uList);
+    }
     const feed=elem('ul');
     feed.style.cssText='display:grid;gap:8px;padding:0;list-style:none;margin:12px 0';
     const available=sortEvents([...local,...(upstream?.events||[])]).filter(e=>state.active==='全部'||e.type===state.active);
@@ -155,7 +174,7 @@
     const more=elem('button','再顯示 14 筆','btn btn-ghost btn-sm');
     more.type='button';
     more.addEventListener('click',()=>{state.limit+=14;build(state);root.querySelector('ul li:nth-child('+(state.limit-13)+')')?.scrollIntoView({block:'nearest'});});
-    root.replaceChildren(head,sub,tabs,feed,...(available.length>state.limit?[more]:[]),status,refs);
+    root.replaceChildren(head,sub,...(upcomingBox?[upcomingBox]:[]),tabs,feed,...(available.length>state.limit?[more]:[]),status,refs);
   }
   function render(root,{watchlist,stocks,summary}={}) {
     if(!root||!global.document) return;
