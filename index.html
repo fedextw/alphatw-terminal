@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css?v=20261217-aiteam" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261219-opt1" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
@@ -236,6 +236,7 @@
           <p class="home-market" id="researchMarketSummary">正在讀取大盤…</p>
           <p class="home-book-line"><button type="button" class="home-book-link" onclick="switchView('aiteam')">AI 團隊 30 萬實戰</button></p>
           <p class="research-quote" id="researchQuoteStatus" hidden>正在讀取行情來源…</p>
+          <section id="homeUpcoming48h" class="upcoming-48h-box" aria-label="未來 48 小時重點事件" hidden></section>
           <div class="home-preset-grid">
             <section aria-label="潛力股">
               <button class="home-preset-btn" type="button" data-home-preset="potential">
@@ -243,6 +244,7 @@
                 <strong id="homePotentialCount">-- 檔</strong>
               </button>
               <ol id="homePotentialList" class="home-mini-list"></ol>
+              <p id="homePotentialDiff" class="home-diff-line" hidden></p>
               <p id="homePotentialTrack" class="home-track" hidden></p>
               <button class="home-more" type="button" data-home-preset="potential">看全部</button>
             </section>
@@ -252,6 +254,7 @@
                 <strong id="homeQualityCount">-- 檔</strong>
               </button>
               <ol id="homeQualityList" class="home-mini-list"></ol>
+              <p id="homeQualityDiff" class="home-diff-line" hidden></p>
               <p id="homeQualityTrack" class="home-track" hidden></p>
               <button class="home-more" type="button" data-home-preset="quality">看全部</button>
             </section>
@@ -634,6 +637,7 @@
           <span id="screenFilterCount">潛力股 -- 檔・優質好股 -- 檔</span>
           <button type="button" class="info-tip" id="screenFilterInfo" aria-label="為什麼是這個數字">ⓘ<span class="info-tip-bubble" id="screenFilterInfoText"></span></button>
         </p>
+        <section id="screenDiffBox" class="card screen-diff-box" aria-label="今日新進榜與近期掉出榜" hidden></section>
 
         <div id="alphaBannerInfo" class="card" style="margin-bottom:16px;padding:13px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div id="alphaDescText" style="font-size:13px;color:var(--text-secondary);"></div>
@@ -2092,14 +2096,15 @@
     </div>
   </div>
 
-  <script src="/assets/event-radar.js?v=20261203-news1"></script>
+  <script src="/assets/study-insights.js?v=20261219-opt1"></script>
+  <script src="/assets/event-radar.js?v=20261219-opt1"></script>
   <script src="/assets/research.js?v=20261203-news1"></script>
   <script src="/assets/pick-journal.js?v=20261213-r2"></script>
   <script src="/assets/news-impact-rules.js?v=20261203-news1"></script>
   <script src="/assets/news-impact.js?v=20261203-news1"></script>
   <script src="/assets/retail-notes.js?v=20261212-notes1"></script>
   <script src="/assets/data-lamp.js?v=20261215-lamp2"></script>
-  <script src="/assets/app.js?v=20261217-aiteam"></script>
+  <script src="/assets/app.js?v=20261219-opt1"></script>
   <script src="/assets/room.js?v=20261211-room2"></script>
 </body>
 </html>

@@ -518,8 +518,9 @@ function switchView(viewName, updateRoute = true, scroll = true) {
 
   if (scroll) window.scrollTo({ top: 0, behavior: "instant" });
 
-  if (viewName === "dashboard" && STATE.taiexChart) {
-    setTimeout(() => STATE.taiexChart.timeScale().fitContent(), 60);
+  if (viewName === "dashboard") {
+    renderHomePresets();
+    if (STATE.taiexChart) setTimeout(() => STATE.taiexChart.timeScale().fitContent(), 60);
   } else if (viewName === "smartmoney") {
     renderSmartMoneyView();
   } else if (viewName === "alpha") {
@@ -703,8 +704,107 @@ function renderPresetTrack() {
   presetTrackModel = null;
   fetch("/data/pick_journal.json", { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
-    .then((j) => { presetTrackModel = j && Array.isArray(j.cohorts) ? j : null; draw(); })
+    .then((j) => {
+      presetTrackModel = j && Array.isArray(j.cohorts) ? j : null;
+      STATE.pickJournal = presetTrackModel;
+      draw();
+      renderHomePresets();
+      if (STATE.currentView === "alpha") renderAlphaView();
+    })
     .catch(() => { presetTrackModel = null; });
+}
+
+function renderUpcoming48hInto(el, items, headingPrefix = "未來 48 小時重點事件") {
+  if (!el) return;
+  if (!Array.isArray(items) || !items.length) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="upcoming-48h-title">${escapeHtml(headingPrefix)}（${items.length} 筆）</div>
+    <ul class="upcoming-48h-list">
+      ${items.map((item) => `
+        <li>
+          <span class="badge upcoming-48h-when">${escapeHtml(item.whenLabel)}</span>
+          <span class="badge badge-accent">${escapeHtml(item.type)}</span>
+          <button type="button" class="screen-diff-stock" onclick="openStockDeepDive('${escapeHtml(item.code)}')">${escapeHtml(item.code)} ${escapeHtml(item.name)}</button>
+          <span>${escapeHtml(item.date)}・${escapeHtml(item.detail)}</span>
+        </li>`).join("")}
+    </ul>`;
+}
+
+function localDivEventsForCodes(codes) {
+  const wanted = new Set((codes || []).map((c) => String(c)));
+  const out = [];
+  for (const row of STATE.summary?.exDividendCalendar || []) {
+    const code = String(row?.code || "");
+    if (!wanted.has(code) || !row?.exDate) continue;
+    const cash = Number(row.cashDividend);
+    const stock = Number(row.stockDividend);
+    const desc = [cash > 0 ? `每股現金 ${fmtNum(cash, 2)} 元` : "", stock > 0 ? `股票股利 ${fmtNum(stock, 2)}` : ""].filter(Boolean).join("・");
+    out.push({
+      code,
+      name: row.name || code,
+      type: "除權息",
+      title: row.exType ? `除權息（${row.exType}）` : "除權息",
+      date: row.exDate,
+      scheduled: row.exDate,
+      detail: desc || "除權息日",
+    });
+  }
+  return out;
+}
+
+let homeUpcomingFetchedKey = "";
+let homeUpcomingRadarEvents = [];
+let homeUpcomingFetchInFlight = "";
+function renderHomeUpcoming48h() {
+  const el = document.getElementById("homeUpcoming48h");
+  const insights = window.AlphaTWStudyInsights;
+  if (!el || !insights?.collectUpcoming48hEvents) return;
+  if (!STATE.aiBook && !STATE._loadingBookForUpcoming) {
+    STATE._loadingBookForUpcoming = true;
+    fetch(`/data/ai_team_book.json?t=${Date.now()}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((book) => {
+        STATE._loadingBookForUpcoming = false;
+        if (book && typeof book === "object") {
+          if (!STATE.aiBook) STATE.aiBook = book;
+          renderHomeUpcoming48h();
+        }
+      })
+      .catch(() => { STATE._loadingBookForUpcoming = false; });
+  }
+  const watchCodes = (STATE.watchlist || []).map((c) => String(c?.code ?? c));
+  const bookCodes = (STATE.aiBook?.holdings || []).map((h) => String(h.code));
+  const codes = [...new Set([...watchCodes, ...bookCodes])].filter((c) => /^[0-9]{4,6}[A-Z]?$/.test(c)).slice(0, 40);
+  if (!codes.length) { el.hidden = true; el.innerHTML = ""; return; }
+  const localEvents = localDivEventsForCodes(codes);
+  const key = codes.slice().sort().join(",");
+  const radarEvents = homeUpcomingFetchedKey === key ? homeUpcomingRadarEvents : [];
+  renderUpcoming48hInto(el, insights.collectUpcoming48hEvents([...localEvents, ...radarEvents]), "自選與持股・未來 48 小時重點事件");
+  if (homeUpcomingFetchedKey === key || homeUpcomingFetchInFlight === key) return;
+  homeUpcomingFetchInFlight = key;
+  fetch("/api/event-radar?codes=" + encodeURIComponent(key), { signal: AbortSignal.timeout(15000) })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (homeUpcomingFetchInFlight === key) homeUpcomingFetchInFlight = "";
+      if (!data || !Array.isArray(data.events)) return;
+      homeUpcomingFetchedKey = key;
+      homeUpcomingRadarEvents = data.events;
+      const latestCodes = [...new Set([
+        ...(STATE.watchlist || []).map((c) => String(c?.code ?? c)),
+        ...((STATE.aiBook?.holdings || []).map((h) => String(h.code))),
+      ])].filter((c) => /^[0-9]{4,6}[A-Z]?$/.test(c)).slice(0, 40);
+      if (latestCodes.slice().sort().join(",") !== key) {
+        renderHomeUpcoming48h();
+        return;
+      }
+      renderUpcoming48hInto(el, insights.collectUpcoming48hEvents([...localDivEventsForCodes(latestCodes), ...data.events]), "自選與持股・未來 48 小時重點事件");
+    })
+    .catch(() => { if (homeUpcomingFetchInFlight === key) homeUpcomingFetchInFlight = ""; });
 }
 
 function renderHomePresets() {
@@ -713,7 +813,20 @@ function renderHomePresets() {
   const qualityCount = document.getElementById("homeQualityCount");
   if (potentialCount) potentialCount.textContent = `${screen.potentialCount ?? "--"} 檔`;
   if (qualityCount) qualityCount.textContent = `${screen.qualityCount ?? "--"} 檔`;
-  const draw = (id, rows) => {
+  const insights = window.AlphaTWStudyInsights;
+  const potDiff = insights?.computeScreenDiff?.("potential", STATE.summary, STATE.pickJournal, STATE.allStocks);
+  const qualDiff = insights?.computeScreenDiff?.("quality", STATE.summary, STATE.pickJournal, STATE.allStocks);
+  const shortDay = (d) => (d ? String(d).slice(5).replace("-", "/") : "");
+  const paintDiffLine = (id, diff) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!diff) { el.hidden = true; return; }
+    el.hidden = false;
+    el.textContent = diff.added.length || diff.removed.length
+      ? `名單變動（對照 ${shortDay(diff.prevDate)}）：今日新進 ${diff.added.length} 檔・掉出 ${diff.removed.length} 檔`
+      : `名單變動（對照 ${shortDay(diff.prevDate)}）：與前一日相同`;
+  };
+  const draw = (id, rows, diff) => {
     const list = document.getElementById(id);
     if (!list) return;
     const items = (rows || []).slice(0, 5);
@@ -721,15 +834,18 @@ function renderHomePresets() {
       <li>
         <button type="button" class="home-mini-open" onclick="openStockDeepDive('${stock.code}')">
           <span class="mono">${stock.code}</span>
-          <span class="home-mini-name">${escapeHtml(stock.name || "")}</span>
+          <span class="home-mini-name">${escapeHtml(stock.name || "")}${diff?.addedCodes?.has(String(stock.code)) ? `<span class="badge-new-in">新進</span>` : ""}</span>
           <span class="mono home-mini-px ${chgClass(stock.changePct)}">${fmtPrice(stock.price)} ${fmtSignedPct(stock.changePct)}</span>
           <span class="mono home-mini-score">${stock.totalScore ?? "--"}</span>
         </button>
         <div class="home-mini-badges">${passedBadgeHtml(stock)}</div>
       </li>`).join("") : `<li class="home-mini-empty">目前沒有符合的股票</li>`;
   };
-  draw("homePotentialList", screen.potential);
-  draw("homeQualityList", screen.quality);
+  draw("homePotentialList", screen.potential, potDiff);
+  draw("homeQualityList", screen.quality, qualDiff);
+  paintDiffLine("homePotentialDiff", potDiff);
+  paintDiffLine("homeQualityDiff", qualDiff);
+  renderHomeUpcoming48h();
 }
 
 function bindHomePresets() {
@@ -3124,6 +3240,57 @@ function screenRowsFor(keys) {
   return null;
 }
 
+function renderScreenDiffBox(activePreset, activeDiff) {
+  const box = document.getElementById("screenDiffBox");
+  const insights = window.AlphaTWStudyInsights;
+  if (!box || !insights?.computeScreenDiff) return;
+  if (!STATE.pickJournal) {
+    renderPresetTrack();
+    box.hidden = true;
+    return;
+  }
+  const shortDay = (d) => (d ? String(d).slice(5).replace("-", "/") : "");
+  if (!activePreset) {
+    const pot = insights.computeScreenDiff("potential", STATE.summary, STATE.pickJournal, STATE.allStocks);
+    const qual = insights.computeScreenDiff("quality", STATE.summary, STATE.pickJournal, STATE.allStocks);
+    if (!pot && !qual) { box.hidden = true; return; }
+    const bits = [];
+    if (pot) bits.push(`潛力股新進 ${pot.added.length} 檔、掉出 ${pot.removed.length} 檔`);
+    if (qual) bits.push(`優質好股新進 ${qual.added.length} 檔、掉出 ${qual.removed.length} 檔`);
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="screen-diff-head" style="margin-bottom:0;">
+        <span class="screen-diff-title">今日名單變動摘要</span>
+        <span class="screen-diff-meta">${bits.join("　｜　")}（點上方「潛力股」或「優質好股」看逐檔白話原因）</span>
+      </div>`;
+    return;
+  }
+  if (!activeDiff) { box.hidden = true; return; }
+  if ((!STATE.allStocks || !STATE.allStocks.length) && activeDiff.removed.length && !STATE._loadingAllForDiff) {
+    STATE._loadingAllForDiff = true;
+    loadAllStocks().then(() => { STATE._loadingAllForDiff = false; if (STATE.currentView === "alpha") renderAlphaView(); }).catch(() => { STATE._loadingAllForDiff = false; });
+  }
+  const renderList = (items, emptyText) => items.length
+    ? `<ul>${items.map((item) => `<li><button type="button" class="screen-diff-stock" onclick="openStockDeepDive('${escapeHtml(item.code)}')">${escapeHtml(item.code)} ${escapeHtml(item.name)}</button>${escapeHtml(item.reason)}</li>`).join("")}</ul>`
+    : `<p class="screen-diff-empty">${escapeHtml(emptyText)}</p>`;
+  box.hidden = false;
+  box.innerHTML = `
+    <div class="screen-diff-head">
+      <span class="screen-diff-title">${escapeHtml(activeDiff.label)}・今日新進榜與近期掉出榜</span>
+      <span class="screen-diff-meta">對照 ${shortDay(activeDiff.prevDate)} 收盤 → ${shortDay(activeDiff.currentDate)}</span>
+    </div>
+    <div class="screen-diff-cols">
+      <div class="screen-diff-col">
+        <h3>今日新進榜（${activeDiff.added.length} 檔）</h3>
+        ${renderList(activeDiff.added, "今天沒有新進榜的股票。")}
+      </div>
+      <div class="screen-diff-col">
+        <h3>近期掉出榜（${activeDiff.removed.length} 檔）</h3>
+        ${renderList(activeDiff.removed, "前一日名單今天全部留榜。")}
+      </div>
+    </div>`;
+}
+
 function bindScreenFilters() {
   const row = document.getElementById("screenFilterRow");
   if (!row || row.dataset.bound) return;
@@ -3174,6 +3341,16 @@ function renderAlphaView() {
     ? `符合條件 ${list.length} 檔`
     : `完整排行清單（共 ${list.length} 檔）`;
 
+  const activePreset = ["potential", "quality"].find((p) => {
+    const keys = STATE.screenFilters || [];
+    const req = SCREEN_PRESET_KEYS[p];
+    return req && keys.length === req.length && req.every((k) => keys.includes(k));
+  }) || null;
+  const activeDiff = activePreset
+    ? window.AlphaTWStudyInsights?.computeScreenDiff?.(activePreset, STATE.summary, STATE.pickJournal, STATE.allStocks)
+    : null;
+  renderScreenDiffBox(activePreset, activeDiff);
+
   // Top 6 Spotlight Cards
   document.getElementById("alphaCardsGrid").innerHTML = list
     .slice(0, 6)
@@ -3185,10 +3362,11 @@ function renderAlphaView() {
         <div class="pick-card" onclick="openStockDeepDive('${s.code}')">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
             <div>
-              <div style="display:flex;align-items:center;gap:7px;">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                 <span class="mono" style="font-size:14px;font-weight:800;color:#38bdf8;">${s.code}</span>
                 <span style="font-size:15.5px;font-weight:700;">${escapeHtml(s.name)}</span>
                 <span class="badge badge-muted" style="font-size:10px;">${escapeHtml(s.market)}</span>
+                ${activeDiff?.addedCodes?.has(String(s.code)) ? `<span class="badge-new-in">今日新進榜</span>` : ""}
               </div>
               <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">${escapeHtml(s.etfCategory || s.sector)}</div>
               <div style="display:flex;align-items:baseline;gap:8px;margin-top:6px;">
@@ -3240,7 +3418,7 @@ function renderAlphaView() {
         </td>
         <td class="left">
           <span class="mono" style="font-weight:700;color:#38bdf8;">${s.code}</span>
-          <span style="font-weight:600;margin-left:6px;">${escapeHtml(s.name)}</span>
+          <span style="font-weight:600;margin-left:6px;">${escapeHtml(s.name)}</span>${activeDiff?.addedCodes?.has(String(s.code)) ? `<span class="badge-new-in">今日新進榜</span>` : ""}
           <div style="margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;">
             ${(STATE.screenFilters || []).length ? passedBadges(s) : ""}
             ${((STATE.screenFilters || []).length ? (s.screenTags || []) : (s.tags || []).slice(0, 2)).map((t) => `<span class="badge badge-muted" style="font-size:10px;padding:1px 5px;">${escapeHtml(t)}</span>`).join("")}
@@ -6440,6 +6618,57 @@ function bookRiskLine(item) {
   return `<p class="book-risk${warn ? " book-risk-warn" : ""}"><strong>現價位置</strong>　${parts.join("　｜　")}</p>`;
 }
 
+function bookWeeklySummaryHtml(book) {
+  const w = window.AlphaTWStudyInsights?.computeAiTeamWeeklySummary?.(book);
+  if (!w) return "";
+  const shortDay = (d) => (d ? String(d).slice(5).replace("-", "/") : "");
+  const period = w.weekStart && w.asOf ? `${shortDay(w.weekStart)} ～ ${shortDay(w.asOf)}` : (w.asOf || "統計中");
+  const tradeText = w.tradeCount
+    ? `買進 ${w.buyCount} 筆、賣出 ${w.sellCount} 筆（共 ${w.tradeCount} 筆）`
+    : "本週沒有進出，維持現有持股觀察";
+  const pnlText = w.totalPnl != null && w.returnPct != null
+    ? `累計 ${signedMoney(w.totalPnl)} 元（${fmtSignedPct(w.returnPct)}）` + (w.weekPnl != null ? `｜本週 ${signedMoney(w.weekPnl)} 元` : "")
+    : "帳本剛起步，尚無損益變化";
+  let vsText = "尚無同期加權指數比較";
+  if (w.vsTaiexPct != null) {
+    if (Math.abs(w.vsTaiexPct) < 0.005) vsText = "與加權指數幾乎持平";
+    else vsText = (w.vsTaiexPct > 0 ? "領先加權指數 " : "落後加權指數 ") + Math.abs(w.vsTaiexPct).toFixed(2) + " 個百分點";
+  }
+  const alerts = [];
+  if (!w.holdingCount) {
+    alerts.push(`<p>目前空手，尚無持股需留意停損價或目標價。</p>`);
+  } else {
+    if (w.closestStop) {
+      const s = w.closestStop;
+      const cls = s.breached || s.near ? " class=\"book-weekly-warn\"" : "";
+      const pos = s.breached
+        ? `已跌破停損價 ${fmtPrice(s.stopPrice)}`
+        : `離停損價 ${fmtPrice(s.stopPrice)} 還有 ${s.gapPct.toFixed(1)}%`;
+      alerts.push(`<p${cls}><strong>最接近停損價</strong>：<button type="button" class="screen-diff-stock" onclick="openStockDeepDive('${escapeHtml(s.code)}')">${escapeHtml(s.code)} ${escapeHtml(s.name)}</button>現價 ${fmtPrice(s.price)}，${pos}。</p>`);
+    }
+    if (w.closestTarget) {
+      const t = w.closestTarget;
+      const pos = t.reached
+        ? `已達目標價 ${fmtPrice(t.targetPrice)}`
+        : `離目標價 ${fmtPrice(t.targetPrice)} 還差 ${t.gapPct.toFixed(1)}%`;
+      alerts.push(`<p><strong>最接近目標價</strong>：<button type="button" class="screen-diff-stock" onclick="openStockDeepDive('${escapeHtml(t.code)}')">${escapeHtml(t.code)} ${escapeHtml(t.name)}</button>現價 ${fmtPrice(t.price)}，${pos}。</p>`);
+    }
+  }
+  return `
+    <section class="card book-weekly-card" aria-label="本週實戰摘要">
+      <div class="book-weekly-head">
+        <h2>本週實戰摘要</h2>
+        <span class="book-weekly-period">統計區間：${escapeHtml(period)}</span>
+      </div>
+      <div class="book-weekly-grid">
+        <div class="book-weekly-item"><span>本週進出</span><strong>${escapeHtml(tradeText)}</strong></div>
+        <div class="book-weekly-item"><span>總損益與報酬率</span><strong class="${chgClass(w.totalPnl)}">${escapeHtml(pnlText)}</strong></div>
+        <div class="book-weekly-item"><span>對比加權指數</span><strong class="${chgClass(w.vsTaiexPct)}">${escapeHtml(vsText)}</strong></div>
+      </div>
+      <div class="book-weekly-alerts">${alerts.join("")}</div>
+    </section>`;
+}
+
 function bookPeakText(book) {
   const rows = (book.navHistory || []).filter((r) => Number(r.equity) > 0);
   const equity = Number(book.equity);
@@ -6551,6 +6780,7 @@ function aiTeamHtml(book) {
       <div class="book-kpi"><span>現金</span><strong>${fmtInt(book.cash)}</strong></div>
       <div class="book-kpi"><span>實驗進度</span><strong class="book-day">${escapeHtml(book.dayLabel || "")}</strong></div>
     </div>
+    ${bookWeeklySummaryHtml(book)}
     ${shadowCompareLine(book)}
     <p class="book-priced">${escapeHtml(book.pricedAt ? `最後估價 ${book.pricedAt}` : "估價時間還沒有")}${book.priceNote ? `。${escapeHtml(String(book.priceNote).replace(/^[。．\s]+/, ""))}` : ""}</p>
     ${bookHourRows(book)}
@@ -6560,6 +6790,7 @@ function aiTeamHtml(book) {
     </section>
     <p class="book-peak">${escapeHtml(bookPeakText(book))}</p>
     ${(book.notes || []).map((note) => `<p class="book-note-line">${escapeHtml(note)}</p>`).join("")}
+    <section id="bookUpcoming48h" class="card upcoming-48h-box" aria-label="持股未來 48 小時重點事件" hidden></section>
     <h2 class="book-heading">持股</h2>
     ${cards}
     <h2 class="book-heading">交易紀錄</h2>
@@ -6585,12 +6816,20 @@ function aiTeamHtml(book) {
 async function fillBookDates(book) {
   const codes = (book.holdings || []).map((h) => h.code).filter(Boolean);
   if (!codes.length || codes.length > 40) return;
+  const upcomingEl = document.getElementById("bookUpcoming48h");
+  const localDivs = localDivEventsForCodes(codes);
+  if (upcomingEl && window.AlphaTWStudyInsights?.collectUpcoming48hEvents) {
+    renderUpcoming48hInto(upcomingEl, window.AlphaTWStudyInsights.collectUpcoming48hEvents(localDivs), "持股未來 48 小時重點事件");
+  }
   let data;
   try {
     const resp = await fetch("/api/event-radar?codes=" + encodeURIComponent(codes.join(",")), { signal: AbortSignal.timeout(20000) });
     if (!resp.ok) return;
     data = await resp.json();
   } catch (err) { return; }
+  if (upcomingEl && window.AlphaTWStudyInsights?.collectUpcoming48hEvents) {
+    renderUpcoming48hInto(upcomingEl, window.AlphaTWStudyInsights.collectUpcoming48hEvents([...localDivs, ...(data.events || [])]), "持股未來 48 小時重點事件");
+  }
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei" }).format(new Date());
   for (const code of codes) {
     const el = document.querySelector(`[data-book-dates="${code}"]`);
