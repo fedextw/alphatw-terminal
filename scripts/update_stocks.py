@@ -24,6 +24,22 @@ if __package__:
     from .screen_history import load as load_screen_history
     from .screen_history import fundamental_counts, metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
     from .mops_history import sync_statement_history
+    from .chip_sources import (
+        fill_inst_from_cache,
+        fill_margin_from_cache,
+        iso_or_none,
+        merge_inst_maps,
+        parse_t86_payload,
+        parse_tpex_daily_quotes,
+        parse_tpex_inst_payload,
+        parse_twse_mi_index,
+        parse_twse_stock_day_csv,
+        preserve_cached_data_dates,
+        quote_rows_date,
+        recent_weekdays,
+        resolve_inst_flow_date,
+        twse_quotes_need_refresh,
+    )
 else:
     from market_publication import check_market_publication, market_trade_date, quote_update_error
     from screen_filters import MIN_AVG_VOLUME_LOTS, PRESETS, evaluate as evaluate_screen
@@ -31,6 +47,22 @@ else:
     from screen_history import load as load_screen_history
     from screen_history import fundamental_counts, metrics_for, record_institutional, record_prices, record_revenue, save as save_screen_history
     from mops_history import sync_statement_history
+    from chip_sources import (
+        fill_inst_from_cache,
+        fill_margin_from_cache,
+        iso_or_none,
+        merge_inst_maps,
+        parse_t86_payload,
+        parse_tpex_daily_quotes,
+        parse_tpex_inst_payload,
+        parse_twse_mi_index,
+        parse_twse_stock_day_csv,
+        preserve_cached_data_dates,
+        quote_rows_date,
+        recent_weekdays,
+        resolve_inst_flow_date,
+        twse_quotes_need_refresh,
+    )
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -260,8 +292,9 @@ def roc_to_iso(roc_str):
     return str(roc_str or "")
 
 
-def fetch_raw_text(session, url, label, timeout=(6, 12), retries=2):
+def fetch_raw_text(session, url, label, timeout=(10, 25), retries=3):
     last_err = None
+    # requests.Session is not thread-safe; this pipeline fetches many URLs concurrently.
     for attempt in range(1, retries + 1):
         for verify_ssl in (True, False):
             try:
@@ -276,7 +309,7 @@ def fetch_raw_text(session, url, label, timeout=(6, 12), retries=2):
                 last_err = e
                 break
         if attempt < retries:
-            sleep_sec = 0.8 * attempt
+            sleep_sec = min(6.0, 1.2 * attempt)
             print(f"[RETRY] {label} attempt {attempt}/{retries} failed ({last_err}); retrying in {sleep_sec}s...", flush=True)
             time.sleep(sleep_sec)
     print(f"[WARN] {label}: all {retries} attempts failed ({last_err})", flush=True)
@@ -358,13 +391,20 @@ def compute_market_regime(taiex, global_data, breadth):
     }
 
 
-def fetch_json_payload(session, url, label):
-    txt = fetch_raw_text(session, url, label)
+def fetch_json_payload(session, url, label, timeout=(10, 25), retries=3):
+    txt = fetch_raw_text(session, url, label, timeout=timeout, retries=retries)
     if not txt:
         return None
     try:
         data = json.loads(txt)
-        size = len(data) if isinstance(data, list) else len(data.get("data", [])) if isinstance(data, dict) else 0
+        if isinstance(data, list):
+            size = len(data)
+        elif isinstance(data, dict):
+            size = len(data.get("data") or [])
+            if not size and data.get("tables"):
+                size = sum(len(table.get("data") or []) for table in data.get("tables") or [])
+        else:
+            size = 0
         print(f"[OK] {label}: {size} rows")
         return data
     except Exception as e:
@@ -446,85 +486,183 @@ def fetch_tdcc_dispersion(session):
     return tdcc_map, tdcc_date
 
 
+def fetch_twse_daily_quotes(session):
+    """Prefer a dated TWSE close file when OpenAPI STOCK_DAY_ALL is still on the prior session."""
+    now_tw = datetime.now(TW_TZ)
+    today = now_tw.date()
+    openapi_rows = fetch_json_payload(
+        session,
+        "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
+        "TWSE STOCK_DAY_ALL",
+        timeout=(10, 25),
+        retries=3,
+    ) or []
+    if not twse_quotes_need_refresh(openapi_rows, today, now_tw.hour):
+        return openapi_rows
+
+    csv_text = fetch_raw_text(
+        session,
+        "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data",
+        "TWSE STOCK_DAY_ALL CSV",
+        timeout=(10, 30),
+        retries=3,
+    )
+    csv_rows = parse_twse_stock_day_csv(csv_text)
+    csv_date = quote_rows_date(csv_rows)
+    openapi_date = quote_rows_date(openapi_rows)
+    if csv_rows and csv_date and (not openapi_date or csv_date >= openapi_date):
+        print(f"[OK] TWSE quotes switched to CSV close file ({csv_date}, {len(csv_rows)} rows)", flush=True)
+        return csv_rows
+
+    for day in recent_weekdays(today, lookback=4):
+        payload = fetch_json_payload(
+            session,
+            f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&date={day.strftime('%Y%m%d')}&type=ALLBUT0999",
+            f"TWSE MI_INDEX {day.isoformat()}",
+            timeout=(10, 30),
+            retries=3,
+        )
+        mi_rows = parse_twse_mi_index(payload)
+        mi_date = quote_rows_date(mi_rows)
+        if mi_rows and mi_date and (not openapi_date or mi_date >= openapi_date):
+            print(f"[OK] TWSE quotes switched to MI_INDEX ({mi_date}, {len(mi_rows)} rows)", flush=True)
+            return mi_rows
+    return openapi_rows
+
+
+def fetch_tpex_daily_quotes(session):
+    now_tw = datetime.now(TW_TZ)
+    today = now_tw.date()
+    openapi_rows = fetch_json_payload(
+        session,
+        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
+        "TPEx Daily Close",
+        timeout=(10, 60),
+        retries=4,
+    ) or []
+    openapi_date = quote_rows_date(openapi_rows)
+    stale = (not openapi_rows) or (today.weekday() < 5 and now_tw.hour >= 15 and openapi_date and openapi_date < today)
+    if openapi_rows and not stale:
+        return openapi_rows
+
+    for day in recent_weekdays(today, lookback=4):
+        payload = fetch_json_payload(
+            session,
+            f"https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date={day.strftime('%Y/%m/%d')}&id=&response=json",
+            f"TPEx dailyQuotes {day.isoformat()}",
+            timeout=(10, 45),
+            retries=3,
+        )
+        rows = parse_tpex_daily_quotes(payload)
+        stamp = quote_rows_date(rows)
+        if rows and stamp and (not openapi_date or stamp >= openapi_date):
+            print(f"[OK] TPEx quotes switched to dailyQuotes ({stamp}, {len(rows)} rows)", flush=True)
+            return rows
+    return openapi_rows
+
+
+def fetch_t86_latest(session, today):
+    last_payload = None
+    for day in recent_weekdays(today, lookback=6):
+        payload = fetch_json_payload(
+            session,
+            f"https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999&date={day.strftime('%Y%m%d')}",
+            f"TWSE T86 (3-Inst) {day.isoformat()}",
+            timeout=(10, 35),
+            retries=4,
+        )
+        last_payload = payload
+        inst_map, stamp = parse_t86_payload(payload)
+        if inst_map:
+            print(f"[OK] TWSE T86 dated {iso_or_none(stamp)}: {len(inst_map)} rows", flush=True)
+            return inst_map, stamp
+        if payload and str(payload.get("stat", "")).upper() != "OK":
+            print(f"[INFO] TWSE T86 {day.isoformat()} not ready ({payload.get('stat')})", flush=True)
+    inst_map, stamp = parse_t86_payload(last_payload)
+    return inst_map, stamp
+
+
+def fetch_tpex_institutional(session):
+    payload = fetch_json_payload(
+        session,
+        "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
+        "TPEx 3-Inst Daily",
+        timeout=(10, 40),
+        retries=4,
+    )
+    inst_map, stamp = parse_tpex_inst_payload(payload)
+    if inst_map:
+        print(f"[OK] TPEx 3-Inst dated {iso_or_none(stamp)}: {len(inst_map)} rows", flush=True)
+    return inst_map, stamp
+
+
 def fetch_institutional_and_margin(session):
     inst_map = {}
     margin_map = {}
+    today = datetime.now(TW_TZ).date()
+    twse_inst, tpex_inst = {}, {}
+    twse_inst_date = tpex_inst_date = None
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        f_t86 = pool.submit(
-            fetch_json_payload,
-            session,
-            "https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999",
-            "TWSE T86 (3-Inst)",
-        )
-        f_tpex_inst = pool.submit(
-            fetch_json_payload,
-            session,
-            "https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading",
-            "TPEx 3-Inst Daily",
-        )
+        f_t86 = pool.submit(fetch_t86_latest, session, today)
+        f_tpex_inst = pool.submit(fetch_tpex_institutional, session)
         f_twse_mrg = pool.submit(
             fetch_json_payload,
             session,
             "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN",
             "TWSE MI_MARGN",
+            (10, 25),
+            3,
         )
         f_tpex_mrg = pool.submit(
             fetch_json_payload,
             session,
             "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance",
             "TPEx Margin Balance",
+            (10, 40),
+            4,
         )
-        t86 = f_t86.result()
-        tpex_inst = f_tpex_inst.result()
+        try:
+            twse_inst, twse_inst_date = f_t86.result()
+        except Exception as exc:
+            print(f"[WARN] TWSE T86 fetch crashed ({type(exc).__name__}: {exc})", flush=True)
+            twse_inst, twse_inst_date = {}, None
+        try:
+            tpex_inst, tpex_inst_date = f_tpex_inst.result()
+        except Exception as exc:
+            print(f"[WARN] TPEx 3-Inst fetch crashed ({type(exc).__name__}: {exc})", flush=True)
+            tpex_inst, tpex_inst_date = {}, None
         twse_margin = f_twse_mrg.result()
         tpex_margin = f_tpex_mrg.result()
 
-    if isinstance(t86, dict) and t86.get("stat") == "OK":
-        fields = t86.get("fields", [])
-        idx_code = 0
-        idx_f1 = next((i for i, f in enumerate(fields) if "外陸資買賣超" in f), 4)
-        idx_f2 = next((i for i, f in enumerate(fields) if "外資自營商買賣超" in f), 7)
-        idx_trust = next((i for i, f in enumerate(fields) if "投信買賣超" in f), 10)
-        idx_dealer = next((i for i, f in enumerate(fields) if f == "自營商買賣超股數"), 11)
-        idx_total = next((i for i, f in enumerate(fields) if "三大法人買賣超" in f), len(fields) - 1)
+    if not isinstance(twse_margin, list) or len(twse_margin) < 500:
+        print("[RETRY] TWSE margin missing after parallel fetch; retrying alone...", flush=True)
+        twse_margin = fetch_json_payload(
+            session,
+            "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN",
+            "TWSE MI_MARGN",
+            timeout=(10, 30),
+            retries=4,
+        )
+    if not isinstance(tpex_margin, list) or len(tpex_margin) < 300:
+        print("[RETRY] TPEx margin missing after parallel fetch; retrying alone...", flush=True)
+        tpex_margin = fetch_json_payload(
+            session,
+            "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance",
+            "TPEx Margin Balance",
+            timeout=(10, 45),
+            retries=4,
+        )
 
-        for row in t86.get("data", []):
-            if len(row) <= idx_total:
-                continue
-            code = str(row[idx_code]).strip()
-            if not code:
-                continue
-            f_shares = safe_float(row[idx_f1]) + safe_float(row[idx_f2])
-            t_shares = safe_float(row[idx_trust])
-            d_shares = safe_float(row[idx_dealer])
-            tot_shares = safe_float(row[idx_total])
-            inst_map[code] = {
-                "foreignNetLots": int(round(f_shares / 1000.0)),
-                "trustNetLots": int(round(t_shares / 1000.0)),
-                "dealerNetLots": int(round(d_shares / 1000.0)),
-                "instNetLots": int(round(tot_shares / 1000.0)),
-            }
+    # If the parallel burst timed out, retry the missing side on its own.
+    if not twse_inst:
+        print("[RETRY] TWSE T86 missing after parallel fetch; retrying alone...", flush=True)
+        twse_inst, twse_inst_date = fetch_t86_latest(session, today)
+    if not tpex_inst:
+        print("[RETRY] TPEx 3-Inst missing after parallel fetch; retrying alone...", flush=True)
+        tpex_inst, tpex_inst_date = fetch_tpex_institutional(session)
 
-    if isinstance(tpex_inst, list):
-        for row in tpex_inst:
-            code = str(row.get("SecuritiesCompanyCode", "")).strip()
-            if not code:
-                continue
-            f_val = 0.0
-            for k, v in row.items():
-                if "ForeignInvestorsInclude" in k and "Difference" in k:
-                    f_val = safe_float(v)
-                    break
-            t_val = safe_float(row.get("SecuritiesInvestmentTrustCompanies-Difference"))
-            d_val = safe_float(row.get("Dealers-Difference"))
-            tot_val = safe_float(row.get("TotalDifference"))
-            inst_map[code] = {
-                "foreignNetLots": int(round(f_val / 1000.0)),
-                "trustNetLots": int(round(t_val / 1000.0)),
-                "dealerNetLots": int(round(d_val / 1000.0)),
-                "instNetLots": int(round(tot_val / 1000.0)),
-            }
+    inst_map = merge_inst_maps(twse_inst, tpex_inst)
 
     if isinstance(twse_margin, list):
         for row in twse_margin:
@@ -558,8 +696,24 @@ def fetch_institutional_and_margin(session):
                 "shortDiff": int(round(s_today - s_prev)),
             }
 
-    print(f"[OK] Chip maps merged: inst={len(inst_map)}, margin={len(margin_map)}", flush=True)
-    return inst_map, margin_map
+    inst_meta = {
+        "twseOk": bool(twse_inst),
+        "tpexOk": bool(tpex_inst),
+        "twseDate": iso_or_none(twse_inst_date),
+        "tpexDate": iso_or_none(tpex_inst_date),
+        "twseCount": len(twse_inst),
+        "tpexCount": len(tpex_inst),
+        "twseMarginOk": isinstance(twse_margin, list) and len(twse_margin) >= 500,
+        "tpexMarginOk": isinstance(tpex_margin, list) and len(tpex_margin) >= 300,
+    }
+    print(
+        f"[OK] Chip maps merged: inst={len(inst_map)} "
+        f"(TWSE {inst_meta['twseCount']}@{inst_meta['twseDate'] or '--'}, "
+        f"TPEx {inst_meta['tpexCount']}@{inst_meta['tpexDate'] or '--'}), "
+        f"margin={len(margin_map)}",
+        flush=True,
+    )
+    return inst_map, margin_map, inst_meta
 
 
 def fetch_ex_dividend_calendar(session, stock_by_code):
@@ -1807,11 +1961,11 @@ def main():
 
     # 2 & 3. Fetch TWSE, TPEx, TDCC, 3-Inst, Margin, and Risk Warnings concurrently
     with ThreadPoolExecutor(max_workers=8) as pool:
-        f_twse_day = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", "TWSE STOCK_DAY_ALL")
+        f_twse_day = pool.submit(fetch_twse_daily_quotes, session)
         f_twse_pe = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL", "TWSE BWIBBU_ALL")
         f_twse_rev = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "TWSE Monthly Revenue")
         f_twse_ind = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "TWSE Industry Info")
-        f_tpex_day = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", "TPEx Daily Close")
+        f_tpex_day = pool.submit(fetch_tpex_daily_quotes, session)
         f_tpex_pe = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", "TPEx PE/Yield/PB")
         f_tpex_rev = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue")
         f_tpex_ind = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info")
@@ -1828,8 +1982,29 @@ def main():
         tpex_rev = f_tpex_rev.result() or []
         tpex_ind = f_tpex_ind.result() or []
         tdcc_map, tdcc_date = f_tdcc.result()
-        inst_map, margin_map = f_inst.result()
+        inst_map, margin_map, inst_meta = f_inst.result()
         notice_codes, punish_map, full_cash = f_risk.result()
+
+    inst_meta = inst_meta or {}
+    if (
+        not inst_meta.get("twseOk")
+        or not inst_meta.get("tpexOk")
+        or not inst_meta.get("twseMarginOk")
+        or not inst_meta.get("tpexMarginOk")
+    ):
+        print("[RETRY] Chip data incomplete after concurrent fetch; retrying after other sources finished...", flush=True)
+        retry_map, retry_margin, retry_meta = fetch_institutional_and_margin(session)
+        if retry_map:
+            inst_map.update(retry_map)
+        for side in ("twse", "tpex"):
+            if retry_meta.get(f"{side}Ok"):
+                inst_meta[f"{side}Ok"] = True
+                inst_meta[f"{side}Date"] = retry_meta.get(f"{side}Date")
+                inst_meta[f"{side}Count"] = retry_meta.get(f"{side}Count")
+            if retry_meta.get(f"{side}MarginOk"):
+                inst_meta[f"{side}MarginOk"] = True
+        if retry_margin:
+            margin_map.update(retry_margin)
 
     # Fallback protection for TDCC / Inst / Margin / Valuation / Revenue from previous cache if API fails
     if not tdcc_map and prev_stocks_by_code:
@@ -1842,22 +2017,36 @@ def main():
                 "shareholders": ps.get("shareholders", 0),
             }
         print("[FALLBACK] TDCC dispersion restored from previous cache.")
+    inst_meta = inst_meta or {}
+    if prev_stocks_by_code and not inst_meta.get("twseOk"):
+        filled = fill_inst_from_cache(inst_map, prev_stocks_by_code, "上市")
+        if filled:
+            used_cache["instFlow"] = True
+            print(f"[FALLBACK] TWSE institutional flow restored from previous cache ({filled} codes).")
+    if prev_stocks_by_code and not inst_meta.get("tpexOk"):
+        filled = fill_inst_from_cache(inst_map, prev_stocks_by_code, "上櫃")
+        if filled:
+            used_cache["instFlow"] = True
+            print(f"[FALLBACK] TPEx institutional flow restored from previous cache ({filled} codes).")
     if not inst_map and prev_stocks_by_code:
         used_cache["instFlow"] = True
-        for c, ps in prev_stocks_by_code.items():
-            inst_map[c] = {
-                "instNetLots": ps.get("instNetLots", 0),
-                "foreignNetLots": ps.get("foreignNetLots", 0),
-                "trustNetLots": ps.get("trustNetLots", 0),
-            }
+        fill_inst_from_cache(inst_map, prev_stocks_by_code, "上市")
+        fill_inst_from_cache(inst_map, prev_stocks_by_code, "上櫃")
         print("[FALLBACK] Institutional flow restored from previous cache.")
+    if prev_stocks_by_code and not inst_meta.get("twseMarginOk"):
+        filled = fill_margin_from_cache(margin_map, prev_stocks_by_code, "上市")
+        if filled:
+            used_cache["marginBalance"] = True
+            print(f"[FALLBACK] TWSE margin restored from previous cache ({filled} codes).")
+    if prev_stocks_by_code and not inst_meta.get("tpexMarginOk"):
+        filled = fill_margin_from_cache(margin_map, prev_stocks_by_code, "上櫃")
+        if filled:
+            used_cache["marginBalance"] = True
+            print(f"[FALLBACK] TPEx margin restored from previous cache ({filled} codes).")
     if not margin_map and prev_stocks_by_code:
         used_cache["marginBalance"] = True
-        for c, ps in prev_stocks_by_code.items():
-            margin_map[c] = {
-                "marginDiff": ps.get("marginDiff", 0),
-                "shortDiff": ps.get("shortDiff", 0),
-            }
+        fill_margin_from_cache(margin_map, prev_stocks_by_code, "上市")
+        fill_margin_from_cache(margin_map, prev_stocks_by_code, "上櫃")
         print("[FALLBACK] Margin balance restored from previous cache.")
     if not notice_codes and not punish_map and prev_stocks_by_code:
         prev_risk_cnt = ((prev_health_sources.get("riskWarnings") or {}).get("count")) or 0
@@ -2327,8 +2516,18 @@ def main():
     health_sources["tdccDispersion"]["dataDate"] = tdcc_date or None
     health_sources["twseRevenue"]["dataDate"] = revenue_month or None
     health_sources["tpexRevenue"]["dataDate"] = revenue_month or None
-    health_sources["instFlow"]["dataDate"] = official_iso or health_sources["twseQuotes"].get("dataDate")
+    health_sources["instFlow"]["dataDate"] = resolve_inst_flow_date(
+        bool(inst_meta.get("twseOk")),
+        bool(inst_meta.get("tpexOk")),
+        inst_meta.get("twseDate"),
+        inst_meta.get("tpexDate"),
+        bool(used_cache.get("instFlow")),
+        prev_health_sources,
+    )
+    health_sources["instFlow"]["twseDate"] = inst_meta.get("twseDate")
+    health_sources["instFlow"]["tpexDate"] = inst_meta.get("tpexDate")
     health_sources["fundamentals"]["dataDate"] = fund_quarter or None
+    preserve_cached_data_dates(health_sources, prev_health_sources)
     if history_coverage(history).get("roeAvailable"):
         health_sources["fundamentals"]["note"] = "單季數字由官方年初累計數相減。ROE 是單季歸屬母公司淨利除以當季期末權益。"
     else:
@@ -2336,6 +2535,10 @@ def main():
     health_warnings = []
     if twse_date and tpex_date and twse_date != tpex_date:
         health_warnings.append(f"交易所行情日期不同：上市 {twse_date}／上櫃 {tpex_date}")
+    inst_twse_date = inst_meta.get("twseDate")
+    inst_tpex_date = inst_meta.get("tpexDate")
+    if inst_twse_date and inst_tpex_date and inst_twse_date != inst_tpex_date:
+        health_warnings.append(f"三大法人日期不同：上市 {inst_twse_date}／上櫃 {inst_tpex_date}")
     for v in health_sources.values():
         if not v["ok"]:
             cnt = v["count"]
