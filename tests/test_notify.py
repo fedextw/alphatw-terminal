@@ -90,6 +90,31 @@ class NotificationTests(unittest.TestCase):
         self.assertFalse(self.state.exists())
         self.send_telegram.assert_not_called()
 
+    def test_designated_dispatch_sends_once_and_blocks_repeat(self):
+        self.env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        self.env["ALPHATW_MORNING_DISPATCH"] = "true"
+        self.assertEqual(self.attempt(8), 0)
+        before = self.state.read_text()
+        self.assertEqual(json.loads(before)["lastSentDate"], "2026-12-03")
+        self.send_telegram.assert_called_once()
+        self.assertEqual(self.attempt(8, 5), 0)
+        self.assertEqual(self.state.read_text(), before)
+        self.send_telegram.assert_called_once()
+        self.env["GITHUB_EVENT_NAME"] = "schedule"
+        self.env.pop("ALPHATW_MORNING_DISPATCH", None)
+        self.assertEqual(self.attempt(9, 35), 0)
+        self.send_telegram.assert_called_once()
+
+    def test_designated_dispatch_still_respects_window_and_branch(self):
+        self.env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        self.env["ALPHATW_MORNING_DISPATCH"] = "true"
+        self.assertEqual(self.attempt(7, 59), 0)
+        self.send_telegram.assert_not_called()
+        self.env["GITHUB_REF"] = "refs/heads/preview"
+        self.assertEqual(self.attempt(8), 0)
+        self.send_telegram.assert_not_called()
+        self.assertFalse(self.state.exists())
+
     def test_outside_window_and_later_schedule_still_sends_once(self):
         self.assertEqual(self.attempt(7, 59), 0)
         self.send_telegram.assert_not_called()

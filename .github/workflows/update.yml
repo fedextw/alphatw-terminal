@@ -2,6 +2,12 @@ name: Auto Update Taiwan & Global Stock Data
 
 on:
   workflow_dispatch:
+    inputs:
+      send_morning_briefing:
+        description: "Send today's 08:00 morning briefing once (Taipei). Leave false to preview only."
+        type: boolean
+        default: false
+        required: false
   schedule:
     # 每天台灣時間 08:00 (UTC 00:00)：固定每日全方面分析與推薦股票推播
     - cron: '0 0 * * *'
@@ -77,11 +83,11 @@ jobs:
         run: python -u scripts/pick_journal.py --evaluate
 
       - name: Preview briefing without sending
-        if: github.event_name == 'workflow_dispatch' && steps.market.outcome == 'success'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.send_morning_briefing != true && github.event.inputs.send_morning_briefing != 'true' && steps.market.outcome == 'success'
         run: python -u scripts/notify.py --dry-run
 
       - name: Send scheduled morning briefing (Telegram / Discord)
-        if: github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch && steps.market.outcome == 'success'
+        if: ${{ steps.market.outcome == 'success' && github.ref_name == github.event.repository.default_branch && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (github.event.inputs.send_morning_briefing == true || github.event.inputs.send_morning_briefing == 'true'))) }}
         id: notify
         continue-on-error: true
         env:
@@ -91,6 +97,8 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
+          GITHUB_REF: ${{ github.ref }}
+          ALPHATW_MORNING_DISPATCH: ${{ github.event.inputs.send_morning_briefing }}
         run: python -u scripts/notify.py
 
       - name: Update simulated AI team book
