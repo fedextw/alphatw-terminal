@@ -213,10 +213,17 @@ def build_daily_0800_report(summary):
     return "\n".join(lines)
 
 
+def _truthy(value):
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def scheduled_window(now, env):
     # GitHub often starts the 08:00 cron many hours late, and a different cron can be the
     # one actually running at 08:00. Send once on any default-branch schedule after 08:00.
-    if env.get("GITHUB_EVENT_NAME") != "schedule":
+    # An external on-time trigger can use workflow_dispatch with send_morning_briefing=true.
+    event = env.get("GITHUB_EVENT_NAME")
+    designated_dispatch = event == "workflow_dispatch" and _truthy(env.get("ALPHATW_MORNING_DISPATCH"))
+    if event != "schedule" and not designated_dispatch:
         return False, "not-morning-schedule"
     default_branch = env.get("ALPHATW_DEFAULT_BRANCH", "").strip()
     if not default_branch or env.get("GITHUB_REF") != f"refs/heads/{default_branch}":
@@ -225,7 +232,7 @@ def scheduled_window(now, env):
     minutes = now_tw.hour * 60 + now_tw.minute
     if not WINDOW_START <= minutes <= WINDOW_END:
         return False, f"outside-taiwan-morning-window ({now_tw:%H:%M})"
-    return True, "morning-schedule"
+    return True, "morning-dispatch" if designated_dispatch else "morning-schedule"
 
 
 class DeliveryRejected(Exception):

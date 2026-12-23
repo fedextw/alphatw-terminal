@@ -942,6 +942,79 @@ def fetch_global_us_and_taiex():
     return global_data, us_leaders, usd_twd, taiex, sox_pct
 
 
+def _taiex_close(candle):
+    try:
+        return float((candle or {}).get("close") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def recompute_taiex_moving_averages(candles, start_date=None):
+    closes = [_taiex_close(x) for x in candles]
+    for i, candle in enumerate(candles):
+        if start_date and str(candle.get("time") or "") < start_date:
+            continue
+        for key, window in (("ma5", 5), ("ma20", 20), ("ma60", 60)):
+            candle[key] = round(sum(closes[i + 1 - window:i + 1]) / window, 2) if i + 1 >= window else None
+    return candles
+
+
+def apply_taiex_change_from_previous_session(taiex):
+    """Index change must use the previous trading day's close, not a gapped series."""
+    candles = list((taiex or {}).get("candles") or [])
+    if len(candles) < 2:
+        return taiex
+    try:
+        price = float(taiex.get("price") or 0)
+        last_close = _taiex_close(candles[-1])
+        prev_close = _taiex_close(candles[-2])
+        if price > 0 and prev_close > 0 and abs(price - last_close) < 0.01:
+            taiex["change"] = round(price - prev_close, 2)
+            taiex["changePct"] = round((price / prev_close - 1.0) * 100.0, 2)
+    except (TypeError, ValueError):
+        pass
+    return taiex
+
+
+def repair_taiex_candle_gaps(taiex, prev_taiex):
+    """Keep already-published TAIEX sessions if Yahoo later blanks that day.
+
+    Yahoo ^TWII daily bars sometimes leave a whole session empty (for example
+    2026-12-22). dropna() then removes that date, the chart skips a day, moving
+    averages shift, and after the close the change is measured against the
+    session before the gap. Restore any previously published trading day that
+    still falls inside the new series, rebuild later moving averages, and
+    recompute the index change from the previous remaining session close.
+    """
+    candles = [dict(x) for x in ((taiex or {}).get("candles") or [])]
+    if len(candles) < 2:
+        return apply_taiex_change_from_previous_session(taiex)
+    have = {str(x.get("time") or "") for x in candles}
+    lo, hi = str(candles[0].get("time") or ""), str(candles[-1].get("time") or "")
+    restored = []
+    for old in (prev_taiex or {}).get("candles") or []:
+        day = str(old.get("time") or "")
+        if day and lo < day < hi and day not in have and _taiex_close(old) > 0:
+            candles.append(dict(old))
+            have.add(day)
+            restored.append(day)
+    candles.sort(key=lambda x: str(x.get("time") or ""))
+    if restored:
+        recompute_taiex_moving_averages(candles, start_date=min(restored))
+        print(
+            f"[REPAIR] taiex candles restored from published history: {', '.join(sorted(restored))}",
+            flush=True,
+        )
+    taiex["candles"] = candles
+    apply_taiex_change_from_previous_session(taiex)
+    if restored:
+        print(
+            f"[REPAIR] taiex change {taiex.get('change')} ({taiex.get('changePct')}%)",
+            flush=True,
+        )
+    return taiex
+
+
 def build_us_supply_chain(us_leaders, usd_twd, stock_by_code):
     leader_map = {u["symbol"]: u for u in us_leaders}
     tsm_q = leader_map.get("TSM", {"price": 0.0, "change": 0.0, "changePct": 0.0})
@@ -2556,6 +2629,13 @@ def main():
         "warnings": health_warnings,
         "nanSanitizedCount": 0,
     }
+
+    try:
+        # Yahoo may blank a previously published session; keep that day and
+        # measure the index change against the previous trading day's close.
+        taiex = repair_taiex_candle_gaps(taiex, prev_taiex)
+    except Exception as exc:
+        print(f"[WARN] taiex candle gap repair failed: {exc}", flush=True)
 
     market_regime = compute_market_regime(taiex, global_data, breadth)
 

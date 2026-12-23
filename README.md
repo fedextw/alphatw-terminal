@@ -15,6 +15,7 @@
 - 驗收動線：手機首頁資料時間 → 搜尋 2330 → 個股淨回測與逐筆成交 → 加入自選 → 事件雷達。
 - 用 `node --test tests/*.test.cjs`、`pip install -r requirements.txt` 安裝依賴，再用 `python -m unittest discover -s tests -p 'test_*.py'` 執行離線測試。
 - 試用版不自動下單。策略與成本為研究模型，不代表獲利。跨裝置同步及事件主動推播不在本版。
+- 晨報預定台北時間 08:00 送出。GitHub 排程常晚啟動；手動 `workflow_dispatch` 預設只預演。若要準時送出當天晨報，對預設分支觸發同一個 `update.yml`，並把輸入 `send_morning_briefing` 設為 `true`。程式仍依 `data/notify_state.json` 同一天只送一次。一般手動執行不要勾這個輸入。
 
 
 ### 選股成績簿（#journal）
