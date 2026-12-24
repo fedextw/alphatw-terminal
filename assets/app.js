@@ -11,6 +11,9 @@ const STATE = {
   indexLoading: null,
   indexState: "idle",
   quoteMeta: new Map(),
+  quoteStamp: new Map(),
+  taiexQuoteStamp: 0,
+  lastLivePayload: null,
   indexQuote: null,
   breadthSnapshot: null,
   currentView: "dashboard",
@@ -60,6 +63,7 @@ const STATE = {
   liveNextAt: 0,
   liveLastFetchTs: 0,
   snapshotTimer: null,
+  intradayTickTimer: null,
   liveViewSyncTimer: null,
   liveVisibleScreenerCodes: [],
   liveFetching: false,
@@ -1131,13 +1135,31 @@ function patchLiveTickerDOM() {
   });
 }
 
+function quoteStampMs(quote) {
+  if (!quote) return NaN;
+  const day = String(quote.date || "").replace(/-/g, "");
+  let time = String(quote.time || "").trim();
+  if (/^\d{2}:\d{2}$/.test(time)) time += ":00";
+  if (!/^\d{8}$/.test(day) || !/^\d{2}:\d{2}:\d{2}$/.test(time)) return NaN;
+  return Date.parse(`${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}T${time}+08:00`);
+}
+
+function isOlderQuoteStamp(incoming, currentStamp) {
+  const next = quoteStampMs(incoming);
+  if (!Number.isFinite(currentStamp) || currentStamp <= 0) return false;
+  if (!Number.isFinite(next)) return true;
+  return next < currentStamp;
+}
+
 function applyLiveQuotesPayload(data) {
   const s = STATE.summary;
   if (!s || !data) return;
 
   // 1. Update TAIEX & live candle on Dashboard chart
-  if (data.taiex && data.taiex.price > 0) {
+  if (data.taiex && data.taiex.price > 0 && !isOlderQuoteStamp(data.taiex, STATE.taiexQuoteStamp)) {
     const tx = data.taiex;
+    const txStamp = quoteStampMs(tx);
+    if (Number.isFinite(txStamp)) STATE.taiexQuoteStamp = txStamp;
     s.taiex = s.taiex || {};
     s.taiex.price = tx.price;
     STATE.indexQuote = AlphaTWResearch.quoteInfo(tx, data.dataStatus, ["trade","bidask"].includes(tx.quoteType) ? "TWSE MIS" : data.source);
@@ -1235,15 +1257,26 @@ function applyLiveQuotesPayload(data) {
   // 3. Patch Taiwan Stock Quotes atomically across stockMap, allStocks, picks, exDividendCalendar & Deep Dive
   const qMap = data.quotes || {};
   const snapDay = s.dataHealth?.tradeDate || "";
+  const acceptedQuotes = {};
   Object.entries(qMap).forEach(([code, q]) => {
     const rawDay = String(q.date || "");
     const isoDay = rawDay.length === 8 ? `${rawDay.slice(0, 4)}-${rawDay.slice(4, 6)}-${rawDay.slice(6, 8)}` : "";
     if (isoDay && snapDay && isoDay < snapDay) return;
+    if (isOlderQuoteStamp(q, STATE.quoteStamp.get(code))) return;
+    const stamp = quoteStampMs(q);
+    if (Number.isFinite(stamp)) STATE.quoteStamp.set(code, stamp);
     const meta = AlphaTWResearch.quoteInfo(q, data.dataStatus, q.quoteType === "trade" || q.quoteType === "bidask" ? "TWSE MIS" : data.source);
     if (!data.isMarketOpen) meta.fresh = false;
     STATE.quoteMeta.set(code, meta);
     syncStockQuoteEverywhere(code, q);
+    acceptedQuotes[code] = q;
   });
+  STATE.lastLivePayload = {
+    ...(STATE.lastLivePayload || {}),
+    ...data,
+    taiex: !isOlderQuoteStamp(data.taiex, STATE.taiexQuoteStamp) && data.taiex ? data.taiex : STATE.lastLivePayload?.taiex,
+    quotes: { ...(STATE.lastLivePayload?.quotes || {}), ...acceptedQuotes },
+  };
 
   // 4. Update US-TW Supply Chain & live TSM ADR Premium against live 2330 price
   if (s.usSupplyChain) {
@@ -1322,8 +1355,8 @@ function applyLiveQuotesPayload(data) {
   } else if (STATE.currentView === "portfolio") {
     const focused = document.activeElement;
     if (!focused?.matches("#view-portfolio input, #view-portfolio textarea, #view-portfolio select")) renderPortfolioView();
-  } else if (STATE.currentView === "deepdive" && STATE.ddCode && qMap[STATE.ddCode]) {
-    const q = qMap[STATE.ddCode];
+  } else if (STATE.currentView === "deepdive" && STATE.ddCode && acceptedQuotes[STATE.ddCode]) {
+    const q = acceptedQuotes[STATE.ddCode];
     const pEl = document.getElementById("ddPrice");
     const cEl = document.getElementById("ddChange");
     if (pEl) {
@@ -1374,7 +1407,7 @@ function applyLiveQuotesPayload(data) {
   evaluateBrowserNotifications();
 
   // 盤中日期列跟這次報價走，不讓快照上的上一個收盤日一直掛著。
-  const compact = String(data.taiex?.date || Object.values(qMap).find((q) => q && q.date)?.date || "");
+  const compact = String((!isOlderQuoteStamp(data.taiex, STATE.taiexQuoteStamp) && data.taiex?.date) || Object.values(acceptedQuotes).find((q) => q && q.date)?.date || "");
   if (/^\d{8}$/.test(compact)) {
     STATE.liveSession = {
       date: `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`,
@@ -1423,7 +1456,7 @@ const MarketDataClient = {
       force: force ? "1" : "0",
       _t: String(Date.now()),
     });
-    const resp = await fetchWithAbort(`/api/quotes?${qs.toString()}`, {}, 8000);
+    const resp = await fetchWithAbort(`/api/quotes?${qs.toString()}`, {}, 9500);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     if (!data.ok) throw new Error(data.error || "報價回應為空");
@@ -1538,6 +1571,8 @@ async function refreshStaticSnapshotSilent() {
         (arr || []).forEach((s) => STATE.stockMap.set(s.code, s))
       );
       (freshSum.smartMoneyPicks || []).forEach((s) => STATE.stockMap.set(s.code, s));
+      // Snapshot reload must not paint an older overlay price over a newer live tick.
+      if (STATE.lastLivePayload) applyLiveQuotesPayload(STATE.lastLivePayload);
     }
     if (freshAll && Array.isArray(freshAll.stocks) && freshAll.stocks.length) {
       STATE.allStocks = freshAll.stocks;
@@ -1854,6 +1889,16 @@ function initLiveRefreshEngine() {
     await refreshStaticSnapshotSilent();
     if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
   }, 5 * 60 * 1000);
+
+  pingIntradayOverlay();
+  if (STATE.intradayTickTimer) clearInterval(STATE.intradayTickTimer);
+  STATE.intradayTickTimer = setInterval(() => {
+    if (!document.hidden) pingIntradayOverlay();
+  }, 10 * 60 * 1000);
+}
+
+function pingIntradayOverlay() {
+  fetch("/api/intraday-tick", { cache: "no-store" }).catch(() => {});
 }
 
 /* ---------- Independent Global & Foreign Indices Engine (/api/indices) ---------- */
@@ -6941,6 +6986,9 @@ async function refreshBookPrices(book) {
     const raw = String(quote.date || "");
     const iso = raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}` : "";
     if (iso && floorDay && iso < floorDay && !data.isMarketOpen) return;
+    if (isOlderQuoteStamp(quote, item._quoteStamp)) return;
+    const stamp = quoteStampMs(quote);
+    if (Number.isFinite(stamp)) item._quoteStamp = stamp;
     item.price = Number(quote.price);
     item.marketValue = bookRoundMoney(item.shares, item.price);
     item.pnl = item.marketValue - Number(item.cost || 0);
@@ -6951,12 +6999,22 @@ async function refreshBookPrices(book) {
   book.marketValue = holdings.reduce((sum, item) => sum + item.marketValue, 0);
   book.equity = Number(book.cash || 0) + book.marketValue;
   book.returnPct = Math.round((book.equity / book.startCash - 1) * 10000) / 100;
-  if (data.taiex && Number(data.taiex.price) > 0 && book.taiexBase) {
+  if (data.taiex && Number(data.taiex.price) > 0 && book.taiexBase && !isOlderQuoteStamp(data.taiex, book._taiexStamp)) {
+    const stamp = quoteStampMs(data.taiex);
+    if (Number.isFinite(stamp)) book._taiexStamp = stamp;
     book.taiex = Number(data.taiex.price);
     book.taiexReturnPct = Math.round((book.taiex / book.taiexBase - 1) * 10000) / 100;
+    if (book.shadow && Number(book.shadow.taiexBase) > 0) {
+      book.shadow.taiex = book.taiex;
+      book.shadow.taiexReturnPct = Math.round((book.shadow.taiex / book.shadow.taiexBase - 1) * 10000) / 100;
+    }
   }
   const stamp = taipeiStamp();
-  book.pricedAt = `${stamp} (台灣時間)`;
+  const quoteClock = String(data.taiex?.time || data.quoteTime || "").trim();
+  const quoteDay = String(data.taiex?.date || "").replace(/-/g, "");
+  const pricedDay = quoteDay.length === 8 ? `${quoteDay.slice(0, 4)}-${quoteDay.slice(4, 6)}-${quoteDay.slice(6, 8)}` : stamp.slice(0, 10);
+  const pricedTime = /^\d{2}:\d{2}/.test(quoteClock) ? quoteClock.slice(0, 5) : stamp.slice(11, 16);
+  book.pricedAt = `${pricedDay} ${pricedTime} (台灣時間)`;
   book.priceNote = data.isMarketOpen ? "盤中估價，買賣仍等收盤才記。" : "收盤後沿用最後報價，正式收盤檔更新後以檔案為準。";
   if (data.isMarketOpen) {
     const hour = `${stamp.slice(0, 13)}:00`;
@@ -6976,6 +7034,22 @@ async function renderAiTeam() {
     const response = await fetch(`/data/ai_team_book.json?t=${Date.now()}`, { cache: "no-store" });
     if (!response.ok) throw new Error("讀不到模擬組合");
     const book = await response.json();
+    const prev = STATE.aiBook;
+    if (prev && String(prev.pricedAt || "") > String(book.pricedAt || "") && String(prev.asOf || prev.lastTradeDate || "") === String(book.asOf || book.lastTradeDate || "")) {
+      book.holdings = prev.holdings;
+      book.equity = prev.equity;
+      book.marketValue = prev.marketValue;
+      book.returnPct = prev.returnPct;
+      book.taiex = prev.taiex;
+      book.taiexReturnPct = prev.taiexReturnPct;
+      if (book.shadow && prev.shadow) {
+        book.shadow.taiex = prev.shadow.taiex;
+        book.shadow.taiexReturnPct = prev.shadow.taiexReturnPct;
+      }
+      book.pricedAt = prev.pricedAt;
+      book.priceNote = prev.priceNote;
+      book.hourlyNav = prev.hourlyNav || book.hourlyNav;
+    }
     STATE.aiBook = book;
     paintAiTeam(root, book);
     const live = await refreshBookPrices(book);

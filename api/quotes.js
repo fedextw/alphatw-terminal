@@ -15,6 +15,13 @@
 const fs = require("fs");
 const path = require("path");
 const { getProviderConfig, fetchCommercialQuotes } = require("./_lib/quote-providers");
+const {
+  taipeiYmd,
+  snapshotPrevClose,
+  resolveYahooPrevClose,
+  applyChange,
+  mergeTwResult,
+} = require("./_lib/quote-session");
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -44,12 +51,14 @@ const US_LEADER_DEFS = [
   { symbol: "SMCI", name: "美超微 SMCI", role: "AI 機櫃與液冷指標" },
 ];
 
-// Warm-instance micro-caches: 6s for Taiwan live quotes (safe for 10s polling), 20s for global indices
+// Warm-instance micro-caches: 4s for Taiwan live quotes (safe for 10s polling), 20s for global indices
 const twQuoteCache = new Map(); // key -> { ts, data }
+let lastGoodTw = { ts: 0, data: null };
 let lastGoodGlobal = { ts: 0, data: null };
 let staticLookupCache = null;
 
 const TW_CACHE_TTL_MS = 4000;
+const TW_LAST_GOOD_MS = 90000;
 const GLOBAL_CACHE_TTL_MS = 20000;
 
 function round2(n) {
@@ -124,7 +133,7 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 4500) {
   }
 }
 
-async function fetchTwseMisBatch(exChannels, timeoutMs = 3800) {
+async function fetchTwseMisBatch(exChannels, timeoutMs = 2800) {
   if (!exChannels.length) return [];
   const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(
     exChannels.join("|")
@@ -133,6 +142,15 @@ async function fetchTwseMisBatch(exChannels, timeoutMs = 3800) {
   if (!resp.ok) throw new Error(`TWSE MIS HTTP ${resp.status}`);
   const json = await resp.json();
   return Array.isArray(json?.msgArray) ? json.msgArray : [];
+}
+
+async function fetchTwseMisBatchWithRetry(exChannels, timeoutMs, retryTimeoutMs) {
+  try {
+    return await fetchTwseMisBatch(exChannels, timeoutMs);
+  } catch (err) {
+    console.warn(`[/api/quotes] TWSE MIS retry after ${err.message}`);
+    return fetchTwseMisBatch(exChannels, retryTimeoutMs);
+  }
 }
 
 function parseMisRow(row, fetchedAt) {
@@ -188,44 +206,64 @@ function parseMisRow(row, fetchedAt) {
   };
 }
 
+function snapshotPrevForSymbol(symbol) {
+  const { byCode, summary } = loadStaticLookup();
+  const today = taipeiYmd();
+  if (symbol === "^TWII" || symbol === "t00") {
+    return snapshotPrevClose({ summary, todayIso: today });
+  }
+  const code = String(symbol || "").replace(/\.(TW|TWO)$/i, "");
+  return snapshotPrevClose({ summary, stock: byCode.get(code), todayIso: today });
+}
+
 async function fetchYahooQuote(symbol) {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-    symbol
-  )}?range=5d&interval=1d`;
-  const resp = await fetchWithTimeout(url, { headers: HTTP_HEADERS }, 3800);
-  if (!resp.ok) return null;
-  const data = await resp.json();
-  const result = data?.chart?.result?.[0];
+  const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
+  let result = null;
+  for (const host of hosts) {
+    try {
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`;
+      const resp = await fetchWithTimeout(url, { headers: HTTP_HEADERS }, 2800);
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      result = data?.chart?.result?.[0] || null;
+      if (result) break;
+    } catch {
+      // Try the backup Yahoo host.
+    }
+  }
   if (!result) return null;
   const meta = result.meta || {};
-  const closes = (result.indicators?.quote?.[0]?.close || []).filter((v) => v != null && Number.isFinite(v));
+  const timestamps = Array.isArray(result.timestamp) ? result.timestamp : [];
+  const rawCloses = result.indicators?.quote?.[0]?.close || [];
+  const closes = rawCloses.filter((v) => v != null && Number.isFinite(v) && v > 0);
   const price = parseNum(meta.regularMarketPrice) ?? (closes.length ? closes[closes.length - 1] : null);
   if (price == null) return null;
-  // previousClose 是前一交易日收盤。chartPreviousClose 常是這段圖的起點，拿來算漲跌會把盤中跌幅放大。
-  const priorBar = closes.length >= 2 ? closes[closes.length - 2] : null;
-  const prevClose =
-    parseNum(meta.previousClose) ??
-    priorBar ??
-    parseNum(meta.chartPreviousClose) ??
-    price;
-  const change = round2(price - prevClose);
-  const changePct = prevClose > 0 ? round2((change / prevClose) * 100) : 0;
+  // previousClose / 當日漲跌點數才是前一交易日收盤。chartPreviousClose 是這段圖的起點；
+  // 日K若把某一天留成空白，直接拿倒數第二根會把漲跌方向算反。
+  const prevClose = resolveYahooPrevClose({
+    meta,
+    timestamps,
+    rawCloses,
+    price,
+    snapshotPrevClose: snapshotPrevForSymbol(symbol),
+  });
+  const moved = applyChange(price, prevClose);
   const ts = meta.regularMarketTime || 0;
   let twTime = "";
   let twDate = "";
   if (ts > 0) {
     const d = new Date((ts + 8 * 3600) * 1000);
-    twDate = d.toISOString().slice(0,10).replace(/-/g,"");
+    twDate = d.toISOString().slice(0, 10).replace(/-/g, "");
     twTime = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}:${String(
       d.getUTCSeconds()
     ).padStart(2, "0")}`;
   }
   return {
     symbol,
-    price: round2(price),
-    prevClose: round2(prevClose),
-    change,
-    changePct,
+    price: moved.price,
+    prevClose: moved.prevClose,
+    change: moved.change,
+    changePct: moved.changePct,
     high: parseNum(meta.regularMarketDayHigh) ?? round2(price),
     low: parseNum(meta.regularMarketDayLow) ?? round2(price),
     open: parseNum(meta.regularMarketOpen) ?? round2(price),
@@ -233,6 +271,25 @@ async function fetchYahooQuote(symbol) {
     time: twTime,
     date: twDate,
     marketState: meta.marketState || "",
+  };
+}
+
+function rememberLastGood(twResult) {
+  if (!twResult) return;
+  lastGoodTw = {
+    ts: Date.now(),
+    data: mergeTwResult(lastGoodTw.data, twResult),
+  };
+}
+
+function fillFromLastGood(twResult) {
+  if (!lastGoodTw.data) return twResult;
+  const merged = mergeTwResult(lastGoodTw.data, twResult || {});
+  return {
+    ...(twResult || lastGoodTw.data),
+    taiex: merged.taiex,
+    otcIndex: merged.otcIndex,
+    quotes: merged.quotes,
   };
 }
 
@@ -448,7 +505,7 @@ module.exports = async function handler(req, res) {
     const prevHit = twQuoteCache.get(cacheKey);
 
     if (!force && prevHit && now - prevHit.ts < TW_CACHE_TTL_MS) {
-      twResult = prevHit.data;
+      twResult = fillFromLastGood(prevHit.data);
       fromCache = true;
     }
 
@@ -505,11 +562,14 @@ module.exports = async function handler(req, res) {
             break;
           }
           try {
-            const batchTimeout = idx === 0 ? 3800 : 3000;
-            const rows = await fetchTwseMisBatch(chunks[idx], batchTimeout);
+            const batchTimeout = idx === 0 ? 3200 : 2400;
+            const rows =
+              idx === 0
+                ? await fetchTwseMisBatchWithRetry(chunks[idx], batchTimeout, 2200)
+                : await fetchTwseMisBatch(chunks[idx], batchTimeout);
             allRows.push(...rows);
             if (idx < chunks.length - 1 && Date.now() - startMs < 3800) {
-              await new Promise((r) => setTimeout(r, 120));
+              await new Promise((r) => setTimeout(r, 80));
             }
           } catch (err) {
             console.warn(`[/api/quotes] TWSE MIS batch ${idx + 1} failed (${err.message})`);
@@ -530,8 +590,23 @@ module.exports = async function handler(req, res) {
         }
       }
 
+      const lastGoodFresh =
+        lastGoodTw.data && Date.now() - lastGoodTw.ts < TW_LAST_GOOD_MS && (lastGoodTw.data.misOk || lastGoodTw.data.commercialOk);
+
+      // If MIS blips, keep the last official ticks instead of jumping to delayed Yahoo prices.
+      if (!commercialOk && !misOk && lastGoodFresh) {
+        twResult = {
+          ...lastGoodTw.data,
+          fallback: true,
+          dataStatus: "realtime",
+          commercialError,
+          source: "前次即時行情備援（官方來源短暫逾時）",
+        };
+        fromCache = true;
+      }
+
       // Tier 2: Yahoo Finance delayed fallback ONLY if both commercial & MIS failed completely
-      if (!commercialOk && !misOk) {
+      if (!twResult && !commercialOk && !misOk) {
         source = "Yahoo Finance 延遲備援（非即時）";
         fallback = true;
         dataStatus = "delayed_fallback";
@@ -550,12 +625,26 @@ module.exports = async function handler(req, res) {
             quotes[c] = { code: c, ...r.value, updatedAt: fetchedAt, quoteType: "yahoo" };
           }
         });
+        const yahooResult = { taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus };
+        twResult = fillFromLastGood(yahooResult);
+        twResult.source = source;
+        twResult.fallback = true;
+        twResult.dataStatus = dataStatus;
       }
 
       // Tier 3: Honest cache fallback if all external APIs timed out (never silently claims realtime!)
-      if (!taiex && Object.keys(quotes).length === 0) {
+      if (!twResult && !taiex && Object.keys(quotes).length === 0) {
         dataStatus = "cache_fallback";
-        if (prevHit?.data) {
+        if (lastGoodTw.data) {
+          twResult = {
+            ...fillFromLastGood(lastGoodTw.data),
+            fallback: true,
+            dataStatus,
+            commercialError,
+            source: "既有記憶體快取備援（外部逾時）",
+          };
+          fromCache = true;
+        } else if (prevHit?.data) {
           twResult = { ...prevHit.data, fallback: true, dataStatus, commercialError, source: "既有記憶體快取備援（外部逾時）" };
           fromCache = true;
         } else {
@@ -564,8 +653,13 @@ module.exports = async function handler(req, res) {
           twResult.commercialError = commercialError;
           fromCache = true;
         }
-      } else {
-        twResult = { taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus };
+      } else if (!twResult) {
+        twResult = fillFromLastGood({ taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus });
+      }
+
+      if (twResult && (twResult.misOk || twResult.commercialOk || twResult.taiex || Object.keys(twResult.quotes || {}).length)) {
+        rememberLastGood(twResult);
+        twResult = fillFromLastGood(twResult);
         if (twQuoteCache.size > 40) twQuoteCache.clear();
         twQuoteCache.set(cacheKey, { ts: now, data: twResult });
       }
@@ -577,6 +671,11 @@ module.exports = async function handler(req, res) {
       twResult.taiex?.time ||
       Object.values(twResult.quotes || {}).find((q) => q && q.time)?.time ||
       fetchedAt.slice(11, 19);
+
+    // Drop any quote that is older than the last accepted tick for this instance.
+    if (lastGoodTw.data) {
+      twResult = fillFromLastGood(twResult);
+    }
 
     return res.status(200).json({
       ok: true,

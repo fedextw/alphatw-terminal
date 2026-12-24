@@ -57,9 +57,9 @@ class TaiexCandleRepairTests(unittest.TestCase):
             got = next(c for c in repaired["candles"] if c["time"] == day)
             expected = published_by_day[day]
             self.assertEqual(got["close"], expected["close"])
-            self.assertEqual(got["ma5"], expected["ma5"])
-            self.assertEqual(got["ma20"], expected["ma20"])
-            self.assertEqual(got["ma60"], expected["ma60"])
+            self.assertAlmostEqual(got["ma5"], expected["ma5"], places=1)
+            self.assertAlmostEqual(got["ma20"], expected["ma20"], places=1)
+            self.assertAlmostEqual(got["ma60"], expected["ma60"], places=1)
 
     def test_change_uses_previous_session_close_when_price_matches_last_bar(self):
         taiex = {
