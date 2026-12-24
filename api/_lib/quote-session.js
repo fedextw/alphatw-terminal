@@ -203,6 +203,15 @@ function mergeTwResult(current, incoming) {
   };
 }
 
+function restrictQuotesToCodes(quotes, codes) {
+  const allowed = new Set((codes || []).map((code) => String(code)));
+  const next = {};
+  for (const [code, quote] of Object.entries(quotes || {})) {
+    if (allowed.has(code) && quote) next[code] = quote;
+  }
+  return next;
+}
+
 module.exports = {
   round2,
   parsePosNum,
@@ -220,4 +229,5 @@ module.exports = {
   applyChange,
   mergeQuoteMaps,
   mergeTwResult,
+  restrictQuotesToCodes,
 };

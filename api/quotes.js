@@ -21,6 +21,7 @@ const {
   resolveYahooPrevClose,
   applyChange,
   mergeTwResult,
+  restrictQuotesToCodes,
 } = require("./_lib/quote-session");
 
 const HTTP_HEADERS = {
@@ -282,14 +283,17 @@ function rememberLastGood(twResult) {
   };
 }
 
-function fillFromLastGood(twResult) {
-  if (!lastGoodTw.data) return twResult;
+function fillFromLastGood(twResult, codes) {
+  if (!lastGoodTw.data) {
+    if (!twResult) return twResult;
+    return { ...twResult, quotes: restrictQuotesToCodes(twResult.quotes, codes) };
+  }
   const merged = mergeTwResult(lastGoodTw.data, twResult || {});
   return {
     ...(twResult || lastGoodTw.data),
     taiex: merged.taiex,
     otcIndex: merged.otcIndex,
-    quotes: merged.quotes,
+    quotes: restrictQuotesToCodes(merged.quotes, codes),
   };
 }
 
@@ -505,7 +509,7 @@ module.exports = async function handler(req, res) {
     const prevHit = twQuoteCache.get(cacheKey);
 
     if (!force && prevHit && now - prevHit.ts < TW_CACHE_TTL_MS) {
-      twResult = fillFromLastGood(prevHit.data);
+      twResult = fillFromLastGood(prevHit.data, allCodes);
       fromCache = true;
     }
 
@@ -595,14 +599,17 @@ module.exports = async function handler(req, res) {
 
       // If MIS blips, keep the last official ticks instead of jumping to delayed Yahoo prices.
       if (!commercialOk && !misOk && lastGoodFresh) {
-        twResult = {
-          ...lastGoodTw.data,
-          fallback: true,
-          dataStatus: "realtime",
-          commercialError,
-          source: "前次即時行情備援（官方來源短暫逾時）",
-        };
-        fromCache = true;
+        const scoped = fillFromLastGood(lastGoodTw.data, allCodes);
+        if (scoped && (scoped.taiex || Object.keys(scoped.quotes || {}).length)) {
+          twResult = {
+            ...scoped,
+            fallback: true,
+            dataStatus: "realtime",
+            commercialError,
+            source: "前次即時行情備援（官方來源短暫逾時）",
+          };
+          fromCache = true;
+        }
       }
 
       // Tier 2: Yahoo Finance delayed fallback ONLY if both commercial & MIS failed completely
@@ -626,7 +633,7 @@ module.exports = async function handler(req, res) {
           }
         });
         const yahooResult = { taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus };
-        twResult = fillFromLastGood(yahooResult);
+        twResult = fillFromLastGood(yahooResult, allCodes);
         twResult.source = source;
         twResult.fallback = true;
         twResult.dataStatus = dataStatus;
@@ -637,7 +644,7 @@ module.exports = async function handler(req, res) {
         dataStatus = "cache_fallback";
         if (lastGoodTw.data) {
           twResult = {
-            ...fillFromLastGood(lastGoodTw.data),
+            ...fillFromLastGood(lastGoodTw.data, allCodes),
             fallback: true,
             dataStatus,
             commercialError,
@@ -654,12 +661,12 @@ module.exports = async function handler(req, res) {
           fromCache = true;
         }
       } else if (!twResult) {
-        twResult = fillFromLastGood({ taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus });
+        twResult = fillFromLastGood({ taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus }, allCodes);
       }
 
       if (twResult && (twResult.misOk || twResult.commercialOk || twResult.taiex || Object.keys(twResult.quotes || {}).length)) {
         rememberLastGood(twResult);
-        twResult = fillFromLastGood(twResult);
+        twResult = fillFromLastGood(twResult, allCodes);
         if (twQuoteCache.size > 40) twQuoteCache.clear();
         twQuoteCache.set(cacheKey, { ts: now, data: twResult });
       }
@@ -674,7 +681,7 @@ module.exports = async function handler(req, res) {
 
     // Drop any quote that is older than the last accepted tick for this instance.
     if (lastGoodTw.data) {
-      twResult = fillFromLastGood(twResult);
+      twResult = fillFromLastGood(twResult, allCodes);
     }
 
     return res.status(200).json({

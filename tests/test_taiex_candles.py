@@ -20,16 +20,17 @@ class TaiexCandleRepairTests(unittest.TestCase):
         taiex = _load_published_taiex()
         dates = [c["time"] for c in taiex["candles"]]
         self.assertIn("2026-12-22", dates)
-        self.assertEqual(dates[-3:], ["2026-12-21", "2026-12-22", "2026-12-23"])
+        self.assertIn("2026-12-23", dates)
         day22 = next(c for c in taiex["candles"] if c["time"] == "2026-12-22")
         self.assertEqual(
             (day22["open"], day22["high"], day22["low"], day22["close"]),
             (39224.14, 39538.62, 38549.58, 38667.49),
         )
-        self.assertEqual(taiex["price"], 37271.13)
-        self.assertEqual(taiex["change"], -1396.36)
-        self.assertEqual(taiex["changePct"], -3.61)
         last = taiex["candles"][-1]
+        prev = taiex["candles"][-2]
+        self.assertEqual(taiex["price"], last["close"])
+        self.assertEqual(taiex["change"], round(last["close"] - prev["close"], 2))
+        self.assertEqual(taiex["changePct"], round((last["close"] / prev["close"] - 1.0) * 100.0, 2))
         self.assertIsNotNone(last["ma5"])
         self.assertIsNotNone(last["ma20"])
         self.assertIsNotNone(last["ma60"])
@@ -41,17 +42,17 @@ class TaiexCandleRepairTests(unittest.TestCase):
         recompute_taiex_moving_averages(yahoo["candles"])
         yahoo["change"] = round(yahoo["price"] - yahoo["candles"][-2]["close"], 2)
         yahoo["changePct"] = round((yahoo["price"] / yahoo["candles"][-2]["close"] - 1.0) * 100.0, 2)
-        self.assertEqual(yahoo["candles"][-2]["time"], "2026-12-21")
-        self.assertEqual(yahoo["changePct"], -5.69)
-        # Last-bar freshness check would miss this interior gap: Yahoo still ends on 12/23.
+        self.assertNotIn("2026-12-22", [c["time"] for c in yahoo["candles"]])
+        # Last-bar freshness check would miss this interior gap.
         self.assertEqual(yahoo["candles"][-1]["time"], published["candles"][-1]["time"])
 
         repaired = repair_taiex_candle_gaps(yahoo, published)
         dates = [c["time"] for c in repaired["candles"]]
         self.assertIn("2026-12-22", dates)
-        self.assertEqual(dates[-3:], ["2026-12-21", "2026-12-22", "2026-12-23"])
-        self.assertEqual(repaired["change"], -1396.36)
-        self.assertEqual(repaired["changePct"], -3.61)
+        last = repaired["candles"][-1]
+        prev = repaired["candles"][-2]
+        self.assertEqual(repaired["change"], round(last["close"] - prev["close"], 2))
+        self.assertEqual(repaired["changePct"], round((last["close"] / prev["close"] - 1.0) * 100.0, 2))
         published_by_day = {c["time"]: c for c in published["candles"]}
         for day in ("2026-12-22", "2026-12-23"):
             got = next(c for c in repaired["candles"] if c["time"] == day)

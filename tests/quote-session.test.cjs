@@ -5,6 +5,7 @@ const {
   applyChange,
   pickNewerQuote,
   mergeTwResult,
+  restrictQuotesToCodes,
   snapshotPrevClose,
   seriesHasGap,
   quoteStampMs,
@@ -90,4 +91,16 @@ test("較舊時間戳的報價不可覆蓋較新報價", () => {
   assert.equal(merged.taiex.price, 37796.92);
   assert.equal(merged.quotes["2330"].price, 2110);
   assert.ok(quoteStampMs(newer) > quoteStampMs(older));
+});
+
+test("合併後的報價只能留下這次請求的股票", () => {
+  const scoped = restrictQuotesToCodes(
+    {
+      2330: { price: 2110, date: "20261224", time: "09:40:00" },
+      2317: { price: 219, date: "20261224", time: "09:21:11" },
+    },
+    ["2330"],
+  );
+  assert.deepEqual(Object.keys(scoped), ["2330"]);
+  assert.equal(scoped["2330"].price, 2110);
 });
