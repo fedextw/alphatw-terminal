@@ -44,7 +44,7 @@
       "path": "/api/intraday-tick",
       "requestMethod": "GET",
       "timezone": "Asia/Taipei",
-      "jitter": 1
+      "jitter": 15
     },
     "after-close-book": {
       "schedule": "40 13 * * 1-5",
