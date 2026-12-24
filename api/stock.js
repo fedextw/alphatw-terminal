@@ -1,8 +1,20 @@
+const fs = require("fs");
+const path = require("path");
+const { resolveYahooPrevClose, snapshotPrevClose, taipeiYmd } = require("./_lib/quote-session");
+
 const YF_HEADERS = {
   "User-Agent":
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
   Accept: "application/json",
 };
+
+function loadPublishedSummary() {
+  try {
+    const file = path.join(process.cwd(), "data", "market_summary.json");
+    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {}
+  return null;
+}
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -539,6 +551,21 @@ module.exports = async (req, res) => {
   const { symbol, meta } = chartData;
   // Keep the original history intact for the backtest: live chart merge mutates.
   let candles = chartData.candles.map((c) => ({ ...c }));
+  if (isIndex) {
+    const published = loadPublishedSummary()?.taiex?.candles || [];
+    if (published.length && candles.length) {
+      const have = new Set(candles.map((c) => c.time));
+      const lo = candles[0].time;
+      const hi = candles[candles.length - 1].time;
+      for (const old of published) {
+        if (old?.time && old.time > lo && old.time < hi && !have.has(old.time) && Number(old.close) > 0) {
+          candles.push({ ...old });
+          have.add(old.time);
+        }
+      }
+      candles.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    }
+  }
   const liveTick = await liveTickPromise;
 
   if (!tfMeta.isIntraday) {
@@ -588,12 +615,19 @@ module.exports = async (req, res) => {
   const last = enrichedCandles[enrichedCandles.length - 1];
   const prev = enrichedCandles[enrichedCandles.length - 2] || last;
   const livePrice = liveTick?.close || last.close;
-  const livePrev = liveTick?.prevClose || prev.close;
+  const publishedPrev = isIndex
+    ? snapshotPrevClose({ summary: loadPublishedSummary(), todayIso: taipeiYmd() })
+    : null;
+  const yahooPrev = resolveYahooPrevClose({
+    meta,
+    price: livePrice,
+    snapshotPrevClose: publishedPrev,
+  });
+  const sessionPrev = liveTick?.prevClose || publishedPrev || yahooPrev || prev.close;
   const price = tfMeta.isIntraday ? livePrice : last.close;
-  const change = round2(price - (tfMeta.isIntraday ? livePrev : prev.close));
-  const changePct = (tfMeta.isIntraday ? livePrev : prev.close)
-    ? round2((change / (tfMeta.isIntraday ? livePrev : prev.close)) * 100)
-    : 0;
+  const basis = tfMeta.isIntraday || (isIndex && String(last.time) === taipeiYmd()) ? sessionPrev : prev.close;
+  const change = round2(price - basis);
+  const changePct = basis ? round2((change / basis) * 100) : 0;
 
   if (chartOnly || isIndex) {
     return res.status(200).json({

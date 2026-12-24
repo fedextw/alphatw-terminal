@@ -93,7 +93,23 @@ function patchSummary(summary, taiex, syncedCount, now = new Date()) {
   next.updatedAt = `${t.stamp} (台灣時間)`;
   next.taiex = next.taiex || {};
   if (taiex && Number(taiex.price) > 0) {
-    const prev = Number(taiex.prevClose) > 0 ? Number(taiex.prevClose) : Number(next.taiex.price) || Number(taiex.price);
+    const candlesForPrev = Array.isArray(next.taiex.candles) ? next.taiex.candles : [];
+    const todayIso = t.date;
+    let snapshotPrev = 0;
+    for (let i = candlesForPrev.length - 1; i >= 0; i--) {
+      const day = String(candlesForPrev[i]?.time || "").slice(0, 10);
+      const close = Number(candlesForPrev[i]?.close);
+      if (day && day < todayIso && close > 0) {
+        snapshotPrev = close;
+        break;
+      }
+    }
+    const prev =
+      Number(taiex.prevClose) > 0
+        ? Number(taiex.prevClose)
+        : snapshotPrev > 0
+        ? snapshotPrev
+        : Number(next.taiex.price) || Number(taiex.price);
     next.taiex.price = Number(taiex.price);
     next.taiex.change = Math.round((next.taiex.price - prev) * 100) / 100;
     next.taiex.changePct = prev ? Math.round(((next.taiex.price - prev) / prev) * 10000) / 100 : next.taiex.changePct;

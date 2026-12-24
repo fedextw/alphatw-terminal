@@ -40,11 +40,11 @@
   ],
   "schedules": {
     "intraday-book": {
-      "schedule": "5 9-13 * * 1-5",
+      "schedule": "*/15 9-13 * * 1-5",
       "path": "/api/intraday-tick",
       "requestMethod": "GET",
       "timezone": "Asia/Taipei",
-      "jitter": 15
+      "jitter": 1
     },
     "after-close-book": {
       "schedule": "40 13 * * 1-5",

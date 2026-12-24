@@ -8,6 +8,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { resolveYahooPrevClose, applyChange } = require("./_lib/quote-session");
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -98,26 +99,16 @@ async function fetchYahooIndex(symbol, timeoutMs = 3600) {
       if (!result) continue;
 
       const meta = result.meta || {};
-      const closes = (result.indicators?.quote?.[0]?.close || []).filter(
-        (v) => v != null && Number.isFinite(v) && v > 0
-      );
+      const timestamps = Array.isArray(result.timestamp) ? result.timestamp : [];
+      const rawCloses = result.indicators?.quote?.[0]?.close || [];
+      const closes = rawCloses.filter((v) => v != null && Number.isFinite(v) && v > 0);
       const price = parsePosNum(meta.regularMarketPrice) ?? (closes.length ? closes[closes.length - 1] : null);
       if (price == null) continue;
 
-      // Prefer previous trading day's close from daily series or chartPreviousClose
-      let prevClose = parsePosNum(meta.previousClose) ?? parsePosNum(meta.chartPreviousClose);
-      if (closes.length >= 2) {
-        const lastSeries = closes[closes.length - 1];
-        const prevSeries = closes[closes.length - 2];
-        // If regularMarketPrice matches latest bar close, prevSeries is the true prior session close
-        if (Math.abs(price - lastSeries) / Math.max(price, 1) < 0.005) {
-          prevClose = prevSeries;
-        }
-      }
-      if (!prevClose || prevClose <= 0) prevClose = price;
-
-      const change = round2(price - prevClose);
-      const changePct = prevClose > 0 ? round2((change / prevClose) * 100) : 0;
+      const prevClose = resolveYahooPrevClose({ meta, timestamps, rawCloses, price });
+      const moved = applyChange(price, prevClose);
+      const change = moved.change;
+      const changePct = moved.changePct;
       const ts = Number(meta.regularMarketTime || 0);
       let marketTime = "";
       if (ts > 0) {
@@ -128,8 +119,8 @@ async function fetchYahooIndex(symbol, timeoutMs = 3600) {
       }
       return {
         symbol,
-        price: round2(price),
-        prevClose: round2(prevClose),
+        price: moved.price,
+        prevClose: moved.prevClose,
         change,
         changePct,
         marketTime,
