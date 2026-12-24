@@ -16,7 +16,7 @@
 - 用 `node --test tests/*.test.cjs`、`pip install -r requirements.txt` 安裝依賴，再用 `python -m unittest discover -s tests -p 'test_*.py'` 執行離線測試。
 - 試用版不自動下單。策略與成本為研究模型，不代表獲利。跨裝置同步及事件主動推播不在本版。
 - 晨報預定台北時間 08:00 送出。GitHub 排程常晚啟動；手動 `workflow_dispatch` 預設只預演。若要準時送出當天晨報，對預設分支觸發同一個 `update.yml`，並把輸入 `send_morning_briefing` 設為 `true`。程式仍依 `data/notify_state.json` 同一天只送一次。一般手動執行不要勾這個輸入。
-- 盤中快照：GitHub `update.yml` 仍排每 10 分鐘，但 GitHub 常整段丟棄排程（例如 2026-12-24 台北早上完全沒有執行紀錄）。Vercel Hobby 的排程最快每 15 分鐘一次，且 jitter 必須為 15 分鐘，因此 `/api/intraday-tick` 改為盤中每 15 分鐘寫入盤中 overlay；頁面在前景時也會每 10 分鐘補打一次。即時畫面仍以 `/api/quotes` 為準，且不會用較舊時間戳覆蓋較新報價。
+- 盤中快照：GitHub `update.yml` 仍排每 10 分鐘，但 GitHub 常整段丟棄排程（例如 2026-12-24 台北早上只在 09:37 跑過一次）。Vercel 要靠 `vercel.json` 的 `crons`（UTC）才會準時打 `/api/intraday-tick`：週一至週五台北 09:00–13:45 每 15 分鐘一次，13:40 再補一次。這條路由會更新模擬組合 overlay，也會把全市場盤中報價寫進 overlay；`/data/all_stocks.json` 與首頁名單會套上這層報價。頁面在前景時也會每 10 分鐘補打一次。即時畫面仍以 `/api/quotes` 為準，且不會用較舊時間戳覆蓋較新報價。盤中若全市場清單超過 20 分鐘沒更新，資料燈會轉黃並寫「全市場清單落後 X 分鐘」。
 
 
 ### 選股成績簿（#journal）

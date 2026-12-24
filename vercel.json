@@ -38,20 +38,14 @@
       ]
     }
   ],
-  "schedules": {
-    "intraday-book": {
-      "schedule": "*/15 9-13 * * 1-5",
+  "crons": [
+    {
       "path": "/api/intraday-tick",
-      "requestMethod": "GET",
-      "timezone": "Asia/Taipei",
-      "jitter": 15
+      "schedule": "*/15 1-5 * * 1-5"
     },
-    "after-close-book": {
-      "schedule": "40 13 * * 1-5",
+    {
       "path": "/api/intraday-tick",
-      "requestMethod": "GET",
-      "timezone": "Asia/Taipei",
-      "jitter": 15
+      "schedule": "40 5 * * 1-5"
     }
-  }
+  ]
 }

@@ -44,3 +44,52 @@ test("證交所收盤檔落後、但盤後同步已補滿全市場：以補到�
   const old = { ...synced, tradeDate: "2026-12-11", sources: { twseQuotes: { dataDate: "2026-12-10" }, tpexQuotes: { dataDate: "2026-12-11" } } };
   assert.equal(L.evaluate(old, at("2026-12-15T08:20:00")).label, "資料過期");
 });
+
+test("盤中全市場清單超過 20 分鐘就轉黃，並寫出落後分鐘", () => {
+  const stale = L.evaluateFreshness({
+    now: at("2026-12-24T10:41:00"),
+    fullMarketAt: "2026-12-24 09:41:18 (台灣時間)",
+    liveAt: "2026-12-24 10:38:15",
+    closeLamp: { ok: true, label: "資料正常" },
+  });
+  assert.equal(stale.tone, "warn");
+  assert.equal(stale.label, "全市場清單落後 59 分鐘");
+  const fresh = L.evaluateFreshness({
+    now: at("2026-12-24T10:00:00"),
+    fullMarketAt: "2026-12-24 09:45:00 (台灣時間)",
+    liveAt: "2026-12-24 09:59:10",
+    closeLamp: { ok: true, label: "資料正常" },
+  });
+  assert.equal(fresh.tone, "ok");
+  assert.equal(fresh.label, "資料新鮮");
+});
+
+test("非盤中不因清單分鐘差轉黃；收盤資料過期仍亮紅燈", () => {
+  const after = L.evaluateFreshness({
+    now: at("2026-12-24T16:00:00"),
+    fullMarketAt: "2026-12-24 09:41:18 (台灣時間)",
+    closeLamp: { ok: true, label: "資料正常", title: "ok" },
+  });
+  assert.equal(after.tone, "ok");
+  const expired = L.evaluateFreshness({
+    now: at("2026-12-24T19:00:00"),
+    fullMarketAt: "2026-12-23 16:30:00 (台灣時間)",
+    closeLamp: { ok: false, label: "資料過期", title: "收盤資料還停在舊日" },
+  });
+  assert.equal(expired.tone, "bad");
+  assert.equal(expired.label, "資料過期");
+});
+
+test("六個來源日期收成一行短寫", () => {
+  assert.equal(
+    L.compactSourceDates([
+      ["上市", "2026-12-23"],
+      ["上櫃", "2026-12-23"],
+      ["集保", "2026-12-18"],
+      ["月營收", "2026-11"],
+      ["季報", "2026Q3"],
+      ["法人", "2026-12-23"],
+    ]),
+    "上市櫃 12/23 · 集保 12/18 · 月營收 11月 · 季報 Q3 · 法人 12/23",
+  );
+});

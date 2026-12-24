@@ -30,5 +30,7 @@ test("前端判定較舊成交時間不可覆蓋較新畫面", () => {
 test("即時更新與快照重載都走單調合併", () => {
   assert.match(src, /function isOlderQuoteStamp/);
   assert.match(src, /if \(STATE\.lastLivePayload\) applyLiveQuotesPayload\(STATE\.lastLivePayload\)/);
+  assert.match(src, /STATE\.allStocksUpdatedAt/);
+  assert.match(src, /existing\._livePatched/);
   assert.match(src, /這次報價比已寫入的盤中快照更舊|isOlderQuoteStamp\(quote, item\._quoteStamp\)/);
 });

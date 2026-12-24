@@ -22,3 +22,16 @@ test("從首頁按鈕會套用預設並打開規則選股", () => {
   assert.match(script, /STATE\.screenFilters = \[\.\.\.keys\]/);
   assert.match(script, /switchView\("alpha"\)/);
 });
+
+test("手機首頁兩份名單各自成塊，日期列收成一行", () => {
+  const css = fs.readFileSync("assets/styles.css", "utf8");
+  assert.match(css, /@media \(max-width: 800px\) \{\s*\.home-preset-grid \{ grid-template-columns: 1fr;/);
+  assert.doesNotMatch(css, /\.home-preset-grid > section \{ display: contents; \}/);
+  assert.match(css, /#sourceDateLine \{ flex: 1 1 100%; white-space: nowrap;/);
+  assert.match(script, /evaluateFreshness/);
+  assert.match(script, /compactSourceDates/);
+  assert.match(html, /id="homePotentialList"/);
+  assert.match(html, /id="homeQualityList"/);
+  assert.equal((dashboard.match(/id="homePotentialList"/g) || []).length, 1);
+  assert.equal((dashboard.match(/id="homeQualityList"/g) || []).length, 1);
+});
