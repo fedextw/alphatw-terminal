@@ -5,6 +5,7 @@
 const STATE = {
   summary: null,
   allStocks: [],
+  allStocksUpdatedAt: "",
   stockMap: new Map(),
   allLoaded: false,
   allLoading: null,
@@ -454,6 +455,7 @@ async function loadFullStockSnapshot() {
     const json = await res.json();
     STATE.allStocks = json.stocks || [];
     STATE.allLoaded = true;
+    STATE.allStocksUpdatedAt = json.updatedAt || json.dataHealth?.fullMarketUpdatedAt || json.dataHealth?.updatedAt || "";
     STATE.allStocks.forEach((s) => {
       const existing = STATE.stockMap.get(s.code);
       if (existing && existing._livePatched) {
@@ -1577,7 +1579,22 @@ async function refreshStaticSnapshotSilent() {
     if (freshAll && Array.isArray(freshAll.stocks) && freshAll.stocks.length) {
       STATE.allStocks = freshAll.stocks;
       STATE.allLoaded = true;
-      STATE.allStocks.forEach((s) => STATE.stockMap.set(s.code, s));
+      STATE.allStocksUpdatedAt = freshAll.updatedAt || freshAll.dataHealth?.fullMarketUpdatedAt || freshAll.dataHealth?.updatedAt || STATE.allStocksUpdatedAt;
+      STATE.allStocks.forEach((s) => {
+        const existing = STATE.stockMap.get(s.code);
+        if (existing && existing._livePatched) {
+          const liveStamp = STATE.quoteStamp.get(s.code);
+          if (!Number.isFinite(liveStamp) || liveStamp >= Date.now() - 20 * 60 * 1000) {
+            s.price = existing.price;
+            s.change = existing.change;
+            s.changePct = existing.changePct;
+            if (existing.volLots > 0) s.volLots = existing.volLots;
+            s._livePatched = true;
+          }
+        }
+        STATE.stockMap.set(s.code, s);
+      });
+      if (STATE.lastLivePayload) applyLiveQuotesPayload(STATE.lastLivePayload);
     }
     if (freshSum?.taiex) {
       const snapshotDay = freshSum.dataHealth?.tradeDate;
@@ -1595,6 +1612,7 @@ async function refreshStaticSnapshotSilent() {
       }
     }
     renderDataHealth();
+    renderHeaderAndTicker();
     renderResearchHome();
     renderProviderStatusUI();
   } catch {}
@@ -1897,8 +1915,13 @@ function initLiveRefreshEngine() {
   }, 10 * 60 * 1000);
 }
 
-function pingIntradayOverlay() {
-  fetch("/api/intraday-tick", { cache: "no-store" }).catch(() => {});
+async function pingIntradayOverlay() {
+  try {
+    await fetch("/api/intraday-tick", { cache: "no-store" });
+    await refreshStaticSnapshotSilent();
+    if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
+    renderMarketDateBar();
+  } catch {}
 }
 
 /* ---------- Independent Global & Foreign Indices Engine (/api/indices) ---------- */
@@ -3219,30 +3242,28 @@ function renderMarketDateBar() {
   const sources = dh.sources || {};
   const dateOf = (key) => sources[key]?.dataDate || sources[key]?.sourceTradeDate || "";
   const lampEl = document.getElementById("dataLamp");   // LAMP_1213
-  if (lampEl && window.AlphaTWLamp) {
-    const lamp = window.AlphaTWLamp.evaluate(dh, new Date());
+  const closeLamp = window.AlphaTWLamp ? window.AlphaTWLamp.evaluate(dh, new Date()) : null;
+  const live = STATE.liveSession;
+  const fullMarketAt = dh.fullMarketUpdatedAt || STATE.allStocksUpdatedAt || dh.updatedAt || "";
+  const liveAt = (live && live.time) ? `${live.date || ""} ${live.time}`.trim() : (STATE.liveLastQuoteAt || "");
+  const lamp = window.AlphaTWLamp?.evaluateFreshness
+    ? window.AlphaTWLamp.evaluateFreshness({
+        now: new Date(),
+        fullMarketAt,
+        liveAt,
+        closeLamp,
+      })
+    : closeLamp;
+  if (lampEl && lamp) {
     lampEl.hidden = false;
-    lampEl.className = "data-lamp " + (lamp.ok ? "ok" : "bad");
+    lampEl.className = "data-lamp " + (lamp.tone || (lamp.ok ? "ok" : "bad"));
     lampEl.textContent = lamp.label;
     lampEl.title = lamp.title;
     lampEl.setAttribute("aria-label", lamp.label + "：" + lamp.title);
   }
-  tradeEl.innerHTML = `行情交易日 <strong>${escapeHtml(dh.tradeDate || "--")}</strong>`;
-  const live = STATE.liveSession;
   const taipeiToday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  if (live && live.date === taipeiToday && live.time) {
-    const session = live.open ? "盤中" : "收盤";
-    const kind = live.delayed ? "延遲報價" : (live.open ? "即時報價" : "收盤價");
-    tradeEl.innerHTML = `${session} <strong>${escapeHtml(live.date)}</strong>　${kind} ${escapeHtml(live.time)}`;
-    if (lampEl && lampEl.classList.contains("ok")) {
-      const closeDay = dh.tradeDate && dh.tradeDate < live.date ? `，收盤檔還是 ${dh.tradeDate}` : "";
-      const note = live.open
-        ? `盤中${kind}到 ${live.time}${closeDay}。18:00 後才要求換成今天的收盤。`
-        : `最近報價 ${live.time}${closeDay}。收盤檔更新後以交易所收盤為準。`;
-      lampEl.title = note;
-      lampEl.setAttribute("aria-label", `${lampEl.textContent}：${note}`);
-    }
-  }
+  const tradeDay = (live && live.date === taipeiToday && live.date) || dh.tradeDate || "--";
+  tradeEl.innerHTML = `交易日 <strong>${escapeHtml(tradeDay)}</strong>`;
   const expected = expectedTradeDate();
   // 2026-12-15：與資料燈號同一套判斷——盤後同步補滿全市場時，落後的來源日期視為已補到 tradeDate
   const lampSync = window.AlphaTWLamp && window.AlphaTWLamp.overlayCoversMarket
@@ -3257,7 +3278,18 @@ function renderMarketDateBar() {
     ["季報", dateOf("fundamentals")],
     ["法人", dateOf("instFlow")],
   ].filter((item) => item[1]).map(([label, value]) => `${label} ${value}`);
-  sourceEl.textContent = bits.join(" · ") || "各來源日期尚未標記";
+  const compactDates = window.AlphaTWLamp?.compactSourceDates
+    ? window.AlphaTWLamp.compactSourceDates([
+        ["上市", effDate("twseQuotes")],
+        ["上櫃", effDate("tpexQuotes")],
+        ["集保", dh.tdccDate || dateOf("tdccDispersion")],
+        ["月營收", dateOf("twseRevenue")],
+        ["季報", dateOf("fundamentals")],
+        ["法人", dateOf("instFlow")],
+      ])
+    : bits.join(" · ");
+  sourceEl.textContent = compactDates || "各來源日期尚未標記";
+  sourceEl.title = bits.join(" · ") || sourceEl.textContent;
   const official = ["twseQuotes", "tpexQuotes"].map(effDate).filter(Boolean).sort();
   const oldest = official[0] || dh.tradeDate;
   const stale = Boolean(oldest && expected && oldest < expected);
@@ -3270,7 +3302,7 @@ function renderMarketDateBar() {
   else banner.textContent = stale ? `收盤資料還停在 ${oldest}，尚未更新到 ${expected}。` : "";
 }
 
-setInterval(() => { try { renderMarketDateBar(); } catch (e) {} }, 5 * 60 * 1000);   // LAMP_1213：不重新整理頁面，過了 18:00 也會自己變燈
+setInterval(() => { try { renderMarketDateBar(); } catch (e) {} }, 60 * 1000);   // LAMP_1213：不重新整理頁面，過了 18:00 也會自己變燈
 
 function screenRowsFor(keys) {
   if (!keys.length) return null;

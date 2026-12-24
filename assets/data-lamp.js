@@ -41,6 +41,92 @@
   function overlayCoversMarket(synced, total) {
     return total > 0 && synced >= Math.ceil(total * 0.9);
   }
+  function taipeiClock(now) {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Taipei", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(now || new Date());
+    const get = (type) => parts.find((p) => p.type === type).value;
+    return { weekday: get("weekday"), hm: Number(get("hour")) * 60 + Number(get("minute")) };
+  }
+  function inTradingHours(now) {
+    const day = taipei(now);
+    if (!isTradingDay(day.iso)) return false;
+    const t = taipeiClock(now);
+    return t.hm >= 9 * 60 && t.hm <= 13 * 60 + 30;
+  }
+  function parseStampMs(value) {
+    const raw = String(value || "");
+    const m = raw.match(/(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/);
+    if (!m) return NaN;
+    return Date.parse(m[1] + "T" + m[2] + ":" + (m[3] || "00") + "+08:00");
+  }
+  function lagMinutes(stamp, now) {
+    const ms = parseStampMs(stamp);
+    if (!Number.isFinite(ms)) return null;
+    return Math.max(0, Math.floor(((now || new Date()).getTime() - ms) / 60000));
+  }
+  function evaluateFreshness(opts) {
+    const now = (opts && opts.now) || new Date();
+    const trading = opts && typeof opts.trading === "boolean" ? opts.trading : inTradingHours(now);
+    const fullMarketAt = (opts && (opts.fullMarketAt || opts.fullMarketUpdatedAt)) || "";
+    const liveAt = (opts && (opts.liveAt || opts.liveQuoteAt)) || "";
+    const closeLamp = (opts && opts.closeLamp) || null;
+    const lag = lagMinutes(fullMarketAt, now);
+    if (trading && lag != null && lag > 20) {
+      return {
+        ok: false,
+        tone: "warn",
+        lagMinutes: lag,
+        label: "全市場清單落後 " + lag + " 分鐘",
+        title: "盤中全市場清單已超過 20 分鐘沒更新。畫面上的個股報價仍會盡量用即時行情覆蓋。",
+        fullMarketAt, liveAt,
+      };
+    }
+    if (closeLamp && closeLamp.ok === false) {
+      return {
+        ok: false,
+        tone: "bad",
+        lagMinutes: lag,
+        label: closeLamp.label || "資料過期",
+        title: closeLamp.title || "收盤資料還沒更新到應有的日期。",
+        fullMarketAt, liveAt,
+      };
+    }
+    const clock = String(liveAt || fullMarketAt || "").match(/(\d{2}:\d{2})/);
+    return {
+      ok: true,
+      tone: "ok",
+      lagMinutes: lag,
+      label: "資料新鮮",
+      title: clock
+        ? "盤中報價與全市場清單都在可用範圍內（最近 " + clock[1] + "）。"
+        : "盤中報價與全市場清單都在可用範圍內。",
+      fullMarketAt, liveAt,
+    };
+  }
+  function compactSourceDates(bits) {
+    const rows = Array.isArray(bits) ? bits.filter((item) => item && item[1]) : [];
+    const short = (value) => {
+      const s = String(value || "");
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s.slice(5).replace("-", "/");
+      if (/^\d{4}-\d{2}$/.test(s)) return s.slice(5) + "月";
+      if (/^\d{4}Q[1-4]$/.test(s)) return s.slice(4);
+      return s;
+    };
+    const twse = rows.find((item) => item[0] === "上市");
+    const tpex = rows.find((item) => item[0] === "上櫃");
+    const out = [];
+    if (twse && tpex && twse[1] === tpex[1]) out.push("上市櫃 " + short(twse[1]));
+    else {
+      if (twse) out.push("上市 " + short(twse[1]));
+      if (tpex) out.push("上櫃 " + short(tpex[1]));
+    }
+    rows.forEach((item) => {
+      if (item[0] === "上市" || item[0] === "上櫃") return;
+      out.push(item[0] + " " + short(item[1]));
+    });
+    return out.join(" · ");
+  }
   function evaluate(dh, now) {
     const expected = expectedTradeDate(now);
     const src = (dh && dh.sources) || {};
@@ -65,5 +151,8 @@
         : "收盤資料還停在 " + md(oldest) + "，應該已更新到 " + md(expected) + "。",
     };
   }
-  return { evaluate, overlayCoversMarket, expectedTradeDate, isTradingDay, HOLIDAYS, GRACE_HOUR };
+  return {
+    evaluate, overlayCoversMarket, expectedTradeDate, isTradingDay, HOLIDAYS, GRACE_HOUR,
+    evaluateFreshness, inTradingHours, lagMinutes, parseStampMs, compactSourceDates,
+  };
 });
