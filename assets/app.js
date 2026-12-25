@@ -151,11 +151,16 @@ function renderRiskBadges(flags, riskDetail = "", nextExDiv = null) {
 
 function updateMarketStatusIndicator() {
   const now = new Date();
-  const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
-  const tw = new Date(utcMs + 8 * 3600000);
-  const day = tw.getDay(); // 0=Sun, 6=Sat
-  const hm = tw.getHours() * 100 + tw.getMinutes();
-  const isOpen = day >= 1 && day <= 5 && hm >= 900 && hm <= 1330;
+  let isOpen = false;
+  if (window.AlphaTWLamp && typeof window.AlphaTWLamp.inTradingHours === "function") {
+    isOpen = window.AlphaTWLamp.inTradingHours(now);
+  } else {
+    const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
+    const tw = new Date(utcMs + 8 * 3600000);
+    const day = tw.getDay(); // 0=Sun, 6=Sat
+    const hm = tw.getHours() * 100 + tw.getMinutes();
+    isOpen = day >= 1 && day <= 5 && hm >= 900 && hm <= 1330;
+  }
 
   const dot = document.getElementById("marketStatusDot");
   const txt = document.getElementById("marketStatusText");
@@ -578,6 +583,9 @@ function setQuoteStatus(id, info, fallback) {
   el.dataset.kind = info?.fresh ? "fresh" : "check";
 }
 function taipeiSession(now = new Date()) {
+  if (window.AlphaTWLamp && typeof window.AlphaTWLamp.inTradingHours === "function") {
+    return { open: window.AlphaTWLamp.inTradingHours(now) };
+  }
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Taipei", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   }).formatToParts(now);
