@@ -48,11 +48,15 @@
     const get = (type) => parts.find((p) => p.type === type).value;
     return { weekday: get("weekday"), hm: Number(get("hour")) * 60 + Number(get("minute")) };
   }
-  function inTradingHours(now) {
+  function isMarketOpen(now, closeMinute) {
     const day = taipei(now);
     if (!isTradingDay(day.iso)) return false;
     const t = taipeiClock(now);
-    return t.hm >= 9 * 60 && t.hm <= 13 * 60 + 30;
+    const close = Number.isFinite(closeMinute) ? closeMinute : 13 * 60 + 30;
+    return t.hm >= 9 * 60 && t.hm <= close;
+  }
+  function inTradingHours(now) {
+    return isMarketOpen(now, 13 * 60 + 30);
   }
   function parseStampMs(value) {
     const raw = String(value || "");
@@ -153,6 +157,6 @@
   }
   return {
     evaluate, overlayCoversMarket, expectedTradeDate, isTradingDay, HOLIDAYS, GRACE_HOUR,
-    evaluateFreshness, inTradingHours, lagMinutes, parseStampMs, compactSourceDates,
+    evaluateFreshness, inTradingHours, isMarketOpen, lagMinutes, parseStampMs, compactSourceDates,
   };
 });

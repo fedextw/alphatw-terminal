@@ -23,6 +23,7 @@ const {
   mergeTwResult,
   restrictQuotesToCodes,
 } = require("./_lib/quote-session");
+const Lamp = require("../assets/data-lamp.js");
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -94,11 +95,9 @@ function getTaiwanNowString() {
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss} (台灣時間)`;
 }
 
-function isTaiwanMarketOpenNow() {
-  const tw = new Date(Date.now() + 8 * 3600 * 1000);
-  const day = tw.getUTCDay();
-  const hm = tw.getUTCHours() * 100 + tw.getUTCMinutes();
-  return day >= 1 && day <= 5 && hm >= 900 && hm <= 1335;
+function isTaiwanMarketOpenNow(now = new Date()) {
+  // 一般交易日仍看到 13:35；週末與證交所休市日（含資料燈同一份清單）一律休市。
+  return Lamp.isMarketOpen(now, 13 * 60 + 35);
 }
 
 function loadStaticLookup() {
@@ -484,7 +483,7 @@ function buildStaticFallbackTw(tseCodes, otcCodes) {
   };
 }
 
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
@@ -734,4 +733,7 @@ module.exports = async function handler(req, res) {
       usdTwd: summary?.usSupplyChain?.usdTwd || null,
     });
   }
-};
+}
+
+handler.isTaiwanMarketOpenNow = isTaiwanMarketOpenNow;
+module.exports = handler;

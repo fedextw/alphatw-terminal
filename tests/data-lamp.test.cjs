@@ -5,6 +5,20 @@ const L = require("../assets/data-lamp.js");
 const at = (iso) => new Date(iso + "+08:00");
 const dh = (twse, tpex) => ({ tradeDate: twse, sources: { twseQuotes: { dataDate: twse }, tpexQuotes: { dataDate: tpex } } });
 
+test("休市日與週末盤中時段不算開盤，一般交易日 09:00–13:30 仍開盤", () => {
+  assert.equal(L.isTradingDay("2026-12-25"), false);
+  assert.equal(L.inTradingHours(at("2026-12-25T09:13:00")), false);
+  assert.equal(L.inTradingHours(at("2026-12-25T10:00:00")), false);
+  assert.equal(L.inTradingHours(at("2026-12-26T10:00:00")), false); // 週六
+  assert.equal(L.inTradingHours(at("2026-12-27T10:00:00")), false); // 週日
+  assert.equal(L.inTradingHours(at("2026-12-24T09:00:00")), true);
+  assert.equal(L.inTradingHours(at("2026-12-24T13:30:00")), true);
+  assert.equal(L.inTradingHours(at("2026-12-24T13:31:00")), false);
+  assert.equal(L.inTradingHours(at("2026-12-24T08:59:00")), false);
+  assert.equal(L.isMarketOpen(at("2026-12-24T13:35:00"), 13 * 60 + 35), true);
+  assert.equal(L.isMarketOpen(at("2026-12-25T13:35:00"), 13 * 60 + 35), false);
+});
+
 test("週末與假日不開盤：沿用最近一個營業日，不誤報過期", () => {
   assert.equal(L.expectedTradeDate(at("2026-12-13T06:30:00")), "2026-12-11"); // 週日
   assert.equal(L.expectedTradeDate(at("2026-12-12T23:00:00")), "2026-12-11"); // 週六晚
