@@ -6703,6 +6703,40 @@ function bookRiskLine(item) {
   return `<p class="book-risk${warn ? " book-risk-warn" : ""}"><strong>現價位置</strong>　${parts.join("　｜　")}</p>`;
 }
 
+function bookBenchmarkCardHtml(book) {
+  const card = window.AlphaTWStudyInsights?.computeAiTeamBenchmarkCard?.(book);
+  if (!card) return "";
+  let vsText = "尚無同期加權指數比較";
+  if (card.vsTaiexPct != null) {
+    if (Math.abs(card.vsTaiexPct) < 0.005) vsText = "與加權指數幾乎持平";
+    else vsText = (card.vsTaiexPct > 0 ? "跑贏大盤 " : "落後大盤 ") + Math.abs(card.vsTaiexPct).toFixed(2) + " 個百分點";
+  }
+  const stockLine = (item) =>
+    `<button type="button" class="screen-diff-stock" onclick="openStockDeepDive('${escapeHtml(item.code)}')">${escapeHtml(item.code)} ${escapeHtml(item.name)}</button><span class="${chgClass(item.pnl)}">${signedMoney(item.pnl)} 元</span>`;
+  const dragText = card.drags.length
+    ? card.drags.map(stockLine).join("、")
+    : "目前持股沒有虧損，沒有拖累淨值的個股。";
+  const helpText = card.helps.length
+    ? card.helps.map(stockLine).join("、")
+    : "目前持股還沒有賺錢的個股。";
+  const when = card.pricedAt ? `估價 ${card.pricedAt}` : (card.asOf ? `資料日 ${card.asOf}` : "");
+  return `
+    <section class="card book-benchmark-card" aria-label="與加權指數對照">
+      <div class="book-weekly-head">
+        <h2>與加權指數對照</h2>
+        <span class="book-weekly-period">${escapeHtml(when)}</span>
+      </div>
+      <div class="book-benchmark-grid">
+        <div class="book-weekly-item"><span>目前淨值</span><strong>${fmtInt(card.equity)} 元</strong></div>
+        <div class="book-weekly-item"><span>累計報酬</span><strong class="${chgClass(card.returnPct)}">${fmtSignedPct(card.returnPct)}</strong></div>
+        <div class="book-weekly-item"><span>同期加權指數</span><strong class="${chgClass(card.taiexReturnPct)}">${card.taiexReturnPct == null ? "—" : fmtSignedPct(card.taiexReturnPct)}</strong></div>
+        <div class="book-weekly-item"><span>超額表現</span><strong class="${chgClass(card.vsTaiexPct)}">${escapeHtml(vsText)}</strong></div>
+      </div>
+      <p class="book-benchmark-line"><strong>目前最拖累淨值</strong>　${dragText}</p>
+      <p class="book-benchmark-line"><strong>目前貢獻最多</strong>　${helpText}</p>
+    </section>`;
+}
+
 function bookWeeklySummaryHtml(book) {
   const w = window.AlphaTWStudyInsights?.computeAiTeamWeeklySummary?.(book);
   if (!w) return "";
@@ -6865,6 +6899,7 @@ function aiTeamHtml(book) {
       <div class="book-kpi"><span>現金</span><strong>${fmtInt(book.cash)}</strong></div>
       <div class="book-kpi"><span>實驗進度</span><strong class="book-day">${escapeHtml(book.dayLabel || "")}</strong></div>
     </div>
+    ${bookBenchmarkCardHtml(book)}
     ${bookWeeklySummaryHtml(book)}
     ${shadowCompareLine(book)}
     <p class="book-priced">${escapeHtml(book.pricedAt ? `最後估價 ${book.pricedAt}` : "估價時間還沒有")}${book.priceNote ? `。${escapeHtml(String(book.priceNote).replace(/^[。．\s]+/, ""))}` : ""}</p>

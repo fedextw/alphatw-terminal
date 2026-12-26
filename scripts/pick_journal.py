@@ -57,6 +57,33 @@ SIGNALS = (
     "shareholdersDelta", "instNetLots", "instVolRatio", "ret20d", "pos20Pct", "volRatio",
     "etfCategory", "rating", "stage", "nextExDiv",
 )
+LAMP_SCRIPT = ROOT / "assets/data-lamp.js"
+_MARKET_HOLIDAYS = None
+
+
+def market_holidays():
+    """Same TWSE closed-session list as the site header and /api/quotes."""
+    global _MARKET_HOLIDAYS
+    if _MARKET_HOLIDAYS is None:
+        text = LAMP_SCRIPT.read_text(encoding="utf-8")
+        found = re.search(r"const HOLIDAYS = new Set\(\[(.*?)\]\);", text, re.S)
+        if not found:
+            raise ValueError("找不到台灣股市休市日清單")
+        days = set(re.findall(r"\d{4}-\d{2}-\d{2}", found.group(1)))
+        if "2026-12-25" not in days:
+            raise ValueError("休市日清單缺少已知休市日")
+        _MARKET_HOLIDAYS = days
+    return _MARKET_HOLIDAYS
+
+
+def is_trading_day(day):
+    return day.weekday() < 5 and day.isoformat() not in market_holidays()
+
+
+def session_on_or_before(day):
+    while not is_trading_day(day):
+        day -= timedelta(days=1)
+    return day
 
 
 def date_iso(raw):
@@ -101,10 +128,10 @@ def load_journal(path):
 def expected_close_day(now):
     """Session that should already have a frozen close list."""
     now = now.astimezone(TAIPEI)
-    day = now.date() - timedelta(days=1 if now.hour < 15 or now.weekday() >= 5 else 0)
-    while day.weekday() >= 5:
+    day = now.date()
+    if now.hour < 15 or not is_trading_day(day):
         day -= timedelta(days=1)
-    return day
+    return session_on_or_before(day)
 
 
 def snapshot_clock(snap):
@@ -151,7 +178,7 @@ def capture(journal, raw_snapshot, now, source_commit=None, allow_seed=False):
             print(f"[journal] skip capture: both listing markets must have fresh quotes for {source_date}")
             return False
         created = snapshot_clock(snap)
-        same_day = source_date == now.date().isoformat() and now.hour >= 15 and now.weekday() < 5
+        same_day = source_date == now.date().isoformat() and now.hour >= 15 and is_trading_day(now.date())
         backfill = source_date == expected_close_day(now).isoformat() and overlay_count == 0
         if same_day:
             if not created or created.date() != now.date() or created.hour < 15 or created > now:
@@ -418,9 +445,7 @@ def write_journal(path, journal):
 def record_capture_status(journal, now, market_date, captured):
     now = now.astimezone(TAIPEI)
     expected_day = now.date() - timedelta(days=int(now.hour < 15))
-    while expected_day.weekday() >= 5:
-        expected_day -= timedelta(days=1)
-    expected = expected_day.isoformat()
+    expected = session_on_or_before(expected_day).isoformat()
     existing = any(c["publishedDate"] == expected and c["sourceTradeDate"] == expected
                    for c in journal["cohorts"])
     status = "captured" if captured else "already-captured" if existing else "missed"

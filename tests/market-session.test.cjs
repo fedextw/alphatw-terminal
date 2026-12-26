@@ -23,5 +23,5 @@ test("頁首與研究報價時段改走資料燈休市清單", () => {
   assert.match(script, /AlphaTWLamp\.inTradingHours/);
   assert.match(script, /台股休市中（最新收盤結算）/);
   assert.match(html, /data-lamp\.js\?v=20261225-holiday1/);
-  assert.match(html, /app\.js\?v=20261225-holiday1/);
+  assert.match(html, /app\.js\?v=20261226-bench1/);
 });
