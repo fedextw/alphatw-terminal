@@ -38,6 +38,24 @@ class CaptureRegressionTests(unittest.TestCase):
         self.assertEqual(state["captureStatus"]["status"], "missed")
         self.assertFalse(state["cohorts"])
 
+    def test_holiday_and_following_weekend_keep_previous_session_not_missed(self):
+        self.assertIn("2026-12-25", journal.market_holidays())
+        self.assertFalse(journal.is_trading_day(time("2026-12-25T12:00:00").date()))
+        self.assertEqual(journal.expected_close_day(time("2026-12-25T18:00:00")).isoformat(), "2026-12-24")
+        self.assertEqual(journal.expected_close_day(time("2026-12-26T13:42:01")).isoformat(), "2026-12-24")
+        state = new_journal()
+        self.assertTrue(journal.capture(state, make_snapshot("2026-12-24"), time("2026-12-24T15:40:00")))
+        holiday = time("2026-12-25T18:10:00")
+        self.assertFalse(journal.capture(state, make_snapshot("2026-12-24"), holiday))
+        self.assertTrue(journal.record_capture_status(state, holiday, "2026-12-24", False))
+        self.assertEqual(state["captureStatus"]["expectedTradeDate"], "2026-12-24")
+        self.assertEqual(state["captureStatus"]["status"], "already-captured")
+        saturday = time("2026-12-26T13:42:01")
+        self.assertTrue(journal.record_capture_status(state, saturday, "2026-12-24", False))
+        self.assertEqual(state["captureStatus"]["expectedTradeDate"], "2026-12-24")
+        self.assertEqual(state["captureStatus"]["status"], "already-captured")
+        self.assertEqual(len(state["cohorts"]), 1)
+
     def test_does_not_archive_a_stale_intraday_snapshot(self):
         raw = json.loads(make_snapshot("2026-12-04"))
         raw["updatedAt"] = "2026-12-04 12:12:00 (台灣時間)"

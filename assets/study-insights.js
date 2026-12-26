@@ -250,6 +250,37 @@
     };
   }
 
+  function holdingSlice(item) {
+    return {
+      code: String(item.code),
+      name: item.name || String(item.code),
+      pnl: Number(item.pnl),
+      pnlPct: Number.isFinite(Number(item.pnlPct)) ? Number(item.pnlPct) : null,
+    };
+  }
+
+  function computeAiTeamBenchmarkCard(book) {
+    if (!book || typeof book !== "object") return null;
+    const equity = Number(book.equity);
+    const returnPct = Number.isFinite(Number(book.returnPct)) ? Number(book.returnPct) : null;
+    const taiexReturnPct = Number.isFinite(Number(book.taiexReturnPct)) ? Number(book.taiexReturnPct) : null;
+    if (!(equity > 0) || returnPct == null) return null;
+    const vsTaiexPct = taiexReturnPct != null ? returnPct - taiexReturnPct : null;
+    const holdings = (Array.isArray(book.holdings) ? book.holdings : [])
+      .filter((h) => h && h.code && Number.isFinite(Number(h.pnl)));
+    const ranked = [...holdings].sort((a, b) => Number(a.pnl) - Number(b.pnl) || String(a.code).localeCompare(String(b.code)));
+    return {
+      equity,
+      returnPct,
+      taiexReturnPct,
+      vsTaiexPct,
+      pricedAt: book.pricedAt || "",
+      asOf: safeDate(book.asOf),
+      drags: ranked.filter((h) => Number(h.pnl) < 0).slice(0, 3).map(holdingSlice),
+      helps: [...ranked].reverse().filter((h) => Number(h.pnl) > 0).slice(0, 2).map(holdingSlice),
+    };
+  }
+
   function nextRevenueDeadline(period) {
     if (!/^\d{4}-\d{2}$/.test(String(period || ""))) return null;
     const [y, m] = String(period).split("-").map(Number);
@@ -337,6 +368,7 @@
   const api = {
     computeScreenDiff,
     computeAiTeamWeeklySummary,
+    computeAiTeamBenchmarkCard,
     collectUpcoming48hEvents,
     calendarDayDiff,
     isoWeekMonday,

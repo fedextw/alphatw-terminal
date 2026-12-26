@@ -13,6 +13,28 @@
   const price = x => finite(x) ? x.toLocaleString("zh-TW",{maximumFractionDigits:3}) : "—";
   const compare = x => x?.benchmarkGrossReturnPct ?? x?.benchmarkNetReturnPct;
   let model, parent, stockLink, promise, days = "d5";
+  function lampApi() {
+    return root.AlphaTWLamp || (typeof globalThis !== "undefined" ? globalThis.AlphaTWLamp : null);
+  }
+  function isClosedSession(iso) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ""))) return false;
+    const lamp = lampApi();
+    if (lamp && typeof lamp.isTradingDay === "function") return !lamp.isTradingDay(iso);
+    const dow = new Date(iso + "T00:00:00Z").getUTCDay();
+    return dow === 0 || dow === 6;
+  }
+  function captureMissNote(raw) {
+    const cap = raw && raw.captureStatus;
+    if (!cap || cap.status !== "missed") return "";
+    const expected = cap.expectedTradeDate;
+    if (isClosedSession(expected)) return "";
+    const archived = (raw.cohorts || []).some((c) => c && (
+      c.sourceTradeDate === expected || (c.publishedDate === expected && c.captureMode !== "observed-seed")
+    ));
+    if (archived) return "";
+    const checked = cap.checkedAt ? String(cap.checkedAt).slice(0, 16).replace("T", " ") : "";
+    return ` ${expected} 盤後名單未歸檔（檢查時間：${checked} 台灣時間）。`;
+  }
 
   function stats(rows, horizon) {
     const done = rows.map(x=>x.outcomes?.[horizon]).filter(o=>o?.status==="realized" && finite(o.netReturnPct));
@@ -79,8 +101,8 @@
       const hit = filterRows.filter(row => row.filtersPassed.length).length;
       status.textContent += ` 其中 ${hit}/${filterRows.length} 檔在凍結當下有通過至少一項新濾網。`;
     }
-    if (model?.captureStatus?.status === "missed") status.textContent +=
-      ` ${model.captureStatus.expectedTradeDate} 盤後名單未歸檔（檢查時間：${model.captureStatus.checkedAt?.slice(0,16).replace("T"," ")} 台灣時間）。`;
+    const missedNote = captureMissNote(model);
+    if (missedNote) status.textContent += missedNote;
     kpis.replaceChildren(...[
       ["已結算／原始名單",`${st.done} / ${st.total}`],
       ["平均淨報酬（已結算）",pct(st.mean)],
@@ -187,5 +209,5 @@
       enough: st.done >= need && st.mean != null};
   }
   root.AlphaTWJournal={open,presetTrack};
-  if (typeof module !== "undefined") module.exports={stats,sorted,pct,presetTrack};
+  if (typeof module !== "undefined") module.exports={stats,sorted,pct,presetTrack,captureMissNote,isClosedSession};
 })(typeof window === "undefined" ? globalThis : window);

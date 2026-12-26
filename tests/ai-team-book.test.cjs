@@ -21,3 +21,10 @@ test("打開這一頁會讀模擬組合", () => {
   assert.match(script, /\/data\/ai_team_book\.json/);
   assert.match(script, /viewName === "aiteam"/);
 });
+
+test("模擬頁有與加權指數對照卡，且不改帳本規則文字", () => {
+  assert.match(script, /function bookBenchmarkCardHtml/);
+  assert.match(script, /目前最拖累淨值/);
+  assert.match(script, /目前貢獻最多/);
+  assert.match(script, /團隊操作規則/);
+});
