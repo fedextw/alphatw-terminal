@@ -55,9 +55,10 @@ test("與加權指數對照卡：用真實帳本淨值、報酬與持股損益�
   assert.equal(card.returnPct, book.returnPct);
   assert.equal(card.taiexReturnPct, book.taiexReturnPct);
   assert.ok(Math.abs(card.vsTaiexPct - (book.returnPct - book.taiexReturnPct)) < 1e-9);
-  const worst = [...book.holdings].sort((a, b) => a.pnl - b.pnl).filter((h) => h.pnl < 0).slice(0, 3);
+  const ranked = [...book.holdings].sort((a, b) => a.pnl - b.pnl || String(a.code).localeCompare(String(b.code)));
+  const worst = ranked.filter((h) => h.pnl < 0).slice(0, 3);
   assert.deepEqual(card.drags.map((h) => h.code), worst.map((h) => h.code));
-  const best = [...book.holdings].sort((a, b) => b.pnl - a.pnl).filter((h) => h.pnl > 0).slice(0, 2);
+  const best = [...ranked].reverse().filter((h) => h.pnl > 0).slice(0, 2);
   assert.deepEqual(card.helps.map((h) => h.code), best.map((h) => h.code));
   const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
   const script = fs.readFileSync(path.join(root, "assets", "app.js"), "utf8");

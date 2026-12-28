@@ -66,7 +66,7 @@ jobs:
 
       - name: Run AlphaTW Pro Max full-market pipeline
         id: market
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: python -u scripts/update_stocks.py
 
       - name: Sync official stock directory and Emerging quotes

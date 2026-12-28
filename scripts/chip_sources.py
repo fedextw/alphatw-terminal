@@ -62,6 +62,56 @@ def twse_quotes_need_refresh(rows, today, now_hour):
     return False
 
 
+MIN_TPEX_QUOTE_ROWS = 1000
+
+
+def tpex_quotes_need_refresh(rows, today, now_hour):
+    stamp = quote_rows_date(rows)
+    if not rows or len(rows) < MIN_TPEX_QUOTE_ROWS or not stamp:
+        return True
+    if today.weekday() < 5 and now_hour >= 15 and stamp < today:
+        return True
+    return False
+
+
+def tpex_daily_quotes_status(payload):
+    """Classify a TPEx dailyQuotes payload.
+
+    Returns:
+      ("ok", rows) when the exchange confirmed a session (rows may be empty on holidays)
+      ("empty", []) when the exchange confirmed there is no session
+      ("fail", []) when the download failed or the body is not a usable report
+    """
+    if not isinstance(payload, dict):
+        return "fail", []
+    if payload.get("cloudflare_error") or payload.get("error_code"):
+        return "fail", []
+    stat = str(payload.get("stat", "")).strip().lower()
+    if stat != "ok":
+        if "沒有符合" in str(payload.get("stat", "")):
+            return "empty", []
+        return "fail", []
+    rows = parse_tpex_daily_quotes(payload)
+    if rows:
+        return "ok", rows
+    return "empty", []
+
+
+def twse_mi_index_status(payload):
+    """Classify a TWSE MI_INDEX payload the same way as TPEx dailyQuotes."""
+    if not isinstance(payload, dict):
+        return "fail", []
+    stat = str(payload.get("stat", "")).strip()
+    if stat.upper() == "OK":
+        rows = parse_twse_mi_index(payload)
+        if rows:
+            return "ok", rows
+        return "fail", []
+    if "沒有符合" in stat:
+        return "empty", []
+    return "fail", []
+
+
 def parse_twse_stock_day_csv(text):
     body = (text or "").lstrip("\ufeff").strip()
     if not body or body[0] in "[{":

@@ -38,6 +38,9 @@ if __package__:
         quote_rows_date,
         recent_weekdays,
         resolve_inst_flow_date,
+        tpex_daily_quotes_status,
+        tpex_quotes_need_refresh,
+        twse_mi_index_status,
         twse_quotes_need_refresh,
     )
 else:
@@ -61,6 +64,9 @@ else:
         quote_rows_date,
         recent_weekdays,
         resolve_inst_flow_date,
+        tpex_daily_quotes_status,
+        tpex_quotes_need_refresh,
+        twse_mi_index_status,
         twse_quotes_need_refresh,
     )
 
@@ -300,7 +306,20 @@ def fetch_raw_text(session, url, label, timeout=(10, 25), retries=3):
             try:
                 resp = requests.get(url, headers=HTTP_HEADERS, timeout=timeout, verify=verify_ssl)
                 resp.raise_for_status()
-                return resp.content.decode("utf-8-sig", errors="replace")
+                raw = resp.content or b""
+                encoding = str(resp.headers.get("Content-Encoding") or "").lower()
+                expected = resp.headers.get("Content-Length")
+                if expected and not encoding:
+                    try:
+                        expected_len = int(expected)
+                    except ValueError:
+                        expected_len = 0
+                    if expected_len and len(raw) < expected_len:
+                        raise IOError(f"truncated body {len(raw)}/{expected_len} bytes")
+                text = raw.decode("utf-8-sig", errors="replace")
+                if not text.strip():
+                    raise IOError("empty body")
+                return text
             except requests.exceptions.SSLError as e:
                 last_err = e
                 if verify_ssl:
@@ -391,25 +410,42 @@ def compute_market_regime(taiex, global_data, breadth):
     }
 
 
+def _json_payload_size(data):
+    if isinstance(data, list):
+        return len(data)
+    if isinstance(data, dict):
+        size = len(data.get("data") or [])
+        if not size and data.get("tables"):
+            size = sum(len(table.get("data") or []) for table in data.get("tables") or [])
+        return size
+    return 0
+
+
 def fetch_json_payload(session, url, label, timeout=(10, 25), retries=3):
-    txt = fetch_raw_text(session, url, label, timeout=timeout, retries=retries)
-    if not txt:
-        return None
-    try:
-        data = json.loads(txt)
-        if isinstance(data, list):
-            size = len(data)
-        elif isinstance(data, dict):
-            size = len(data.get("data") or [])
-            if not size and data.get("tables"):
-                size = sum(len(table.get("data") or []) for table in data.get("tables") or [])
+    last_err = None
+    for attempt in range(1, retries + 1):
+        txt = fetch_raw_text(session, url, label, timeout=timeout, retries=1)
+        if not txt:
+            last_err = "empty response"
         else:
-            size = 0
-        print(f"[OK] {label}: {size} rows")
-        return data
-    except Exception as e:
-        print(f"[WARN] {label}: JSON parse error ({e})")
-        return None
+            try:
+                data = json.loads(txt)
+            except Exception as e:
+                last_err = f"JSON parse error ({e})"
+                data = None
+            else:
+                if isinstance(data, dict) and (data.get("cloudflare_error") or data.get("error_code")):
+                    last_err = f"cloudflare {data.get('status') or data.get('error_code')}"
+                    data = None
+                else:
+                    print(f"[OK] {label}: {_json_payload_size(data)} rows")
+                    return data
+        if attempt < retries:
+            sleep_sec = min(6.0, 1.2 * attempt)
+            print(f"[RETRY] {label} attempt {attempt}/{retries} failed ({last_err}); retrying in {sleep_sec}s...", flush=True)
+            time.sleep(sleep_sec)
+    print(f"[WARN] {label}: all {retries} attempts failed ({last_err})", flush=True)
+    return None
 
 
 TDCC_URLS = (
@@ -486,17 +522,25 @@ def fetch_tdcc_dispersion(session):
     return tdcc_map, tdcc_date
 
 
+def _as_quote_rows(payload):
+    return payload if isinstance(payload, list) else []
+
+
 def fetch_twse_daily_quotes(session):
-    """Prefer a dated TWSE close file when OpenAPI STOCK_DAY_ALL is still on the prior session."""
+    """Prefer a dated TWSE close file when OpenAPI STOCK_DAY_ALL is still on the prior session.
+
+    Walk backward only after a newer weekday is confirmed to have no session.
+    A timeout or truncated download must not be replaced by an older trading day.
+    """
     now_tw = datetime.now(TW_TZ)
     today = now_tw.date()
-    openapi_rows = fetch_json_payload(
+    openapi_rows = _as_quote_rows(fetch_json_payload(
         session,
         "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
         "TWSE STOCK_DAY_ALL",
         timeout=(10, 25),
         retries=3,
-    ) or []
+    ))
     if not twse_quotes_need_refresh(openapi_rows, today, now_tw.hour):
         return openapi_rows
 
@@ -504,13 +548,13 @@ def fetch_twse_daily_quotes(session):
         session,
         "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data",
         "TWSE STOCK_DAY_ALL CSV",
-        timeout=(10, 30),
+        timeout=(10, 45),
         retries=3,
     )
     csv_rows = parse_twse_stock_day_csv(csv_text)
     csv_date = quote_rows_date(csv_rows)
     openapi_date = quote_rows_date(openapi_rows)
-    if csv_rows and csv_date and (not openapi_date or csv_date >= openapi_date):
+    if csv_rows and csv_date and (not openapi_date or csv_date >= openapi_date) and not twse_quotes_need_refresh(csv_rows, today, now_tw.hour):
         print(f"[OK] TWSE quotes switched to CSV close file ({csv_date}, {len(csv_rows)} rows)", flush=True)
         return csv_rows
 
@@ -519,45 +563,100 @@ def fetch_twse_daily_quotes(session):
             session,
             f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&date={day.strftime('%Y%m%d')}&type=ALLBUT0999",
             f"TWSE MI_INDEX {day.isoformat()}",
-            timeout=(10, 30),
+            timeout=(10, 45),
             retries=3,
         )
-        mi_rows = parse_twse_mi_index(payload)
+        status, mi_rows = twse_mi_index_status(payload)
+        if status == "fail":
+            print(
+                f"[WARN] TWSE MI_INDEX {day.isoformat()} could not be confirmed; "
+                "not falling back to an older session",
+                flush=True,
+            )
+            break
+        if status == "empty":
+            continue
         mi_date = quote_rows_date(mi_rows)
         if mi_rows and mi_date and (not openapi_date or mi_date >= openapi_date):
             print(f"[OK] TWSE quotes switched to MI_INDEX ({mi_date}, {len(mi_rows)} rows)", flush=True)
             return mi_rows
-    return openapi_rows
+        break
+    if openapi_rows and not twse_quotes_need_refresh(openapi_rows, today, now_tw.hour):
+        return openapi_rows
+    if csv_rows and csv_date and not twse_quotes_need_refresh(csv_rows, today, now_tw.hour):
+        return csv_rows
+    # After the close, a stale OpenAPI/CSV file is worse than keeping the published cache.
+    if today.weekday() < 5 and now_tw.hour >= 15:
+        print("[WARN] TWSE quotes: newer session unconfirmed; keeping previous cache", flush=True)
+        return []
+    return openapi_rows or csv_rows
 
 
 def fetch_tpex_daily_quotes(session):
+    """Latest TPEx close quotes from daily_close_quotes / dailyQuotes.
+
+    tpex_mainboard_quotes has the same 上櫃股票與 ETF 收盤價, but TradingShares and
+    TransactionAmount omit part of the session (odd lots / later prints). Keep the
+    original close-file definitions.
+
+    2026-12-28: daily_close_quotes timed out or truncated, 12/28 and 12/24 dailyQuotes
+    failed, 12/25 was a holiday, and the old loop accepted 12/23. Only walk back
+    after every newer weekday is confirmed to have no quotes.
+    """
     now_tw = datetime.now(TW_TZ)
     today = now_tw.date()
-    openapi_rows = fetch_json_payload(
-        session,
-        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
-        "TPEx Daily Close",
-        timeout=(10, 60),
-        retries=4,
-    ) or []
-    openapi_date = quote_rows_date(openapi_rows)
-    stale = (not openapi_rows) or (today.weekday() < 5 and now_tw.hour >= 15 and openapi_date and openapi_date < today)
-    if openapi_rows and not stale:
-        return openapi_rows
+    after_close = today.weekday() < 5 and now_tw.hour >= 15
 
-    for day in recent_weekdays(today, lookback=4):
+    def daily_quotes_for(day):
         payload = fetch_json_payload(
             session,
             f"https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date={day.strftime('%Y/%m/%d')}&id=&response=json",
             f"TPEx dailyQuotes {day.isoformat()}",
-            timeout=(10, 45),
-            retries=3,
+            timeout=(15, 90),
+            retries=4,
         )
-        rows = parse_tpex_daily_quotes(payload)
-        stamp = quote_rows_date(rows)
-        if rows and stamp and (not openapi_date or stamp >= openapi_date):
-            print(f"[OK] TPEx quotes switched to dailyQuotes ({stamp}, {len(rows)} rows)", flush=True)
+        return tpex_daily_quotes_status(payload)
+
+    # After the close the dated dailyQuotes file is smaller than the 5 MB OpenAPI dump
+    # and uses the same 成交股數 / 成交金額 definitions.
+    if after_close:
+        status, rows = daily_quotes_for(today)
+        if status == "ok" and not tpex_quotes_need_refresh(rows, today, now_tw.hour):
+            print(f"[OK] TPEx quotes switched to dailyQuotes ({quote_rows_date(rows)}, {len(rows)} rows)", flush=True)
             return rows
+        if status == "fail":
+            print("[WARN] TPEx dailyQuotes for today could not be confirmed; trying daily close file", flush=True)
+
+    openapi_rows = _as_quote_rows(fetch_json_payload(
+        session,
+        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
+        "TPEx Daily Close",
+        timeout=(15, 120),
+        retries=3,
+    ))
+    if not tpex_quotes_need_refresh(openapi_rows, today, now_tw.hour):
+        return openapi_rows
+
+    for day in recent_weekdays(today, lookback=4):
+        status, rows = daily_quotes_for(day)
+        if status == "fail":
+            print(
+                f"[WARN] TPEx dailyQuotes {day.isoformat()} could not be confirmed; "
+                "not falling back to an older session",
+                flush=True,
+            )
+            break
+        if status == "empty":
+            continue
+        stamp = quote_rows_date(rows)
+        print(f"[OK] TPEx quotes switched to dailyQuotes ({stamp}, {len(rows)} rows)", flush=True)
+        return rows
+
+    if openapi_rows and not tpex_quotes_need_refresh(openapi_rows, today, now_tw.hour):
+        return openapi_rows
+    if after_close:
+        print("[WARN] TPEx quotes: newer session unconfirmed; keeping previous cache", flush=True)
+        return []
     return openapi_rows
 
 
@@ -2039,9 +2138,9 @@ def main():
         f_twse_rev = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap05_L", "TWSE Monthly Revenue")
         f_twse_ind = pool.submit(fetch_json_payload, session, "https://openapi.twse.com.tw/v1/opendata/t187ap03_L", "TWSE Industry Info")
         f_tpex_day = pool.submit(fetch_tpex_daily_quotes, session)
-        f_tpex_pe = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", "TPEx PE/Yield/PB")
-        f_tpex_rev = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue")
-        f_tpex_ind = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info")
+        f_tpex_pe = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_peratio_analysis", "TPEx PE/Yield/PB", (15, 60), 4)
+        f_tpex_rev = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O", "TPEx Monthly Revenue", (15, 60), 4)
+        f_tpex_ind = pool.submit(fetch_json_payload, session, "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", "TPEx Industry Info", (15, 60), 4)
         f_tdcc = pool.submit(fetch_tdcc_dispersion, session)
         f_inst = pool.submit(fetch_institutional_and_margin, session)
         f_risk = pool.submit(fetch_risk_warnings, session)
@@ -2336,6 +2435,19 @@ def main():
         base_item.pop("dps", None)
         all_stocks.append(base_item)
 
+    today = datetime.now(TW_TZ).date()
+    twse_dates = [market_trade_date(row.get("Date")) for row in twse_day]
+    twse_quote_date = max((stamp for stamp in twse_dates if stamp and stamp <= today), default=None)
+    prev_twse_date = market_trade_date((prev_health_sources.get("twseQuotes") or {}).get("sourceTradeDate"))
+    if twse_quote_date and prev_twse_date and twse_quote_date < prev_twse_date and prev_stocks_by_code:
+        print(
+            f"[FALLBACK] TWSE quotes {twse_quote_date} older than published {prev_twse_date}; keeping previous listed quotes.",
+            flush=True,
+        )
+        twse_day = []
+        twse_quote_date = None
+        trade_date_roc = ""
+
     for row in twse_day:
         if not trade_date_roc and row.get("Date"):
             trade_date_roc = str(row.get("Date")).strip()
@@ -2351,10 +2463,24 @@ def main():
         trade_value = safe_float(row.get("TradeValue"))
         process_quote(code, name, "上市", open_p, high_p, low_p, close_p, change_val, shares, trade_value)
 
-    today = datetime.now(TW_TZ).date()
     tpex_dates = [(market_trade_date(row.get("Date")), row) for row in tpex_day]
     tpex_date = max((stamp for stamp, _ in tpex_dates if stamp and stamp <= today), default=None)
     tpex_day = [row for stamp, row in tpex_dates if tpex_date and stamp == tpex_date]
+    prev_tpex_date = market_trade_date((prev_health_sources.get("tpexQuotes") or {}).get("sourceTradeDate"))
+    if tpex_date and prev_tpex_date and tpex_date < prev_tpex_date and prev_stocks_by_code:
+        print(
+            f"[FALLBACK] TPEx quotes {tpex_date} older than published {prev_tpex_date}; keeping previous OTC quotes.",
+            flush=True,
+        )
+        tpex_day = []
+        tpex_date = None
+    if tpex_date and twse_quote_date and tpex_date < twse_quote_date and prev_stocks_by_code:
+        print(
+            f"[FALLBACK] TPEx quotes {tpex_date} older than TWSE {twse_quote_date}; keeping previous OTC quotes.",
+            flush=True,
+        )
+        tpex_day = []
+        tpex_date = None
     for row in tpex_day:
         code = str(row.get("SecuritiesCompanyCode", "")).strip()
         name = str(row.get("CompanyName", "")).strip()
@@ -2375,6 +2501,8 @@ def main():
             if ps.get("exchange") == "上市" and ps["code"] not in seen_codes:
                 seen_codes.add(ps["code"])
                 all_stocks.append(dict(ps))
+        if not trade_date_roc:
+            trade_date_roc = str(prev_summary.get("tradeDateRoc") or "")
         print("[FALLBACK] TWSE quotes restored from previous cache.")
     if not tpex_day and prev_stocks_by_code:
         used_cache["tpexQuotes"] = True
