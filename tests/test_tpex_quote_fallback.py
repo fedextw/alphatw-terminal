@@ -205,3 +205,36 @@ class PayloadStatusTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+class OvernightTwseFallbackTest(unittest.TestCase):
+    run_twse = QuoteFetchTest.run_twse
+
+    def test_overnight_old_openapi_uses_exact_official_close(self):
+        when = datetime(2026, 12, 29, 4, 18)
+        with mock.patch.object(u, "published_twse_close_date", return_value=when.date().replace(day=28)):
+            rows, calls = self.run_twse(when, {
+                "openapi.twse.com.tw": twse_openapi("1151224"),
+                "date=20261228": twse_mi("20261228"),
+            })
+        self.assertEqual(u.quote_rows_date(rows).isoformat(), "2026-12-28")
+        self.assertTrue(any("date=20261228" in c for c in calls))
+
+    def test_overnight_wrong_fallback_date_is_rejected(self):
+        when = datetime(2026, 12, 29, 4, 18)
+        with mock.patch.object(u, "published_twse_close_date", return_value=when.date().replace(day=28)):
+            rows, _ = self.run_twse(when, {
+                "openapi.twse.com.tw": twse_openapi("1151224"),
+                "date=20261228": twse_mi("20261223"),
+            })
+        self.assertEqual(u.quote_rows_date(rows).isoformat(), "2026-12-24")
+
+    def test_published_date_skips_holiday(self):
+        from datetime import date
+        with mock.patch.object(u.os.path, "exists", return_value=True):
+            import io
+            real_open = open
+            def fake_open(file, *args, **kwargs):
+                if str(file) == "data/market_summary.json":
+                    return io.StringIO('{"dataHealth":{"tradeDate":"2026-12-24"}}')
+                return real_open(file, *args, **kwargs)
+            with mock.patch("builtins.open", side_effect=fake_open):
+                self.assertEqual(u.published_twse_close_date(date(2026, 12, 28)).isoformat(), "2026-12-24")

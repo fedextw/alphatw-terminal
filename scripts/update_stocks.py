@@ -526,6 +526,37 @@ def _as_quote_rows(payload):
     return payload if isinstance(payload, list) else []
 
 
+def published_twse_close_date(today):
+    """Return the latest known completed session from the published data and calendar."""
+    known = []
+    try:
+        with open("data/market_summary.json", "r", encoding="utf-8") as f:
+            summary = json.load(f)
+        health = summary.get("dataHealth") or {}
+        src = (health.get("sources") or {}).get("twseQuotes") or {}
+        published = market_trade_date(src.get("sourceTradeDate") or health.get("tradeDate"))
+        if published:
+            known.append(published)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+    holidays = set()
+    try:
+        with open("assets/data-lamp.js", "r", encoding="utf-8") as f:
+            text = f.read()
+        block = text.split("const HOLIDAYS = new Set([", 1)[1].split("]);", 1)[0]
+        holidays = set(re.findall(r"20\d{2}-\d{2}-\d{2}", block))
+    except (OSError, IndexError):
+        pass
+    cursor = today - timedelta(days=1)
+    for _ in range(20):
+        if cursor.weekday() < 5 and cursor.isoformat() not in holidays:
+            known.append(cursor)
+            break
+        cursor -= timedelta(days=1)
+    return max(known) if known else None
+
+
 def fetch_twse_daily_quotes(session):
     """Prefer a dated TWSE close file when OpenAPI STOCK_DAY_ALL is still on the prior session.
 
@@ -542,6 +573,43 @@ def fetch_twse_daily_quotes(session):
         retries=3,
     ))
     if not twse_quotes_need_refresh(openapi_rows, today, now_tw.hour):
+        # 凌晨及開盤前也不能接受比上一交易日更早的完整清單。
+        if now_tw.hour < 15:
+            expected = published_twse_close_date(today)
+            current = quote_rows_date(openapi_rows)
+            if expected and current and current < expected:
+                print(
+                    f"[WARN] TWSE OpenAPI {current} older than expected close {expected}; "
+                    "requesting dated official close",
+                    flush=True,
+                )
+                candidates = []
+                if current < expected:
+                    candidates.append(expected)
+                for day in candidates:
+                    for attempt in range(2):
+                        payload = fetch_json_payload(
+                            session,
+                            f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&date={day.strftime('%Y%m%d')}&type=ALLBUT0999",
+                            f"TWSE MI_INDEX {day.isoformat()}",
+                            timeout=(10, 45),
+                            retries=2,
+                        )
+                        status, rows = twse_mi_index_status(payload)
+                        if status == "ok" and len(rows) >= 500 and quote_rows_date(rows) == day:
+                            print(f"[OK] TWSE quotes recovered from MI_INDEX ({day}, {len(rows)} rows)", flush=True)
+                            return rows
+                csv_text = fetch_raw_text(
+                    session,
+                    "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data",
+                    "TWSE STOCK_DAY_ALL CSV",
+                    timeout=(10, 45),
+                    retries=2,
+                )
+                csv_rows = parse_twse_stock_day_csv(csv_text)
+                csv_day = quote_rows_date(csv_rows)
+                if len(csv_rows) >= 500 and csv_day and expected <= csv_day <= today:
+                    return csv_rows
         return openapi_rows
 
     csv_text = fetch_raw_text(

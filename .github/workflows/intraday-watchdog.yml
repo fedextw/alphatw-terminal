@@ -1,0 +1,24 @@
+name: Independent intraday quote watchdog
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Independent of the daily pipeline and notification workflow.
+    - cron: '4-59/5 1-5 * * 1-5'
+    - cron: '4,9,14 6 * * 1-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alphatw-intraday-watchdog
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refresh and verify intraday market and simulated portfolio
+        run: python3 -u scripts/intraday_watchdog.py

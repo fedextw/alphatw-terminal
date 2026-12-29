@@ -7,7 +7,8 @@ const { readOverlay, writeOverlay } = require("./_lib/intraday-store");
 const { quoteStampMs, snapshotPrevClose, resolveYahooPrevClose, applyChange, taipeiYmd } = require("./_lib/quote-session");
 const full = require("./_lib/full-market-overlay");
 const { fetchFullMarketQuotes } = full;
-const { parseStampMs: parseLampStamp } = require("../assets/data-lamp.js");
+const Lamp = require("../assets/data-lamp.js");
+const { parseStampMs: parseLampStamp } = Lamp;
 
 function readJson(name) {
   const candidates = [
@@ -27,7 +28,8 @@ function num(value) {
 
 function parseRow(row) {
   const code = String(row.c || "").trim();
-  const price = num(row.z) || num(String(row.b || "").split("_")[0]) || num(row.o);
+  const price = num(row.z) || num(row.trade && row.trade.z)
+    || num(String(row.b || "").split("_")[0]) || num(row.o);
   if (!code || !price) return null;
   return {
     code,
@@ -215,6 +217,12 @@ function refreshNeeded(fileAll, fileSummary, overlay, now, force = false) {
   return true;
 }
 
+function evaluateOfficialBook(book, now) {
+  if (!book) return false;
+  const today = taipeiYmd(now);
+  return String(book.asOf || "") >= today && String(book.lastTradeDate || "") >= today;
+}
+
 function responseCapture() {
   const captured = { code: 200, body: null, headers: {} };
   captured.res = {
@@ -247,17 +255,6 @@ async function serve(res, kind) {
     overlay = null;
   }
 
-  if (kind === "book") {
-    const book = pickNewerBook(readJson("ai_team_book.json"), overlay && overlay.book);
-    if (!book) {
-      res.status(404).json({ ok: false });
-      return;
-    }
-    res.setHeader("Cache-Control", "no-store");
-    res.status(200).json(book);
-    return;
-  }
-
   const fileAll = readJson("all_stocks.json");
   const fileSummary = readJson("market_summary.json");
   let now = new Date();
@@ -271,6 +268,29 @@ async function serve(res, kind) {
       console.warn("[intraday-tick] automatic read refresh failed:", err.message);
     }
     now = new Date();
+  }
+
+  if (kind === "book") {
+    const book = pickNewerBook(readJson("ai_team_book.json"), overlay && overlay.book);
+    if (!book) {
+      res.status(404).json({ ok: false });
+      return;
+    }
+    const next = cloneData(book);
+    const c = full.clock(now);
+    const priced = stampMs(next.pricedAt);
+    const day = full.latestSession(now);
+    const reference = c.date === day && c.minute < 13 * 60 + 30
+      ? now.getTime() : Date.parse(day + "T13:30:00+08:00");
+    const delayed = !Number.isFinite(priced) || String(next.pricedAt || "").slice(0, 10) < day
+      || (full.canRefresh(now) && reference - priced > 10 * 60 * 1000);
+    next.priceStatus = delayed ? "delayed" : "fresh";
+    if (delayed) {
+      next.priceNote = "估價資料延遲，正在等待重新取得行情；買賣仍等收盤才記。";
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json(next);
+    return;
   }
 
   let payload;
@@ -308,9 +328,12 @@ async function update(req, res) {
     const overlayAge = Date.now() - overlayStampMs(overlay);
     const force = query.force === "1";
     const bookToday = Boolean(overlay && String(overlay.savedAt || "").slice(0, 10) === full.clock(now).date);
-    const bookFresh = bookToday && Number.isFinite(overlayAge) && overlayAge >= 0
-      && overlayAge < 8 * 60 * 1000 && !force;
     const shouldRefreshQuotes = refreshNeeded(fileAll, fileSummary, overlay, now, force);
+    const bookPriced = stampMs(book.pricedAt);
+    const closingMissing = full.canRefresh(now) && full.clock(now).minute >= 13 * 60 + 35
+      && (!Number.isFinite(bookPriced) || bookPriced < Date.parse(full.clock(now).date + "T13:30:00+08:00"));
+    const bookFresh = bookToday && Number.isFinite(overlayAge) && overlayAge >= 0
+      && overlayAge < full.REFRESH_MS && !force && !shouldRefreshQuotes && !closingMissing;
 
     if (bookFresh && !shouldRefreshQuotes) {
       const state = full.evaluateMarket(fileAll, overlay, fileSummary, now);
@@ -337,57 +360,43 @@ async function update(req, res) {
 
     let map = {};
     let index = null;
-    if (!bookFresh) {
-      try {
-        ({ map, index } = await fetchMis(["tse_t00.tw", ...((book.holdings || []).map((item) => item.code).filter(Boolean)).map((code) => {
-          const stock = (fileAll.stocks || []).find((s) => String(s.code) === String(code));
-          return (stock && (stock.exchange === "上櫃" || stock.market === "上櫃") ? "otc_" : "tse_") + code + ".tw";
-        })]));
-      } catch (err) {
-        console.warn("[intraday-tick] MIS failed:", err.message);
-      }
-      if (!index || !Object.keys(map).length) {
-        const today = taipeiYmd(now);
-        const taiexPrev = snapshotPrevClose({ summary, todayIso: today });
-        const codes = (book.holdings || []).map((item) => item.code).filter(Boolean);
-        const yfIndex = await fetchYahooTick("^TWII", taiexPrev);
-        if (yfIndex) index = yfIndex;
-        const settled = await Promise.allSettled(
-          codes.slice(0, 12).map(async (code) => {
-            const stock = (fileAll.stocks || []).find((s) => String(s.code) === String(code));
-            const suffix = stock && (stock.exchange === "上櫃" || stock.market === "上櫃") ? ".TWO" : ".TW";
-            const tick = await fetchYahooTick(code + suffix, null);
-            return tick ? { code, ...tick } : null;
-          })
-        );
-        settled.forEach((item) => {
-          if (item.status === "fulfilled" && item.value) map[item.value.code] = item.value;
-        });
-      }
-    }
-    let indexFallback = false;
-    if (!bookFresh && full.canRefresh(now)) {
-      const today = taipeiYmd(now);
-      if (!index || !full.quoteValid(index, today, now)) {
-        const fallback = await full.fetchTaiwanIndex(now);
-        if (fallback) {
-          index = fallback;
-          indexFallback = true;
-        } else if (index) {
-          // 今日盤中不採用其他來源回傳的前一交易日指數。
-          index = null;
-        }
-      }
-    }
-    const incomingMs = incomingStampMs(index, map);
-    const currentMs = overlayStampMs(overlay);
-    const bookQuotesOlder = Number.isFinite(incomingMs) && Number.isFinite(currentMs) && incomingMs < currentMs;
-    const marked = (!bookFresh && !bookQuotesOlder)
-      ? applyIntradayBook(book, map, index, now)
-      : { book, changed: false, reason: bookFresh ? "book-fresh" : "older-quotes" };
-
     let quotes = (overlay && overlay.quotes) || {};
     let fullMarketUpdatedAt = (overlay && overlay.fullMarketUpdatedAt) || "";
+    const indexPromise = !bookFresh
+      ? (async () => {
+          let official = { map: {}, index: null };
+          try {
+            official = await fetchMis(["tse_t00.tw", ...((book.holdings || []).map((item) => item.code).filter(Boolean)).map((code) => {
+              const stock = (fileAll.stocks || []).find((s) => String(s.code) === String(code));
+              return (stock && (stock.exchange === "上櫃" || stock.market === "上櫃") ? "otc_" : "tse_") + code + ".tw";
+            })]);
+          } catch (err) {
+            console.warn("[intraday-tick] MIS failed:", err.message);
+          }
+          let selected = official.index;
+          let fallbackUsed = false;
+          if (full.canRefresh(now)) {
+            const checkNow = new Date();
+            const freshOfficial = selected && full.quoteValid(selected, taipeiYmd(now), checkNow)
+              && Lamp.liveQuoteStatus(selected, checkNow).fresh;
+            if (!freshOfficial) {
+              const fallback = await full.fetchTaiwanIndex(new Date());
+              if (fallback && (!selected || !full.quoteValid(selected, taipeiYmd(now), new Date())
+                  || quoteStampMs(fallback) > quoteStampMs(selected))) {
+                selected = fallback;
+                fallbackUsed = true;
+              }
+            }
+            if (!selected || !full.quoteValid(selected, taipeiYmd(now), new Date())) {
+              const taiexPrev = snapshotPrevClose({ summary, todayIso: taipeiYmd(now) });
+              const fallback = await fetchYahooTick("^TWII", taiexPrev);
+              selected = fallback && full.quoteValid(fallback, taipeiYmd(now), new Date()) ? fallback : null;
+            }
+          }
+          return { map: official.map, index: selected, fallbackUsed };
+        })()
+      : Promise.resolve({ map: {}, index: null, fallbackUsed: false });
+
     const fullResult = await fullPromise;
     let refreshed = false;
     if (fullResult) {
@@ -403,6 +412,64 @@ async function update(req, res) {
       }
     } else {
       quotes = full.mergeSessionQuotes(quotes, {}, fileAll.stocks || [], now);
+    }
+
+    const indexResult = await indexPromise;
+    index = indexResult.index;
+    const indexFallback = indexResult.fallbackUsed;
+    let marked = { book, changed: false, reason: bookFresh ? "book-fresh" : "no-quotes" };
+
+    if (!bookFresh) {
+      const current = new Date();
+      const today = taipeiYmd(now);
+      const portfolioNow = current;
+      if (full.canRefresh(now)) {
+        for (const holding of book.holdings || []) {
+          const code = String(holding.code);
+          const official = indexResult.map[code];
+          const market = quotes[code];
+          const validOfficial = full.quoteValid(official, today, portfolioNow);
+          const validMarket = full.quoteValid(market, today, portfolioNow);
+          const checked = validMarket ? stampMs(market.checkedAt || (overlay && overlay.fullMarketUpdatedAt)) : NaN;
+          const checkedThisRefresh = refreshed && market.checkedAt
+            && stampMs(market.checkedAt) >= stampMs(full.clock(now).stamp);
+          const previousAttempt = stampMs(market && market.checkedAt);
+          const recentMarket = validMarket && current.getTime() - checked <= full.REFRESH_MS
+            && (!shouldRefreshQuotes || checkedThisRefresh)
+            && Number.isFinite(previousAttempt);
+          if (recentMarket && (!validOfficial || quoteStampMs(market) >= quoteStampMs(official))) {
+            map[code] = market;
+          } else if (validOfficial && Lamp.liveQuoteStatus(official, current).fresh) {
+            map[code] = official;
+          }
+          const q = map[code];
+          const previous = stampMs(holding.intradayQuoteAt);
+          if (q && Number.isFinite(previous) && quoteStampMs(q) < previous) delete map[code];
+        }
+
+        // 投資組合指數不可倒退。
+        const previousIndex = book.intradayIndexAt ? stampMs(book.intradayIndexAt) : NaN;
+        if (index && Number.isFinite(previousIndex) && quoteStampMs(index) < previousIndex) index = null;
+
+        const officialClosed = evaluateOfficialBook(book, now);
+        if (!officialClosed) {
+          marked = applyIntradayBook(book, map, index, now);
+          if (marked.changed) {
+            for (const holding of marked.book.holdings || []) {
+              const q = map[String(holding.code)];
+              if (q) {
+                const c = full.clock(new Date(quoteStampMs(q)));
+                holding.intradayQuoteAt = c.stamp;
+              }
+            }
+            if (index) marked.book.intradayIndexAt = full.clock(new Date(quoteStampMs(index))).stamp;
+            delete marked.book.priceStatus;
+          }
+        }
+      } else {
+        // 開盤前不把舊報價寫成今天的盤中估價。
+        marked = { book, changed: false, reason: "waiting-for-open" };
+      }
     }
 
     if (!marked.changed && !shouldRefreshQuotes) {

@@ -24,6 +24,8 @@ const {
   restrictQuotesToCodes,
 } = require("./_lib/quote-session");
 const Lamp = require("../assets/data-lamp.js");
+const FullMarket = require("./_lib/full-market-overlay");
+const { quoteStampMs } = require("./_lib/quote-session");
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -127,7 +129,9 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 4500) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...opts, signal: ctrl.signal });
+    const resp = await fetch(url, { ...opts, signal: ctrl.signal });
+    const body = await resp.text();
+    return new Response(body, { status: resp.status });
   } finally {
     clearTimeout(timer);
   }
@@ -157,7 +161,8 @@ function parseMisRow(row, fetchedAt) {
   const code = String(row.c || "").trim();
   if (!code) return null;
   const prevClose = parseNum(row.y);
-  const tradePrice = parseNum(row.z);
+  const detail = row.trade && typeof row.trade === "object" ? row.trade : {};
+  const tradePrice = parseNum(row.z) || parseNum(detail.z);
   const bestBid = firstBookPrice(row.b);
   const bestAsk = firstBookPrice(row.a);
   const openPrice = parseNum(row.o);
@@ -203,6 +208,7 @@ function parseMisRow(row, fetchedAt) {
     date: String(row.d || "").trim(),
     updatedAt: fetchedAt,
     quoteType,
+    quoteSource: "TWSE MIS",
   };
 }
 
@@ -407,6 +413,94 @@ function parseRequestedCodes(req) {
   };
 }
 
+async function fetchTaiwanLive(tseCodes, otcCodes, fetchedAt) {
+  const symbols = ["^TWII", "^TWOII", ...tseCodes.map((c) => c + ".TW"), ...otcCodes.map((c) => c + ".TWO")];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const url = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockListService;isDataFormatted=true;tickerStr="
+        + encodeURIComponent(symbols.join(",")) + "&lang=zh-Hant-TW&region=TW&_=" + Date.now();
+      const resp = await fetchWithTimeout(url, {
+        headers: { "User-Agent": HTTP_HEADERS["User-Agent"], Accept: "application/json", Referer: "https://tw.stock.yahoo.com/" },
+      }, 2200);
+      if (!resp.ok) throw new Error("Yahoo Taiwan HTTP " + resp.status);
+      const rows = await resp.json();
+      if (!Array.isArray(rows)) throw new Error("Yahoo Taiwan invalid response");
+      const now = new Date();
+      const result = { taiex: null, otcIndex: null, quotes: {} };
+      for (const row of rows) {
+        if (!row || !symbols.includes(row.symbol)) continue;
+        const isIndex = row.symbol === "^TWII" || row.symbol === "^TWOII";
+        let q;
+        if (isIndex) {
+          const price = parseNum(row.price);
+          const prevClose = parseNum(row.previousClose);
+          let ts = Number(row.regularMarketTime);
+          if (ts > 1e12) ts /= 1000;
+          if (!price || !prevClose || !ts) continue;
+          const c = FullMarket.clock(new Date(ts * 1000));
+          q = {
+            code: row.symbol === "^TWII" ? "t00" : "o00",
+            ...applyChange(price, prevClose),
+            date: c.compact, time: c.time,
+          };
+        } else {
+          const parsed = FullMarket.parseTaiwanQuote(row, now);
+          if (!parsed || parsed.noTrade) continue;
+          q = { ...parsed };
+          delete q.source;
+          delete q.tradeValue;
+        }
+        const stamp = quoteStampMs(q);
+        if (!Number.isFinite(stamp) || stamp > now.getTime() + 30000) continue;
+        if (isTaiwanMarketOpenNow(now) && q.date !== taipeiYmd(now).replace(/-/g, "")) continue;
+        const code = row.symbol.replace(/\.(TW|TWO)$/, "");
+        const known = loadStaticLookup().byCode.get(code);
+        q = {
+          ...q,
+          name: row.symbol === "^TWII" ? "發行量加權股價指數"
+            : row.symbol === "^TWOII" ? "櫃買指數" : (known?.name || row.symbolName || code),
+          open: parseNum(row.openPrice) ?? q.price,
+          high: parseNum(row.dayHigh) ?? q.price,
+          low: parseNum(row.dayLow) ?? q.price,
+          volLots: q.volLots || 0,
+          updatedAt: fetchedAt,
+          quoteType: "taiwan-yahoo",
+          quoteSource: "Yahoo 台灣股市",
+        };
+        if (row.symbol === "^TWII") result.taiex = q;
+        else if (row.symbol === "^TWOII") result.otcIndex = q;
+        else result.quotes[code] = q;
+      }
+      if (result.taiex || result.otcIndex || Object.keys(result.quotes).length) return result;
+    } catch (err) {
+      console.warn("[/api/quotes] Yahoo Taiwan backup failed:", err.message);
+    }
+  }
+  return null;
+}
+
+function normalizeLiveFreshness(result, now = new Date()) {
+  const next = { ...result, quotes: { ...(result.quotes || {}) } };
+  const annotate = (q) => {
+    if (!q) return q;
+    const status = Lamp.liveQuoteStatus(q, now);
+    return { ...q, quoteAgeSeconds: status.ageSeconds, isDelayed: status.trading && !status.fresh };
+  };
+  next.taiex = annotate(next.taiex);
+  next.otcIndex = annotate(next.otcIndex);
+  for (const [code, q] of Object.entries(next.quotes)) next.quotes[code] = annotate(q);
+  if (isTaiwanMarketOpenNow(now)) {
+    if (!next.taiex || next.taiex.isDelayed) {
+      next.dataStatus = next.dataStatus === "cache_fallback" ? "cache_fallback" : "delayed_fallback";
+    } else if (next.taiex.quoteType === "taiwan-yahoo") {
+      next.dataStatus = "realtime";
+    }
+  } else if (result.dataStatus === "realtime") {
+    next.dataStatus = "closed";
+  }
+  return next;
+}
+
 function buildProviderStatus(providerCfg, twResult, scope, fetchedAt) {
   let mode = "snapshot_fallback";
   let label = "既有定時資料／快照";
@@ -525,6 +619,35 @@ async function handler(req, res) {
       let fallback = false;
       let dataStatus = "realtime";
 
+      let taiwanBackupPromise = null;
+      let hedgeTriggered = false;
+      const loadTaiwanBackup = () => {
+        if (!taiwanBackupPromise) {
+          taiwanBackupPromise = fetchTaiwanLive(tseCodes, otcCodes, fetchedAt).catch(() => null);
+        }
+        return taiwanBackupPromise;
+      };
+      const hedgeOfficial = (official, backup, commercialIndex) => {
+        if (!isTaiwanMarketOpenNow() || commercialIndex) return official;
+        return new Promise((resolve) => {
+          let done = false;
+          let timer = null;
+          const finish = (value) => {
+            if (done) return;
+            done = true;
+            if (timer) clearTimeout(timer);
+            resolve(value);
+          };
+          official.then(finish, () => finish([]));
+          timer = setTimeout(() => {
+            hedgeTriggered = true;
+            backup().then((value) => {
+              if (value && Lamp.liveQuoteStatus(value.taiex, new Date()).fresh) finish([]);
+            });
+          }, 900);
+        });
+      };
+
       // Tier 0: Configured Commercial Real-Time API Provider (Fugle / Custom REST) when env API key is present
       if (providerCfg.hasCommercialProvider && allCodes.length > 0) {
         const comm = await fetchCommercialQuotes(allCodes, fetchedAt);
@@ -557,28 +680,19 @@ async function handler(req, res) {
           chunks.push(capped.slice(i, i + 30));
         }
 
-        const allRows = [];
-        for (let idx = 0; idx < chunks.length; idx++) {
-          // Respect hard serverless budget so we never risk a 10s Vercel timeout
-          if (idx > 0 && Date.now() - startMs > 4200) {
-            console.warn("[/api/quotes] Skipping MIS batch 2 to stay well under serverless timeout budget");
-            break;
-          }
+        const officialPromise = Promise.all(chunks.map(async (chunk, idx) => {
           try {
-            const batchTimeout = idx === 0 ? 3200 : 2400;
-            const rows =
-              idx === 0
-                ? await fetchTwseMisBatchWithRetry(chunks[idx], batchTimeout, 2200)
-                : await fetchTwseMisBatch(chunks[idx], batchTimeout);
-            allRows.push(...rows);
-            if (idx < chunks.length - 1 && Date.now() - startMs < 3800) {
-              await new Promise((r) => setTimeout(r, 80));
-            }
+            return idx === 0
+              ? await fetchTwseMisBatchWithRetry(chunk, 1800, 1500)
+              : await fetchTwseMisBatch(chunk, 2400);
           } catch (err) {
-            console.warn(`[/api/quotes] TWSE MIS batch ${idx + 1} failed (${err.message})`);
-            // Do NOT abort Batch 1 results if Batch 2 fails
+            console.warn("[/api/quotes] TWSE MIS batch " + (idx + 1) + " failed (" + err.message + ")");
+            return [];
           }
-        }
+        })).then((groups) => groups.flat());
+
+        // 官方來源慢時同時取得台灣備援；下一次請求仍會優先詢問官方來源。
+        const allRows = await hedgeOfficial(officialPromise, () => loadTaiwanBackup(), commercialOk && Boolean(taiex));
 
         for (const raw of allRows) {
           const parsed = parseMisRow(raw, fetchedAt);
@@ -593,23 +707,56 @@ async function handler(req, res) {
         }
       }
 
-      const lastGoodFresh =
-        lastGoodTw.data && Date.now() - lastGoodTw.ts < TW_LAST_GOOD_MS && (lastGoodTw.data.misOk || lastGoodTw.data.commercialOk);
-
-      // If MIS blips, keep the last official ticks instead of jumping to delayed Yahoo prices.
-      if (!commercialOk && !misOk && lastGoodFresh) {
-        const scoped = fillFromLastGood(lastGoodTw.data, allCodes);
-        if (scoped && (scoped.taiex || Object.keys(scoped.quotes || {}).length)) {
-          twResult = {
-            ...scoped,
-            fallback: true,
-            dataStatus: "realtime",
-            commercialError,
-            source: "前次即時行情備援（官方來源短暫逾時）",
+      // 官方回應成功也可能是舊報價；缺漏、延遲及只有委託價時改用台灣備援。
+      const openNow = isTaiwanMarketOpenNow();
+      const needsBackup = hedgeTriggered || !taiex || !otcIndex
+        || (openNow && !Lamp.liveQuoteStatus(taiex, new Date()).fresh)
+        || (openNow && otcIndex && !Lamp.liveQuoteStatus(otcIndex, new Date()).fresh)
+        || allCodes.some((c) => !quotes[c] || (openNow && ["bidask", "open", "prev"].includes(quotes[c].quoteType)));
+      if (needsBackup && (openNow || !misOk || !taiex)) {
+        const backup = await loadTaiwanBackup();
+        if (backup) {
+          let used = false;
+          const choose = (current, incoming) => {
+            if (!incoming) return current;
+            if (!current) return incoming;
+            const currentTime = quoteStampMs(current);
+            const incomingTime = quoteStampMs(incoming);
+            if (!Number.isFinite(incomingTime)) return current;
+            if (!Number.isFinite(currentTime)) return incoming;
+            if (incomingTime < currentTime) return current;
+            if (["bidask", "open", "prev", "cache"].includes(current.quoteType)) return incoming;
+            if (!Lamp.liveQuoteStatus(current, new Date()).fresh && incomingTime > currentTime) return incoming;
+            return current;
           };
-          fromCache = true;
+          const nextTaiex = choose(taiex, backup.taiex);
+          const nextOtc = choose(otcIndex, backup.otcIndex);
+          used = Boolean((nextTaiex && nextTaiex !== taiex) || (nextOtc && nextOtc !== otcIndex));
+          taiex = nextTaiex;
+          otcIndex = nextOtc;
+          for (const c of allCodes) {
+            const next = choose(quotes[c], backup.quotes[c]);
+            if (next && next !== quotes[c]) {
+              quotes[c] = next;
+              used = true;
+            }
+          }
+          if (used) {
+            if (!misOk && !commercialOk) {
+              source = "Yahoo 台灣股市備援";
+              fallback = true;
+            } else if (taiex && taiex.quoteType === "taiwan-yahoo") {
+              source = "Yahoo 台灣股市備援 + 部分官方行情";
+              fallback = true;
+              misOk = false;
+            } else {
+              source += " + Yahoo 台灣股市備援";
+            }
+          }
         }
       }
+
+      // 備援仍不足時，再使用其他備援或快取。
 
       // Tier 2: Yahoo Finance delayed fallback ONLY if both commercial & MIS failed completely
       if (!twResult && !commercialOk && !misOk) {
@@ -672,16 +819,24 @@ async function handler(req, res) {
     }
 
     const globalData = await globalPromise;
-    const providerStatus = buildProviderStatus(providerCfg, twResult, scope, fetchedAt);
-    const quoteTime =
-      twResult.taiex?.time ||
-      Object.values(twResult.quotes || {}).find((q) => q && q.time)?.time ||
-      fetchedAt.slice(11, 19);
 
-    // Drop any quote that is older than the last accepted tick for this instance.
+    // 送出前依實際成交時間重新判斷新鮮度，快取也不例外。
     if (lastGoodTw.data) {
       twResult = fillFromLastGood(twResult, allCodes);
     }
+    twResult = normalizeLiveFreshness(twResult, new Date());
+    const providerStatus = buildProviderStatus(providerCfg, twResult, scope, fetchedAt);
+    if (["delayed_fallback", "cache_fallback"].includes(twResult.dataStatus)) {
+      providerStatus.mode = "snapshot_fallback";
+      providerStatus.label = "報價延遲，正在重新取得官方行情";
+      providerStatus.fallbackReason = twResult.taiex?.time
+        ? "加權報價時間 " + twResult.taiex.time + "（台灣時間）"
+        : "尚未取得有效的加權報價";
+    }
+    const quoteTime =
+      twResult.taiex?.time ||
+      Object.values(twResult.quotes || {}).find((q) => q && q.time)?.time ||
+      "--";
 
     return res.status(200).json({
       ok: true,
@@ -695,7 +850,7 @@ async function handler(req, res) {
       fromCache,
       fallback: Boolean(twResult.fallback),
       source: includeGlobal ? `${twResult.source} + Yahoo 全球` : twResult.source,
-      misLive: Boolean(twResult.misOk || twResult.commercialOk),
+      misLive: Boolean((twResult.misOk || twResult.commercialOk) && twResult.dataStatus === "realtime"),
       providerStatus,
       taiex: twResult.taiex,
       otcIndex: twResult.otcIndex,

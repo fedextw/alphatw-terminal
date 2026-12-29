@@ -121,6 +121,15 @@ function fixture(t, initial = "2026-12-29T09:04:00+08:00") {
       ? (url.searchParams.get("symbols") || "").split(",")
       : (url.searchParams.get("ex_ch") || "").split("|");
 
+    if (state.portfolioOutage && source === "mis") {
+      return json({}, 503);
+    }
+    if (state.portfolioOutage && source === "taiwanyahoo" && symbols.includes("^TWII")) {
+      if (state.mode === "allfail") return json({}, 503);
+      return json([{ symbol: "^TWII", price: "38528.31", previousClose: "37870.34",
+        openPrice: "38230.33", dayHigh: "38591.69", dayLow: "38116.57",
+        regularMarketTime: String(Math.floor(clock / 1000)) }]);
+    }
     if (source === "mis" && symbols.length <= 3 && symbols[0] === "tse_t00.tw") {
       const p = tp();
       return json({ msgArray: [
@@ -377,4 +386,33 @@ test("雲端儲存讀取失敗時不可覆蓋原有模擬組合", async (t) => {
   const result = await f.call();
   assert.equal(f.state.writes, 0);
   assert.ok(result.status >= 500);
+});
+
+
+test("沒有排程時讀取投資組合也會自動估價，官方中斷使用全市場備援", async (t) => {
+  const f = fixture(t, "2026-12-29T09:21:00+08:00");
+  f.legacyOverlay();
+  f.state.portfolioOutage = true;
+  const book = (await f.call({ read: "book" })).body;
+  assert.match(book.pricedAt, /2026-12-29 09:21/);
+  assert.equal(book.holdings[0].price, 2125);
+  assert.equal(book.taiex, 38528.31);
+  assert.equal(book.priceStatus, "fresh");
+  assert.equal(book.cash, f.state.book.cash);
+  assert.deepEqual(book.trades, f.state.book.trades);
+  assert.equal(book.holdings[0].shares, 10);
+
+  f.setTime("2026-12-29T09:25:00+08:00");
+  f.state.price = 2140;
+  const next = (await f.call({ read: "book" })).body;
+  assert.equal(next.holdings[0].price, 2140);
+  assert.match(next.pricedAt, /2026-12-29 09:25/);
+
+  f.setTime("2026-12-29T09:40:00+08:00");
+  f.state.mode = "allfail";
+  const delayed = (await f.call({ read: "book" })).body;
+  assert.equal(delayed.priceStatus, "delayed");
+  assert.match(delayed.pricedAt, /2026-12-29 09:25/);
+  assert.equal(delayed.holdings[0].price, 2140);
+  assert.deepEqual(delayed.trades, f.state.book.trades);
 });

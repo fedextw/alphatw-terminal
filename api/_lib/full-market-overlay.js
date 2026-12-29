@@ -8,7 +8,7 @@ const SPARK_CONCURRENCY = 6;
 const TAIWAN_BATCH = 100;
 const MIS_BATCH = 40;
 const WARNING_PREFIX = "盤中全市場：";
-const REFRESH_MS = 5 * 60 * 1000;
+const REFRESH_MS = 3 * 60 * 1000;
 const STALE_MS = 20 * 60 * 1000;
 
 function stampKey(value) {
@@ -803,4 +803,5 @@ module.exports = {
   officialCloseDates,
   dataDate,
   REFRESH_MS,
+  STALE_MS,
 };

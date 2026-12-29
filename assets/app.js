@@ -1163,7 +1163,34 @@ function isOlderQuoteStamp(incoming, currentStamp) {
   return next < currentStamp;
 }
 
+function enforceLiveQuoteFreshness(data) {
+  if (!data || !window.AlphaTWLamp) return data;
+  const quality = window.AlphaTWLamp.liveQuoteStatus(data.taiex, new Date());
+  if (quality.trading && !quality.fresh && data.dataStatus !== "cache_fallback") {
+    data.dataStatus = "delayed_fallback";
+    data.misLive = false;
+  } else if (!quality.trading && data.dataStatus === "realtime") {
+    data.dataStatus = "closed";
+  }
+  return data;
+}
+
+function displayedQuoteClock(data) {
+  return String(data?.taiex?.time || data?.quoteTime || "--");
+}
+
+function liveStatusLabel(status, time, data) {
+  if (status === "realtime") {
+    if (data?.fallback) return "備援即時 " + time;
+    return (data?.providerStatus?.mode === "commercial_api" ? "API " : "即時 ") + time;
+  }
+  if (status === "delayed_fallback") return "報價延遲 " + time;
+  if (status === "closed") return "非交易時段 " + time;
+  return "快取 " + time;
+}
+
 function applyLiveQuotesPayload(data) {
+  enforceLiveQuoteFreshness(data);
   const s = STATE.summary;
   if (!s || !data) return;
 
@@ -1750,14 +1777,12 @@ async function refreshLiveQuotes(manual = false) {
     STATE.liveSource = data.source || "即時行情";
 
     const updEl = document.getElementById("updatedAtText");
-    const ds = data.dataStatus || (data.fallback ? "cache_fallback" : "realtime");
+    enforceLiveQuoteFreshness(data);
+    STATE.lastLiveStatusPayload = data;
+    const ds = data.dataStatus || (data.fallback ? "cache_fallback" : "delayed_fallback");
+    const displayedClock = displayedQuoteClock(data);
     if (updEl) {
-      updEl.textContent =
-        ds === "realtime"
-          ? `即時 ${shortClock}`
-          : ds === "delayed_fallback"
-          ? `延遲備援 ${shortClock}`
-          : `快取 ${shortClock}`;
+      updEl.textContent = liveStatusLabel(ds, displayedClock, data);
     }
 
     // Subtle visual tick confirmation so user sees live movement without refreshing
@@ -1772,14 +1797,7 @@ async function refreshLiveQuotes(manual = false) {
     STATE.liveRetryCount = 0;
     const isComm = data.providerStatus?.mode === "commercial_api";
     const mode = ds === "realtime" ? "live" : "fallback";
-    const modeLabel =
-      ds === "cache_fallback"
-        ? `快取 ${shortClock}`
-        : ds === "delayed_fallback"
-        ? `延遲 ${shortClock}`
-        : isComm
-        ? `API ${shortClock}`
-        : `即時 ${shortClock}`;
+    const modeLabel = liveStatusLabel(ds, displayedClock, data);
     const marketNote = data.isMarketOpen ? "盤中交易中" : "非交易時段（最新收盤／全球）";
     const tip =
       `抓取時間：${data.fetchedAt}` +
@@ -1937,7 +1955,7 @@ function initLiveRefreshEngine() {
     const unhealthy = dh.intradayStatus && !["fresh", "closed"].includes(dh.intradayStatus);
     const lag = L ? L.lagMinutes(dh.fullMarketUpdatedAt || "", now) : null;
     if (trading) {
-      if (unhealthy || lag == null || lag >= 5 || dh.tradeDate !== day) pingIntradayOverlay();
+      if (unhealthy || lag == null || lag >= 3 || dh.tradeDate !== day) pingIntradayOverlay();
       else renderMarketDateBar();
     } else if (elapsed >= 10 * 60 * 1000) {
       pingIntradayOverlay();
@@ -7130,6 +7148,12 @@ async function refreshBookPrices(book) {
     const raw = String(quote.date || "");
     const iso = raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}` : "";
     if (iso && floorDay && iso < floorDay && !data.isMarketOpen) return;
+    if (data.isMarketOpen) {
+      const liveTime = quoteStampMs(quote);
+      const storedTime = window.AlphaTWLamp?.parseStampMs(item.intradayQuoteAt || "");
+      if (!Number.isFinite(liveTime) || iso !== taipeiStamp().slice(0, 10)) return;
+      if (Number.isFinite(storedTime) && liveTime < storedTime) return;
+    }
     if (isOlderQuoteStamp(quote, item._quoteStamp)) return;
     const stamp = quoteStampMs(quote);
     if (Number.isFinite(stamp)) item._quoteStamp = stamp;
@@ -7143,7 +7167,9 @@ async function refreshBookPrices(book) {
   book.marketValue = holdings.reduce((sum, item) => sum + item.marketValue, 0);
   book.equity = Number(book.cash || 0) + book.marketValue;
   book.returnPct = Math.round((book.equity / book.startCash - 1) * 10000) / 100;
-  if (data.taiex && Number(data.taiex.price) > 0 && book.taiexBase && !isOlderQuoteStamp(data.taiex, book._taiexStamp)) {
+  const storedIndexTime = window.AlphaTWLamp?.parseStampMs(book.intradayIndexAt || "");
+  if (data.taiex && Number(data.taiex.price) > 0 && book.taiexBase && !isOlderQuoteStamp(data.taiex, book._taiexStamp)
+      && (!Number.isFinite(storedIndexTime) || quoteStampMs(data.taiex) >= storedIndexTime)) {
     const stamp = quoteStampMs(data.taiex);
     if (Number.isFinite(stamp)) book._taiexStamp = stamp;
     book.taiex = Number(data.taiex.price);
@@ -7160,6 +7186,9 @@ async function refreshBookPrices(book) {
   const pricedTime = /^\d{2}:\d{2}/.test(quoteClock) ? quoteClock.slice(0, 5) : stamp.slice(11, 16);
   book.pricedAt = `${pricedDay} ${pricedTime} (台灣時間)`;
   book.priceNote = data.isMarketOpen ? "盤中估價，買賣仍等收盤才記。" : "收盤後沿用最後報價，正式收盤檔更新後以檔案為準。";
+  if (data.isMarketOpen && ["delayed_fallback", "cache_fallback"].includes(data.dataStatus)) {
+    book.priceNote = "估價資料延遲，正在等待重新取得行情；買賣仍等收盤才記。";
+  }
   if (data.isMarketOpen) {
     const hour = `${stamp.slice(0, 13)}:00`;
     const rows = (book.hourlyNav || []).slice();
@@ -7764,3 +7793,18 @@ function highlightOmniRow() {
 
 /* ---------- Boot ---------- */
 document.addEventListener("DOMContentLoaded", bootstrap);
+
+// 後續請求失敗或瀏覽器暫停輪詢時，也不繼續把舊報價標成即時。
+setInterval(() => {
+  const data = STATE.lastLiveStatusPayload;
+  if (!data || !window.AlphaTWLamp || data.dataStatus !== "realtime") return;
+  const quality = window.AlphaTWLamp.liveQuoteStatus(data.taiex, new Date());
+  if (quality.trading && quality.fresh) return;
+  enforceLiveQuoteFreshness(data);
+  const time = displayedQuoteClock(data);
+  const label = liveStatusLabel(data.dataStatus, time, data);
+  const el = document.getElementById("updatedAtText");
+  if (el) el.textContent = label;
+  setLiveStatusUI("fallback", label, "行情時間：" + time + "（台灣時間）");
+  if (quality.trading && !document.hidden && STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
+}, 10000);

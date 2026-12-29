@@ -4,6 +4,14 @@
     "api/intraday-tick.js": {
       "includeFiles": "assets/data-lamp.js",
       "maxDuration": 60
+    },
+    "api/quotes.js": {
+      "includeFiles": "assets/data-lamp.js",
+      "maxDuration": 30
+    },
+    "api/live-quotes.js": {
+      "includeFiles": "assets/data-lamp.js",
+      "maxDuration": 30
     }
   },
   "headers": [

@@ -189,7 +189,34 @@
         : "收盤資料還停在 " + md(oldest) + "，應該已更新到 " + md(expected) + "。",
     };
   }
+  function liveQuoteStatus(q, now) {
+    now = now || new Date();
+    const rawDay = String((q && q.date) || "").replace(/-/g, "");
+    let time = String((q && q.time) || "");
+    if (/^\d{2}:\d{2}$/.test(time)) time += ":00";
+    const day = /^\d{8}$/.test(rawDay) ? rawDay.slice(0,4)+"-"+rawDay.slice(4,6)+"-"+rawDay.slice(6,8) : "";
+    const stamp = day && /^\d{2}:\d{2}:\d{2}$/.test(time) ? Date.parse(day+"T"+time+"+08:00") : NaN;
+    const age = now.getTime() - stamp;
+    let reference = now.getTime();
+    const today = taipei(now).iso;
+    // 收盤集合競價期間，容許競價開始前不久的最後報價。
+    if (today === day && Number.isFinite(stamp)) {
+      const auction = Date.parse(today+"T13:25:00+08:00");
+      const close = Date.parse(today+"T13:30:00+08:00");
+      const endAuction = Date.parse(today+"T13:36:00+08:00");
+      if (now.getTime() >= auction && now.getTime() < endAuction) {
+        if (stamp >= close) reference = Math.min(reference, stamp);
+        else if (stamp >= auction - 60000) reference = Math.min(reference, auction);
+      }
+    }
+    const trading = isMarketOpen(now, 13*60+35);
+    const fresh = Boolean(q && Number(q.price)>0 && Number.isFinite(stamp)
+      && day === today && age >= -30000 && reference-stamp <= 60000);
+    return { fresh, trading, ageSeconds: Number.isFinite(age) ? Math.max(0, Math.floor(age/1000)) : null };
+  }
+
   return {
+    liveQuoteStatus,
     evaluate, overlayCoversMarket, expectedTradeDate, isTradingDay, HOLIDAYS, GRACE_HOUR,
     evaluateFreshness, inTradingHours, isMarketOpen, lagMinutes, parseStampMs, compactSourceDates,
   };

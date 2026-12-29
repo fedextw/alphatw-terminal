@@ -15,9 +15,15 @@
     const today = parts ? parts.year+parts.month+parts.day : "";
     const current = today === day;
     const cache = status === "cache_fallback" || type === "cache";
-    const delayed = status === "delayed_fallback" || type === "yahoo";
-    const officialTrade = ["last","official","commercial","trade"].includes(type);
-    const fresh = !cache && !delayed && status === "realtime" && officialTrade && current && mins !== null && now-stamp >= -5000 && now-stamp <= 180000;
+    const lamp = typeof window !== "undefined" && window.AlphaTWLamp;
+    const quality = lamp ? lamp.liveQuoteStatus(q, new Date(now)) : null;
+    const isIndex = String(q.code || "") === "t00" || String(q.code || "") === "o00";
+    const stockLimit = 180000;
+    const delayed = status === "delayed_fallback" || type === "yahoo"
+      || Boolean(quality && quality.trading && (isIndex ? !quality.fresh : (!current || now-stamp > stockLimit)));
+    const officialTrade = ["last","official","commercial","trade","taiwan-yahoo"].includes(type);
+    const recent = quality && isIndex ? quality.fresh : (now-stamp >= -30000 && now-stamp <= 180000);
+    const fresh = !cache && !delayed && status === "realtime" && officialTrade && current && mins !== null && recent;
     let label;
     if (cache) label = "行情快取備援";
     else if (delayed) label = "延遲報價";
