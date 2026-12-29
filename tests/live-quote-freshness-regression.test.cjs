@@ -36,6 +36,8 @@ function setup(t) {
     }
     if (url.hostname === "tw.stock.yahoo.com") {
       state.calls.push("backup");
+      // Yahoo 台灣股市不接受額外的快取參數。
+      if ([...url.searchParams.keys()].some((key) => !["lang", "region"].includes(key))) return json({}, 500);
       if (state.backup === "fail") return json({}, 500);
       const ts = Math.floor((state.backup === "stale" ? clock - 120000 : clock - 3000) / 1000);
       return json([

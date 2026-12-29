@@ -416,3 +416,17 @@ test("沒有排程時讀取投資組合也會自動估價，官方中斷使用�
   assert.equal(delayed.holdings[0].price, 2140);
   assert.deepEqual(delayed.trades, f.state.book.trades);
 });
+
+
+test("摘要中的供應鏈台股也套用今日盤中報價，不改動美股報價", async (t) => {
+  const f = fixture(t);
+  f.state.summary.usSupplyChain = {
+    themes: [{ name: "測試", stocks: [{ code: "2330", name: "台積電", price: 2120, changePct: 0 }] }],
+    usLeaders: [{ symbol: "TSM", price: 180 }],
+  };
+  f.saveFiles();
+  const summary = (await f.call({ read: "summary" })).body;
+  assert.equal(summary.usSupplyChain.themes[0].stocks[0].price, 2125);
+  assert.equal(summary.usSupplyChain.themes[0].stocks[0].quoteDate, "2026-12-29");
+  assert.equal(summary.usSupplyChain.usLeaders[0].price, 180);
+});

@@ -504,6 +504,9 @@ function walkSummaryStocks(summary, visit) {
     ].forEach(visit);
   }
   (summary.exDividendCalendar || []).forEach(visit);
+  for (const theme of (summary.usSupplyChain && summary.usSupplyChain.themes) || []) {
+    if (theme && Array.isArray(theme.stocks)) theme.stocks.forEach(visit);
+  }
 }
 
 function applyQuotesToAllStocks(all, quotes, stamp) {

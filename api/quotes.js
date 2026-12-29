@@ -418,7 +418,7 @@ async function fetchTaiwanLive(tseCodes, otcCodes, fetchedAt) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const url = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockListService;isDataFormatted=true;tickerStr="
-        + encodeURIComponent(symbols.join(",")) + "&lang=zh-Hant-TW&region=TW&_=" + Date.now();
+        + encodeURIComponent(symbols.join(",")) + "&lang=zh-Hant-TW&region=TW";
       const resp = await fetchWithTimeout(url, {
         headers: { "User-Agent": HTTP_HEADERS["User-Agent"], Accept: "application/json", Referer: "https://tw.stock.yahoo.com/" },
       }, 2200);
