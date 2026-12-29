@@ -459,7 +459,9 @@ async function loadFullStockSnapshot() {
     if (!res.ok) throw new Error("無法讀取 all_stocks.json");
     const json = await res.json();
     STATE.allStocks = json.stocks || [];
+    STATE.allStocksHealth = json.dataHealth || null;
     STATE.allLoaded = true;
+    if (typeof renderMarketDateBar === "function") renderMarketDateBar();
     STATE.allStocksUpdatedAt = json.updatedAt || json.dataHealth?.fullMarketUpdatedAt || json.dataHealth?.updatedAt || "";
     STATE.allStocks.forEach((s) => {
       const existing = STATE.stockMap.get(s.code);
@@ -1586,6 +1588,7 @@ async function refreshStaticSnapshotSilent() {
     }
     if (freshAll && Array.isArray(freshAll.stocks) && freshAll.stocks.length) {
       STATE.allStocks = freshAll.stocks;
+      STATE.allStocksHealth = freshAll.dataHealth || null;
       STATE.allLoaded = true;
       STATE.allStocksUpdatedAt = freshAll.updatedAt || freshAll.dataHealth?.fullMarketUpdatedAt || freshAll.dataHealth?.updatedAt || STATE.allStocksUpdatedAt;
       STATE.allStocks.forEach((s) => {
@@ -1919,17 +1922,64 @@ function initLiveRefreshEngine() {
   pingIntradayOverlay();
   if (STATE.intradayTickTimer) clearInterval(STATE.intradayTickTimer);
   STATE.intradayTickTimer = setInterval(() => {
+    if (document.hidden) {
+      renderMarketDateBar();
+      return;
+    }
+    const now = new Date();
+    const local = new Date(now.getTime() + 8 * 3600 * 1000);
+    const day = local.toISOString().slice(0, 10);
+    const minute = local.getUTCHours() * 60 + local.getUTCMinutes();
+    const L = window.AlphaTWLamp;
+    const trading = L && L.isTradingDay(day) && minute >= 540 && minute <= 860;
+    const dh = STATE.summary?.dataHealth || {};
+    const elapsed = Date.now() - (STATE.lastIntradayPingAt || 0);
+    const unhealthy = dh.intradayStatus && !["fresh", "closed"].includes(dh.intradayStatus);
+    const lag = L ? L.lagMinutes(dh.fullMarketUpdatedAt || "", now) : null;
+    if (trading) {
+      if (unhealthy || lag == null || lag >= 5 || dh.tradeDate !== day) pingIntradayOverlay();
+      else renderMarketDateBar();
+    } else if (elapsed >= 10 * 60 * 1000) {
+      pingIntradayOverlay();
+    }
+  }, 30 * 1000);
+  document.addEventListener("visibilitychange", () => {
     if (!document.hidden) pingIntradayOverlay();
-  }, 10 * 60 * 1000);
+  });
 }
 
-async function pingIntradayOverlay() {
-  try {
-    await fetch("/api/intraday-tick", { cache: "no-store" });
-    await refreshStaticSnapshotSilent();
-    if (STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
-    renderMarketDateBar();
-  } catch {}
+let intradayPingInFlight = null;
+function pingIntradayOverlay() {
+  if (intradayPingInFlight) return intradayPingInFlight;
+  STATE.lastIntradayPingAt = Date.now();
+  intradayPingInFlight = (async () => {
+    let failed = false;
+    try {
+      const response = await fetchWithAbort("/api/intraday-tick", {}, 35000);
+      if (!response.ok) failed = true;
+    } catch {
+      failed = true;
+    }
+    try {
+      await refreshStaticSnapshotSilent();
+    } catch {
+      failed = true;
+    }
+    try {
+      if (failed && window.AlphaTWLamp?.inTradingHours(new Date())) {
+        const dh = STATE.summary?.dataHealth;
+        if (dh && !dh.intradayStatus) {
+          STATE.summary.dataHealth = { ...dh, intradayStatus: "stale" };
+        }
+      }
+      if (!failed && STATE.liveIntervalMs > 0) refreshLiveQuotes(false);
+      renderDataHealth();
+      renderMarketDateBar();
+      if (STATE.allLoaded && typeof renderScreenerTable === "function") renderScreenerTable();
+    } catch {}
+    intradayPingInFlight = null;
+  })();
+  return intradayPingInFlight;
 }
 
 /* ---------- Independent Global & Foreign Indices Engine (/api/indices) ---------- */
@@ -2231,7 +2281,14 @@ function renderDataHealth() {
   const dh = STATE.summary?.dataHealth;
   if (!dh) return;
 
-  const isHealthy = dh.status === "healthy";
+  const marketLamp = window.AlphaTWLamp?.evaluateFreshness
+    ? window.AlphaTWLamp.evaluateFreshness({
+        now: new Date(), dataHealth: dh,
+        fullMarketAt: dh.fullMarketUpdatedAt || dh.updatedAt || "",
+        closeLamp: window.AlphaTWLamp.evaluate(dh, new Date()),
+      })
+    : null;
+  const isHealthy = dh.status === "healthy" && (!marketLamp || marketLamp.ok);
   const dot = document.getElementById("dataHealthDot");
   const badge = document.getElementById("dhStatusBadge");
   if (dot) {
@@ -3260,14 +3317,24 @@ function renderMarketDateBar() {
         fullMarketAt,
         liveAt,
         closeLamp,
+        dataHealth: dh,
       })
     : closeLamp;
-  if (lampEl && lamp) {
+  const allHealth = STATE.allLoaded ? STATE.allStocksHealth : null;
+  const allLamp = allHealth && window.AlphaTWLamp?.evaluateFreshness
+    ? window.AlphaTWLamp.evaluateFreshness({
+        now: new Date(), dataHealth: allHealth,
+        fullMarketAt: allHealth.fullMarketUpdatedAt || allHealth.updatedAt || "",
+        liveAt, closeLamp: window.AlphaTWLamp.evaluate(allHealth, new Date()),
+      })
+    : null;
+  const shownLamp = lamp && lamp.ok === false ? lamp : (allLamp && !allLamp.ok ? allLamp : lamp);
+  if (lampEl && shownLamp) {
     lampEl.hidden = false;
-    lampEl.className = "data-lamp " + (lamp.tone || (lamp.ok ? "ok" : "bad"));
-    lampEl.textContent = lamp.label;
-    lampEl.title = lamp.title;
-    lampEl.setAttribute("aria-label", lamp.label + "：" + lamp.title);
+    lampEl.className = "data-lamp " + (shownLamp.tone || (shownLamp.ok ? "ok" : "bad"));
+    lampEl.textContent = shownLamp.label;
+    lampEl.title = shownLamp.title;
+    lampEl.setAttribute("aria-label", shownLamp.label + "：" + shownLamp.title);
   }
   const taipeiToday = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const tradeDay = (live && live.date === taipeiToday && live.date) || dh.tradeDate || "--";
@@ -3304,13 +3371,15 @@ function renderMarketDateBar() {
   const twseDate = effDate("twseQuotes");
   const tpexDate = effDate("tpexQuotes");
   const split = twseDate && tpexDate && twseDate !== tpexDate;
-  banner.hidden = !(stale || split);
-  if (split && stale) banner.textContent = `上市收盤還是 ${twseDate}，上櫃已是 ${tpexDate}，還沒齊到 ${expected}。`;
+  const intradayStale = Boolean(shownLamp && shownLamp.ok === false);
+  banner.hidden = !(stale || split || intradayStale);
+  if (intradayStale && !stale && !split) banner.textContent = shownLamp.label + "：" + shownLamp.title;
+  else if (split && stale) banner.textContent = `上市收盤還是 ${twseDate}，上櫃已是 ${tpexDate}，還沒齊到 ${expected}。`;
   else if (split) banner.textContent = `上市收盤是 ${twseDate}，上櫃是 ${tpexDate}，兩邊日期不一樣。`;
   else banner.textContent = stale ? `收盤資料還停在 ${oldest}，尚未更新到 ${expected}。` : "";
 }
 
-setInterval(() => { try { renderMarketDateBar(); } catch (e) {} }, 60 * 1000);   // LAMP_1213：不重新整理頁面，過了 18:00 也會自己變燈
+setInterval(() => { try { renderMarketDateBar(); renderDataHealth(); } catch (e) {} }, 60 * 1000);   // LAMP_1213：不重新整理頁面，過了 18:00 也會自己變燈
 
 function screenRowsFor(keys) {
   if (!keys.length) return null;

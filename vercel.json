@@ -1,5 +1,11 @@
 {
   "framework": null,
+  "functions": {
+    "api/intraday-tick.js": {
+      "includeFiles": "assets/data-lamp.js",
+      "maxDuration": 60
+    }
+  },
   "headers": [
     {
       "source": "/",

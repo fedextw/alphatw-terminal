@@ -6,19 +6,28 @@ function blob() {
   return require("@vercel/blob");
 }
 
-async function readOverlay() {
+async function readOverlay(options = {}) {
   if (!process.env.BLOB_READ_WRITE_TOKEN) return null;
-  try {
-    const { get } = blob();
-    const result = await get(OVERLAY, { access: "private", useCache: false });
-    if (!result || result.statusCode !== 200 || !result.stream) return null;
-    const text = typeof result.stream.text === "function"
-      ? await result.stream.text()
-      : await new Response(result.stream).text();
-    return text ? JSON.parse(text) : null;
-  } catch (err) {
-    return null;
+  const attempts = options.strict ? 2 : 1;
+  let lastError = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const { get } = blob();
+      const result = await get(OVERLAY, { access: "private", useCache: false });
+      if (!result || result.statusCode === 404) return null;
+      if (result.statusCode !== 200 || !result.stream) {
+        throw new Error("雲端盤中資料讀取失敗");
+      }
+      const text = typeof result.stream.text === "function"
+        ? await result.stream.text()
+        : await new Response(result.stream).text();
+      return text ? JSON.parse(text) : null;
+    } catch (err) {
+      lastError = err;
+    }
   }
+  if (options.strict) throw lastError;
+  return null;
 }
 
 async function writeOverlay(payload) {

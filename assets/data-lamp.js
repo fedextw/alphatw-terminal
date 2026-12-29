@@ -75,6 +75,39 @@
     const fullMarketAt = (opts && (opts.fullMarketAt || opts.fullMarketUpdatedAt)) || "";
     const liveAt = (opts && (opts.liveAt || opts.liveQuoteAt)) || "";
     const closeLamp = (opts && opts.closeLamp) || null;
+    const dh = opts && opts.dataHealth;
+    const day = taipei(now).iso;
+    const minuteOfDay = taipeiClock(now).hm;
+    const afterOpen = isTradingDay(day) && minuteOfDay >= 9 * 60;
+    if (dh && !afterOpen && dh.intradayStatus && dh.intradayStatus !== "fresh" && dh.intradayStatus !== "closed") {
+      return { ok: false, tone: "bad", lagMinutes: lagMinutes(fullMarketAt, now),
+        label: "全市場資料過期", title: "全市場清單還沒有更新到最近一個交易日，正在等待重新取得行情。", fullMarketAt, liveAt };
+    }
+    if (dh && afterOpen) {
+      const coverage = dh.fullMarketCoverage;
+      const date = dh.tradeDate || (coverage && dh.intradayTradeDate) || "";
+      const stamp = parseStampMs(fullMarketAt);
+      const reference = Math.min(now.getTime(), Date.parse(day + "T13:30:00+08:00"));
+      const closedOfficial = dh.intradayStatus === "closed";
+      const bad = dh.intradayStatus
+        ? (dh.intradayStatus !== "fresh" && !closedOfficial)
+        : (date !== day || !overlayCoversMarket(Number(dh.intradaySyncedCount || 0), Number(dh.totalSecurities || 0)));
+      const expired = !closedOfficial && (!Number.isFinite(stamp) || reference - stamp > 20 * 60 * 1000);
+      if (bad || expired || date !== day) {
+        const count = coverage
+          ? "目前確認更新 " + coverage.synced + " / " + coverage.total + " 檔。"
+          : "";
+        const elapsed = lagMinutes(fullMarketAt, now);
+        return {
+          ok: false,
+          tone: date === day && coverage && coverage.synced > 0 ? "warn" : "bad",
+          lagMinutes: elapsed,
+          label: date !== day ? "盤中資料過期" : (expired ? (elapsed == null ? "資料狀態不明" : "全市場清單落後 " + elapsed + " 分鐘") : "盤中資料不完整"),
+          title: "全市場清單需要 " + day + " 的盤中報價。" + count + "系統會自動重試。",
+          fullMarketAt, liveAt,
+        };
+      }
+    }
     const lag = lagMinutes(fullMarketAt, now);
     if (trading && lag != null && lag > 20) {
       return {
@@ -96,7 +129,8 @@
         fullMarketAt, liveAt,
       };
     }
-    const clock = String(liveAt || fullMarketAt || "").match(/(\d{2}:\d{2})/);
+    const shownStamp = dh && fullMarketAt ? fullMarketAt : (liveAt || fullMarketAt);
+    const clock = String(shownStamp).match(/(?:^|[ T])(\d{2}:\d{2})(?::\d{2})?/);
     return {
       ok: true,
       tone: "ok",

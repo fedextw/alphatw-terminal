@@ -5,13 +5,9 @@ const path = require("path");
 const { applyIntradayBook, patchSummary, inSession, pickNewerBook, pickNewerSummary, taipeiParts } = require("./_lib/intraday-book");
 const { readOverlay, writeOverlay } = require("./_lib/intraday-store");
 const { quoteStampMs, snapshotPrevClose, resolveYahooPrevClose, applyChange, taipeiYmd } = require("./_lib/quote-session");
-const {
-  fetchFullMarketQuotes,
-  applyQuotesToAllStocks,
-  applyQuotesToSummary,
-  overlayIsNewer,
-  pickFullMarketStamp,
-} = require("./_lib/full-market-overlay");
+const full = require("./_lib/full-market-overlay");
+const { fetchFullMarketQuotes } = full;
+const { parseStampMs: parseLampStamp } = require("../assets/data-lamp.js");
 
 function readJson(name) {
   const candidates = [
@@ -140,27 +136,117 @@ function incomingStampMs(index, map) {
   return valid.length ? Math.max(...valid) : NaN;
 }
 
-function fileFullMarketStamp() {
-  const all = readJson("all_stocks.json");
-  return (all && (all.updatedAt || (all.dataHealth && all.dataHealth.updatedAt))) || "";
+function cloneData(value) {
+  return value == null ? value : JSON.parse(JSON.stringify(value));
 }
 
-function withFullMarketMeta(summary, overlay) {
-  if (!summary) return summary;
-  const next = JSON.parse(JSON.stringify(summary));
-  const fileStamp = fileFullMarketStamp();
-  const overlayStamp = overlay && overlay.fullMarketUpdatedAt;
-  const stamp = pickFullMarketStamp(fileStamp, overlayStamp);
-  next.dataHealth = next.dataHealth || {};
-  next.dataHealth.fullMarketUpdatedAt = stamp;
-  if (overlay && overlay.quotes && overlayIsNewer(fileStamp, overlayStamp)) {
-    return applyQuotesToSummary(next, overlay.quotes, stamp);
+function stampMs(value) {
+  return parseLampStamp(value);
+}
+
+function lastCandleDate(summary) {
+  const candles = summary && summary.taiex && summary.taiex.candles;
+  return Array.isArray(candles) && candles.length ? String(candles[candles.length - 1].time || "") : "";
+}
+
+function chooseSummary(file, overlay) {
+  const saved = overlay && overlay.summary;
+  if (!saved) return file;
+  if (!file) return saved;
+  const fileDate = summaryBaseDate(file);
+  const savedDate = summaryBaseDate(saved);
+  if (fileDate && savedDate && fileDate !== savedDate) {
+    return fileDate > savedDate ? file : saved;
   }
-  return next;
+  const fileTime = stampMs(file.updatedAt);
+  const savedTime = stampMs(saved.updatedAt);
+  const chosen = Number.isFinite(savedTime) && (!Number.isFinite(fileTime) || savedTime >= fileTime) ? saved : file;
+  const other = chosen === saved ? file : saved;
+  if (!other || !other.taiex) return chosen;
+
+  // 每日檔與盤中檔切換時，保留較新交易日的加權指數。
+  const chosenDay = lastCandleDate(chosen);
+  const otherDay = lastCandleDate(other);
+  if (otherDay && otherDay > chosenDay) {
+    const next = cloneData(chosen);
+    next.taiex = cloneData(other.taiex);
+    return next;
+  }
+  if (otherDay && otherDay === chosenDay && chosen === file) {
+    const ot = stampMs(other.taiex.intradayUpdatedAt);
+    const ct = stampMs(chosen.updatedAt);
+    if (Number.isFinite(ot) && (!Number.isFinite(ct) || ot > ct)) {
+      const next = cloneData(chosen);
+      next.taiex = cloneData(other.taiex);
+      return next;
+    }
+  }
+  return chosen;
 }
 
+function summaryBaseDate(summary) {
+  if (!summary) return "";
+  const h = summary.dataHealth || {};
+  return String(h.intradayBaseTradeDate || h.tradeDate || summary.tradeDate || lastCandleDate(summary) || "").slice(0, 10);
+}
+
+function refreshNeeded(fileAll, fileSummary, overlay, now, force = false) {
+  if (!full.canRefresh(now) || !fileAll) return false;
+  const state = full.evaluateMarket(fileAll, overlay, fileSummary, now);
+  if (state.official) return false;
+  if (force) return true;
+
+  const last = stampMs(overlay && overlay.fullMarketUpdatedAt);
+  const attempted = stampMs(overlay && overlay.fullMarketAttemptedAt);
+  const age = now.getTime() - last;
+  const c = full.clock(now);
+  const needsClosing = c.minute >= 13 * 60 + 35
+    && Number.isFinite(last)
+    && last < Date.parse(c.date + "T13:30:00+08:00");
+
+  if (overlay && overlay.fullMarketVersion === 2 && state.covered
+      && state.overlayCount > 0 && age >= 0 && age < full.REFRESH_MS && !needsClosing) {
+    return false;
+  }
+  if (Number.isFinite(attempted) && now.getTime() - attempted >= 0
+      && now.getTime() - attempted < 30 * 1000) {
+    return false;
+  }
+  return true;
+}
+
+function responseCapture() {
+  const captured = { code: 200, body: null, headers: {} };
+  captured.res = {
+    setHeader(k, v) { captured.headers[k] = v; return this; },
+    status(code) { captured.code = code; return this; },
+    json(body) { captured.body = body; return this; },
+  };
+  return captured;
+}
+
+let refreshInFlight = null;
+function runRefresh(req) {
+  if (!refreshInFlight) {
+    const capture = responseCapture();
+    refreshInFlight = update(req, capture.res)
+      .then(() => capture)
+      .finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
+}
+
+let lastReadAttempt = 0;
 async function serve(res, kind) {
-  const overlay = await readOverlay();
+  let overlay = null;
+  try {
+    overlay = await readOverlay({ strict: true });
+  } catch (err) {
+    console.warn("[intraday-tick] overlay read failed:", err.message);
+    // 不把這次讀取當成沒有資料而去覆寫；仍回傳基本資料並標示狀態。
+    overlay = null;
+  }
+
   if (kind === "book") {
     const book = pickNewerBook(readJson("ai_team_book.json"), overlay && overlay.book);
     if (!book) {
@@ -171,92 +257,126 @@ async function serve(res, kind) {
     res.status(200).json(book);
     return;
   }
-  if (kind === "all") {
-    const fileAll = readJson("all_stocks.json");
-    if (!fileAll) {
-      res.status(404).json({ ok: false });
-      return;
+
+  const fileAll = readJson("all_stocks.json");
+  const fileSummary = readJson("market_summary.json");
+  let now = new Date();
+  if (refreshNeeded(fileAll, fileSummary, overlay, now)
+      && (refreshInFlight || Date.now() - lastReadAttempt >= 30 * 1000)) {
+    lastReadAttempt = Date.now();
+    try {
+      await runRefresh({ method: "GET", query: {} });
+      overlay = await readOverlay({ strict: true });
+    } catch (err) {
+      console.warn("[intraday-tick] automatic read refresh failed:", err.message);
     }
-    const fileStamp = fileAll.updatedAt || (fileAll.dataHealth && fileAll.dataHealth.updatedAt) || "";
-    const payload = overlay && overlay.quotes && overlayIsNewer(fileStamp, overlay.fullMarketUpdatedAt)
-      ? applyQuotesToAllStocks(fileAll, overlay.quotes, overlay.fullMarketUpdatedAt)
-      : fileAll;
-    if (payload && payload.dataHealth) payload.dataHealth.fullMarketUpdatedAt = pickFullMarketStamp(fileStamp, overlay && overlay.fullMarketUpdatedAt);
-    res.setHeader("Cache-Control", "no-store");
-    res.status(200).json(payload);
-    return;
+    now = new Date();
   }
-  const summary = withFullMarketMeta(
-    pickNewerSummary(readJson("market_summary.json"), overlay && overlay.summary),
-    overlay,
-  );
-  if (!summary) {
+
+  let payload;
+  if (kind === "all") {
+    const view = full.buildFullMarketView(fileAll, overlay, fileSummary, now);
+    payload = view && view.payload;
+  } else {
+    payload = full.buildSummaryView(chooseSummary(fileSummary, overlay), fileAll, overlay, fileSummary, now);
+  }
+  if (!payload) {
     res.status(404).json({ ok: false });
     return;
   }
   res.setHeader("Cache-Control", "no-store");
-  res.status(200).json(summary);
+  res.status(200).json(payload);
 }
 
-module.exports = async function handler(req, res) {
-  const kind = String((req.query && req.query.read) || "");
-  if (kind === "book" || kind === "summary" || kind === "all") {
-    await serve(res, kind);
-    return;
-  }
-  if (req.method !== "GET" && req.method !== "POST") {
-    res.status(405).json({ ok: false });
-    return;
-  }
+async function update(req, res) {
   const now = new Date();
+  const query = req.query || {};
   if (!inSession(now)) {
     res.status(200).json({ ok: true, skipped: "現在不是台股盤中或收盤後更新時段" });
     return;
   }
   try {
-    const overlay = await readOverlay();
+    const overlay = await readOverlay({ strict: true });
     const book = pickNewerBook(readJson("ai_team_book.json"), overlay && overlay.book);
-    const summary = pickNewerSummary(readJson("market_summary.json"), overlay && overlay.summary);
+    const fileSummary = readJson("market_summary.json");
+    const fileAll = readJson("all_stocks.json") || {};
+    const summary = chooseSummary(fileSummary, overlay);
     if (!book) {
       res.status(500).json({ ok: false, error: "讀不到模擬組合" });
       return;
     }
     const overlayAge = Date.now() - overlayStampMs(overlay);
-    const quotesAge = Date.now() - overlayStampMs({ savedAt: overlay && overlay.fullMarketUpdatedAt });
-    const bookFresh = Number.isFinite(overlayAge) && overlayAge >= 0 && overlayAge < 8 * 60 * 1000 && req.query.force !== "1";
-    const quotesFresh = Number.isFinite(quotesAge) && quotesAge >= 0 && quotesAge < 8 * 60 * 1000 && req.query.force !== "1";
-    if (bookFresh && quotesFresh) {
+    const force = query.force === "1";
+    const bookToday = Boolean(overlay && String(overlay.savedAt || "").slice(0, 10) === full.clock(now).date);
+    const bookFresh = bookToday && Number.isFinite(overlayAge) && overlayAge >= 0
+      && overlayAge < 8 * 60 * 1000 && !force;
+    const shouldRefreshQuotes = refreshNeeded(fileAll, fileSummary, overlay, now, force);
+
+    if (bookFresh && !shouldRefreshQuotes) {
+      const state = full.evaluateMarket(fileAll, overlay, fileSummary, now);
       res.status(200).json({
-        ok: true,
-        skipped: "盤中快照仍新，略過這次寫入",
+        ok: !full.canRefresh(now) || state.covered,
+        skipped: "盤中快照仍新或正在等待重試，略過這次寫入",
         updatedAt: overlay.summary?.updatedAt || overlay.savedAt,
         fullMarketUpdatedAt: overlay.fullMarketUpdatedAt || "",
+        tradeDate: state.day,
+        intradaySyncedCount: state.synced,
       });
       return;
     }
-    const codes = (book.holdings || []).map((item) => item.code).filter(Boolean);
+
+    const report = {};
+    const fullPromise = shouldRefreshQuotes
+      ? fetchFullMarketQuotes(fileAll.stocks || [], { now, previous: overlay && overlay.quotes, report })
+          .then((value) => ({ value }))
+          .catch((err) => {
+            console.warn("[intraday-tick] full-market overlay failed:", err.message);
+            return { value: {} };
+          })
+      : Promise.resolve(null);
+
     let map = {};
     let index = null;
     if (!bookFresh) {
       try {
-        ({ map, index } = await fetchMis(["tse_t00.tw", ...codes.map((code) => `tse_${code}.tw`)]));
+        ({ map, index } = await fetchMis(["tse_t00.tw", ...((book.holdings || []).map((item) => item.code).filter(Boolean)).map((code) => {
+          const stock = (fileAll.stocks || []).find((s) => String(s.code) === String(code));
+          return (stock && (stock.exchange === "上櫃" || stock.market === "上櫃") ? "otc_" : "tse_") + code + ".tw";
+        })]));
       } catch (err) {
         console.warn("[intraday-tick] MIS failed:", err.message);
       }
       if (!index || !Object.keys(map).length) {
         const today = taipeiYmd(now);
         const taiexPrev = snapshotPrevClose({ summary, todayIso: today });
+        const codes = (book.holdings || []).map((item) => item.code).filter(Boolean);
         const yfIndex = await fetchYahooTick("^TWII", taiexPrev);
         if (yfIndex) index = yfIndex;
         const settled = await Promise.allSettled(
           codes.slice(0, 12).map(async (code) => {
-            const tick = await fetchYahooTick(`${code}.TW`, null);
+            const stock = (fileAll.stocks || []).find((s) => String(s.code) === String(code));
+            const suffix = stock && (stock.exchange === "上櫃" || stock.market === "上櫃") ? ".TWO" : ".TW";
+            const tick = await fetchYahooTick(code + suffix, null);
             return tick ? { code, ...tick } : null;
           })
         );
         settled.forEach((item) => {
           if (item.status === "fulfilled" && item.value) map[item.value.code] = item.value;
         });
+      }
+    }
+    let indexFallback = false;
+    if (!bookFresh && full.canRefresh(now)) {
+      const today = taipeiYmd(now);
+      if (!index || !full.quoteValid(index, today, now)) {
+        const fallback = await full.fetchTaiwanIndex(now);
+        if (fallback) {
+          index = fallback;
+          indexFallback = true;
+        } else if (index) {
+          // 今日盤中不採用其他來源回傳的前一交易日指數。
+          index = null;
+        }
       }
     }
     const incomingMs = incomingStampMs(index, map);
@@ -268,55 +388,136 @@ module.exports = async function handler(req, res) {
 
     let quotes = (overlay && overlay.quotes) || {};
     let fullMarketUpdatedAt = (overlay && overlay.fullMarketUpdatedAt) || "";
-    let quoteCount = Object.keys(quotes).length;
-    if (!quotesFresh) {
-      const fileAll = readJson("all_stocks.json") || {};
-      try {
-        const freshQuotes = await fetchFullMarketQuotes(fileAll.stocks || []);
-        const freshCount = Object.keys(freshQuotes).length;
-        if (freshCount >= Math.ceil(((fileAll.stocks || []).length || 0) * 0.5)) {
-          quotes = freshQuotes;
-          quoteCount = freshCount;
-          const t = taipeiParts(now);
-          fullMarketUpdatedAt = `${t.stamp} (台灣時間)`;
-        } else {
-          console.warn("[intraday-tick] full-market overlay too small:", freshCount);
-        }
-      } catch (err) {
-        console.warn("[intraday-tick] full-market overlay failed:", err.message);
+    const fullResult = await fullPromise;
+    let refreshed = false;
+    if (fullResult) {
+      const fresh = fullResult.value || {};
+      const freshCount = Object.keys(fresh).length;
+      if (freshCount > 0) {
+        quotes = full.mergeSessionQuotes(quotes, fresh, fileAll.stocks || [], now);
+        fullMarketUpdatedAt = full.clock(now).stamp;
+        refreshed = true;
+      } else {
+        quotes = full.mergeSessionQuotes(quotes, {}, fileAll.stocks || [], now);
+        console.warn("[intraday-tick] no current full-market quotes; retaining previous verified data");
       }
+    } else {
+      quotes = full.mergeSessionQuotes(quotes, {}, fileAll.stocks || [], now);
     }
 
-    if (!marked.changed && fullMarketUpdatedAt === ((overlay && overlay.fullMarketUpdatedAt) || "")) {
+    if (!marked.changed && !shouldRefreshQuotes) {
       res.status(200).json({ ok: true, skipped: marked.reason || "沒有新報價" });
       return;
     }
-    const nextSummary = marked.changed
+
+    let nextSummary = cloneData(marked.changed
       ? patchSummary(summary || {}, index, Object.keys(map).length, now)
-      : (summary || overlay.summary || {});
-    const stampedSummary = applyQuotesToSummary(nextSummary, quotes, fullMarketUpdatedAt || fileFullMarketStamp());
-    await writeOverlay({
-      savedAt: marked.changed ? marked.stamp : ((overlay && overlay.savedAt) || fullMarketUpdatedAt),
+      : (summary || {}));
+    if (!marked.changed && full.canRefresh(now) && index && full.quoteValid(index, taipeiYmd(now), now)) {
+      const indexMs = quoteStampMs(index);
+      const savedIndex = nextSummary.taiex || {};
+      const savedDay = lastCandleDate(nextSummary);
+      if (savedDay <= taipeiYmd(now) && (!savedIndex.intradayUpdatedAt
+          || stampMs(savedIndex.intradayUpdatedAt) <= indexMs + 60 * 1000)) {
+        const previousHealth = cloneData(nextSummary.dataHealth || {});
+        nextSummary = patchSummary(nextSummary, index, 0, now);
+        nextSummary.dataHealth.intradaySyncedCount = previousHealth.intradaySyncedCount || 0;
+      }
+    }
+    if ((marked.changed || indexFallback) && index && nextSummary.taiex) {
+      nextSummary.taiex.intradayUpdatedAt = full.clock(now).stamp;
+    }
+    // 儲存時保留摘要原本的收盤基準日；送出畫面時再依實際報價標示盤中日期。
+    if (summary && nextSummary.dataHealth) {
+      const baseDate = summaryBaseDate(summary);
+      nextSummary.dataHealth.tradeDate = baseDate;
+      delete nextSummary.dataHealth.intradayBaseTradeDate;
+      nextSummary.tradeDateRoc = baseDate
+        ? String(Number(baseDate.slice(0, 4)) - 1911) + baseDate.slice(5, 7) + baseDate.slice(8, 10)
+        : nextSummary.tradeDateRoc;
+    }
+    const nextOverlay = {
+      savedAt: marked.changed ? marked.stamp : ((overlay && overlay.savedAt) || ""),
       book: marked.changed ? marked.book : ((overlay && overlay.book) || book),
-      summary: stampedSummary,
+      summary: nextSummary,
       quotes,
       fullMarketUpdatedAt,
-      quoteCount,
-    });
+      quoteCount: Object.keys(quotes).length,
+      fullMarketVersion: refreshed || (overlay && overlay.fullMarketVersion) ? 2 : 1,
+      fullMarketAttemptedAt: shouldRefreshQuotes
+        ? full.clock(now).stamp
+        : ((overlay && overlay.fullMarketAttemptedAt) || ""),
+      fullMarketReport: shouldRefreshQuotes ? report : ((overlay && overlay.fullMarketReport) || null),
+    };
+
+    if (refreshed) {
+      const view = full.buildFullMarketView(fileAll, nextOverlay, fileSummary, now);
+      if (view && nextSummary.breadth) {
+        let up = 0, down = 0, flat = 0, limitUp = 0, limitDown = 0, totalValue = 0;
+        for (const s of view.payload.stocks) {
+          if (s.change > 0) up++;
+          else if (s.change < 0) down++;
+          else flat++;
+          if (s.market !== "ETF" && s.changePct >= 9.5) limitUp++;
+          if (s.market !== "ETF" && s.changePct <= -9.5) limitDown++;
+          totalValue += Number(s.tradeValue) || 0;
+        }
+        Object.assign(nextSummary.breadth, {
+          up, down, flat, limitUp, limitDown,
+          upRatio: Math.round(up / Math.max(up + down, 1) * 1000) / 10,
+          totalTradeValueBillion: Math.round(totalValue),
+        });
+      }
+    }
+
+    let writeError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await writeOverlay(nextOverlay);
+        writeError = null;
+        break;
+      } catch (err) {
+        writeError = err;
+        if (err && err.code === "NO_BLOB") break;
+      }
+    }
+    if (writeError) throw writeError;
+
+    const state = full.evaluateMarket(fileAll, nextOverlay, fileSummary, new Date());
     res.setHeader("Cache-Control", "no-store");
     res.status(200).json({
-      ok: true,
+      ok: !full.canRefresh(now) || state.covered,
       pricedAt: (marked.book && marked.book.pricedAt) || "",
       hour: marked.hour,
       hours: ((marked.book && marked.book.hourlyNav) || []).map((row) => row.time),
       equity: marked.book && marked.book.equity,
-      updatedAt: stampedSummary.updatedAt,
+      updatedAt: nextSummary.updatedAt,
       fullMarketUpdatedAt,
-      quoteCount,
-      taiex: stampedSummary.taiex && stampedSummary.taiex.price,
+      tradeDate: state.day,
+      quoteCount: Object.keys(quotes).length,
+      intradaySyncedCount: state.synced,
+      sources: (nextOverlay.fullMarketReport && nextOverlay.fullMarketReport.sources) || {},
+      taiex: nextSummary.taiex && nextSummary.taiex.price,
     });
   } catch (err) {
     const missing = err && err.code === "NO_BLOB";
+    console.warn("[intraday-tick] update failed:", err && err.message);
     res.status(missing ? 500 : 502).json({ ok: false, error: missing ? "缺少雲端儲存" : "盤中更新沒有寫入" });
   }
+}
+
+module.exports = async function handler(req, res) {
+  const query = req.query || {};
+  const kind = String(query.read || "");
+  if (kind === "book" || kind === "summary" || kind === "all") {
+    await serve(res, kind);
+    return;
+  }
+  if (req.method !== "GET" && req.method !== "POST") {
+    res.status(405).json({ ok: false });
+    return;
+  }
+  const result = await runRefresh({ ...req, query });
+  for (const [key, value] of Object.entries(result.headers)) res.setHeader(key, value);
+  res.status(result.code).json(result.body);
 };
