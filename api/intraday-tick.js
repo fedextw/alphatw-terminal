@@ -39,7 +39,7 @@ function parseRow(row) {
     high: num(row.h),
     low: num(row.l),
     date: String(row.d || "").trim(),
-    time: String(row.t || "").trim(),
+    time: String((!num(row.z) && row.trade && num(row.trade.z) && row.trade.t) || row.t || "").trim(),
   };
 }
 
@@ -510,6 +510,14 @@ async function update(req, res) {
       quotes,
       fullMarketUpdatedAt,
       quoteCount: Object.keys(quotes).length,
+      liveIndex: (() => {
+        const previous = overlay && overlay.liveIndex;
+        if (index && full.quoteValid(index, taipeiYmd(now), new Date())) {
+          if (!previous || !full.quoteValid(previous, taipeiYmd(now), new Date())
+              || quoteStampMs(index) >= quoteStampMs(previous)) return { ...index, code: "t00" };
+        }
+        return previous || null;
+      })(),
       fullMarketVersion: refreshed || (overlay && overlay.fullMarketVersion) ? 2 : 1,
       fullMarketAttemptedAt: shouldRefreshQuotes
         ? full.clock(now).stamp

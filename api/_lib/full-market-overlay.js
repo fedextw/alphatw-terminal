@@ -2,6 +2,7 @@
 
 const calendar = require("../../assets/data-lamp.js");
 const session = require("./quote-session");
+const { fetchCnyes } = require("./cnyes-quotes");
 
 const SPARK_BATCH = 20;
 const SPARK_CONCURRENCY = 6;
@@ -269,6 +270,18 @@ async function fetchExchangeBatch(stocks, now, timeout) {
   return out;
 }
 
+async function fetchCnyesBatch(stocks, now, timeout) {
+  const data = await fetchCnyes(stocks.map((s) => ({ code: String(s.code), otc: exchangeOf(s) === "上櫃" })), timeout);
+  const out = {};
+  for (const [code, q] of Object.entries(data)) {
+    out[code] = makeQuote(code, q.price, q.prevClose, q.date, q.time, "cnyes", {
+      volLots: q.volLots,
+      ...(q.tradeValue != null ? { tradeValue: q.tradeValue } : {}),
+    });
+  }
+  return out;
+}
+
 async function fetchSparkBatch(symbols) {
   if (!symbols.length) return {};
   const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
@@ -327,11 +340,25 @@ async function fetchTaiwanIndex(now = new Date()) {
         date: c.date,
         time: c.time,
       };
-      if (q.prevClose && quoteValid(q, latestSession(now), now)) return q;
+      if (q.prevClose && quoteValid(q, latestSession(now), now)) {
+        if (calendar.isMarketOpen(now, 13 * 60 + 35) && !calendar.liveQuoteStatus(q, now).fresh) {
+          try {
+            const other = (await fetchCnyes([{ code: "t00" }], 2200)).t00;
+            if (other && quoteValid(other, latestSession(now), new Date())
+                && session.quoteStampMs(other) > session.quoteStampMs(q)) return other;
+          } catch {}
+        }
+        return q;
+      }
     } catch {
-      // Retry once, then leave the existing index unchanged.
+      // Retry once, then try the independent public source.
     }
   }
+  try {
+    const data = await fetchCnyes([{ code: "t00" }], 2200);
+    const q = data.t00;
+    if (q && quoteValid(q, latestSession(now), now)) return { ...q, source: "cnyes" };
+  } catch {}
   return null;
 }
 
@@ -391,15 +418,33 @@ async function fetchFullMarketQuotes(stocks, options = {}) {
 
   const providers = [
     { name: "yahoo-tw", size: TAIWAN_BATCH, concurrency: 4, attempts: 3, end: started + 10000, load: fetchTaiwanBatch },
-    { name: "twse-mis", size: MIS_BATCH, concurrency: 3, attempts: 2, end: started + 17000, load: fetchExchangeBatch },
+    { name: "cnyes", size: 100, concurrency: 4, attempts: 2, end: started + 14000, load: fetchCnyesBatch },
+    { name: "twse-mis", size: MIS_BATCH, concurrency: 3, attempts: 2, end: started + 18000, load: fetchExchangeBatch },
     {
       name: "yahoo-spark", size: SPARK_BATCH, concurrency: SPARK_CONCURRENCY, attempts: 2, end: deadline,
       load: (batch) => fetchSparkBatch(batch.map(yahooSymbol)),
     },
   ];
 
+  const currentClock = clock(now);
+  const continuous = currentClock.date === day && currentClock.minute >= 9 * 60 + 3
+    && currentClock.minute < 13 * 60 + 25;
+  const stale = (q) => continuous && q && !q.noTrade
+    && now.getTime() - session.quoteStampMs(q) > 3 * 60 * 1000;
+
   for (const p of providers) {
-    const missing = universe.filter((s) => !quotes[String(s.code)]);
+    const missing = universe.filter((s) => {
+      const code = String(s.code);
+      const q = quotes[code];
+      if (!q) return true;
+      // 同日但已落後的成交，仍向另一個即時來源逐檔比對。
+      if (p.name === "cnyes") return stale(q);
+      if (p.name === "twse-mis" && stale(q)) {
+        // 鉅亨未確認的活躍個股，再向證交所確認。
+        return !q.crossChecked && Number(q.volLots || 0) >= 3000;
+      }
+      return false;
+    });
     if (!missing.length || Date.now() >= deadline) break;
     const found = {};
     let pending = missing;
@@ -450,11 +495,22 @@ async function fetchFullMarketQuotes(stocks, options = {}) {
       report.sources[p.name] = 0;
       continue;
     }
+    let changed = 0;
     for (const [code, q] of Object.entries(found)) {
-      // 備援只補缺少的股票，不覆蓋主要來源。
-      if (!quotes[code]) quotes[code] = q;
+      const old = quotes[code];
+      if (!old) {
+        quotes[code] = q;
+        changed++;
+      } else {
+        const chosen = newerQuote(old, q);
+        if (chosen !== old && session.quoteStampMs(chosen) > session.quoteStampMs(old)) {
+          quotes[code] = chosen;
+          changed++;
+        }
+        if (p.name === "cnyes") quotes[code] = { ...quotes[code], crossChecked: true };
+      }
     }
-    report.sources[p.name] = Object.keys(found).length;
+    report.sources[p.name] = changed;
   }
 
   // 若所有來源都只有「未成交」，不能把舊資料當成今天已同步。
@@ -464,7 +520,16 @@ async function fetchFullMarketQuotes(stocks, options = {}) {
     }
   }
   const checkedAt = clock(now).stamp;
-  for (const q of Object.values(quotes)) q.checkedAt = checkedAt;
+  for (const [code, q] of Object.entries(quotes)) {
+    q.checkedAt = checkedAt;
+    delete q.crossChecked;
+    if (continuous && !q.noTrade && q.source === "yahoo-spark"
+        && now.getTime() - session.quoteStampMs(q) > 3 * 60 * 1000) {
+      quotes[code] = { ...q, delayedSource: true };
+    } else if (q.delayedSource) {
+      delete q.delayedSource;
+    }
+  }
   if (options.report) Object.assign(options.report, report);
   return quotes;
 }
@@ -479,6 +544,9 @@ function applyQuoteToStock(stock, quote) {
   if (quote.date) {
     stock.quoteDate = isoDate(quote.date);
     stock.quoteTime = quote.time || "";
+    if (quote.source) stock.quoteSource = quote.source;
+    if (quote.delayedSource) stock.quoteDelayed = true;
+    else delete stock.quoteDelayed;
     if (quote.noTrade) stock.quoteStatus = "no-trade";
     else if (stock.quoteStatus === "no-trade") delete stock.quoteStatus;
   }
@@ -636,6 +704,24 @@ function evaluateMarket(fileAll, overlay, fileSummary, now = new Date()) {
       markets[market].synced++;
     }
   }
+  let delayed = 0, recent = 0, checkedTrades = 0;
+  const c = clock(now);
+  const continuous = c.date === day && c.minute >= 9 * 60 + 10 && c.minute < 13 * 60 + 25;
+  if (continuous) {
+    for (const s of stocks) {
+      const q = quotes[String(s.code)];
+      if (!q || q.noTrade) continue;
+      checkedTrades++;
+      const age = now.getTime() - session.quoteStampMs(q);
+      if (age <= 8 * 60 * 1000) recent++;
+      if (q.delayedSource && age > 3 * 60 * 1000) delayed++;
+    }
+  }
+  const widespreadDelay = continuous && (
+    delayed > Math.floor(checkedTrades * 0.1)
+    || (checkedTrades >= 100 && recent < checkedTrades * 0.1)
+  );
+
   const total = stocks.length;
   const covered = total > 0 && synced >= Math.ceil(total * 0.9)
     && Object.values(markets).every((m) => !m.total || m.synced >= Math.ceil(m.total * 0.9));
@@ -645,7 +731,7 @@ function evaluateMarket(fileAll, overlay, fileSummary, now = new Date()) {
     : fileStamp;
   return {
     day, quotes, total, synced, traded, noTrade, officialCount, fileCount,
-    overlayCount, covered, markets, stamp,
+    overlayCount, covered, markets, stamp, delayed, widespreadDelay,
     official: total > 0 && officialCount === total,
   };
 }
@@ -689,7 +775,14 @@ function setHealth(target, state, now) {
     }
   }
 
-  if (state.covered) {
+  h.delayedQuotesDetected = Boolean(state.widespreadDelay);
+  h.delayedQuoteCount = state.delayed || 0;
+  if (state.covered && state.widespreadDelay) {
+    const detail = state.delayed > 0 ? "其中 " + state.delayed + " 檔來自延遲行情。" : "";
+    warnings.push(WARNING_PREFIX + "盤中成交時間落後，" + detail + "正在向其他來源重新取得行情。");
+    h.intradayStatus = "degraded";
+    h.status = "degraded";
+  } else if (state.covered) {
     h.intradayStatus = state.official ? "closed" : "fresh";
     h.status = warnings.length ? (originalStatus === "healthy" ? "degraded" : originalStatus) : originalStatus;
   } else {
@@ -701,7 +794,7 @@ function setHealth(target, state, now) {
     h.intradayStatus = state.synced > 0 ? "degraded" : "stale";
     h.status = h.intradayStatus;
   }
-  if (!state.covered || hadWarning || h.intradayBaseStatus) h.intradayBaseStatus = originalStatus;
+  if (!state.covered || state.widespreadDelay || hadWarning || h.intradayBaseStatus) h.intradayBaseStatus = originalStatus;
   h.warnings = warnings;
 
   if (h.sources && state.overlayCount) {
@@ -774,7 +867,8 @@ function mergeSessionQuotes(previous, fresh, stocks, now = new Date()) {
     const b = quoteValid(incoming, day, now) ? incoming : null;
     let chosen = newerQuote(a, b);
     if (a && b && chosen === a && isoDate(a.date) === isoDate(b.date)) {
-      chosen = { ...a, checkedAt: b.checkedAt || a.checkedAt };
+      // 延遲來源不能延長既有報價的有效檢查時間。
+      chosen = { ...a, checkedAt: b.delayedSource ? (a.checkedAt || "") : (b.checkedAt || a.checkedAt) };
     }
     if (chosen) merged[code] = chosen;
   }

@@ -1,15 +1,7 @@
 /**
  * AlphaTW Pro Max — Unified Live Quotes API (/api/quotes & /api/live-quotes)
- *
- * Accepts:
- *   GET  /api/quotes?symbols=2330,2454,6488,0050&includeGlobal=1
- *   GET  /api/quotes?tse=2330,2454&otc=6488,8069&includeGlobal=1
- *   POST /api/quotes  { "symbols": ["2330", "6488", "^TWII"], "includeGlobal": true }
- *
- * Multi-tier resilience (NEVER crashes frontend on upstream timeout):
- *   Tier 1: TWSE MIS Official Real-Time API (sequential batches of 31) + Yahoo Global
- *   Tier 2: Yahoo Finance v8/finance/chart fallback for Taiwan stocks / TAIEX
- *   Tier 3: Last warm in-memory cache OR static data/market_summary.json + data/all_stocks.json
+ * Each instrument uses the newest valid timestamp across TWSE MIS, Yahoo Taiwan,
+ * CNYES and saved intraday quotes. Freshness is based on execution time.
  */
 
 const fs = require("fs");
@@ -20,11 +12,12 @@ const {
   snapshotPrevClose,
   resolveYahooPrevClose,
   applyChange,
-  mergeTwResult,
-  restrictQuotesToCodes,
+    restrictQuotesToCodes,
 } = require("./_lib/quote-session");
 const Lamp = require("../assets/data-lamp.js");
 const FullMarket = require("./_lib/full-market-overlay");
+const IntradayStore = require("./_lib/intraday-store");
+const { fetchCnyes } = require("./_lib/cnyes-quotes");
 const { quoteStampMs } = require("./_lib/quote-session");
 
 const HTTP_HEADERS = {
@@ -62,7 +55,6 @@ let lastGoodGlobal = { ts: 0, data: null };
 let staticLookupCache = null;
 
 const TW_CACHE_TTL_MS = 4000;
-const TW_LAST_GOOD_MS = 90000;
 const GLOBAL_CACHE_TTL_MS = 20000;
 
 function round2(n) {
@@ -144,8 +136,13 @@ async function fetchTwseMisBatch(exChannels, timeoutMs = 2800) {
   )}&json=1&delay=0&_=${Date.now()}`;
   const resp = await fetchWithTimeout(url, { headers: HTTP_HEADERS }, timeoutMs);
   if (!resp.ok) throw new Error(`TWSE MIS HTTP ${resp.status}`);
-  const json = await resp.json();
-  return Array.isArray(json?.msgArray) ? json.msgArray : [];
+  const text = await resp.text();
+  if (!text.trim()) throw new Error("TWSE MIS 回應空白");
+  let json;
+  try { json = JSON.parse(text); }
+  catch { throw new Error("TWSE MIS 回應不是有效行情資料"); }
+  if (!Array.isArray(json?.msgArray)) throw new Error("TWSE MIS 回應格式不正確");
+  return json.msgArray;
 }
 
 async function fetchTwseMisBatchWithRetry(exChannels, timeoutMs, retryTimeoutMs) {
@@ -204,7 +201,7 @@ function parseMisRow(row, fetchedAt) {
     high: highPrice != null ? round2(highPrice) : round2(price),
     low: lowPrice != null ? round2(lowPrice) : round2(price),
     volLots: Math.round(volLots),
-    time: String(row.t || "").trim(),
+    time: String((!parseNum(row.z) && parseNum(detail.z) && detail.t) || row.t || "").trim(),
     date: String(row.d || "").trim(),
     updatedAt: fetchedAt,
     quoteType,
@@ -280,11 +277,78 @@ async function fetchYahooQuote(symbol) {
   };
 }
 
+const INDICATIVE_TYPES = new Set(["bidask", "open", "prev"]);
+const LIVE_TYPES = new Set(["trade", "taiwan-yahoo", "cnyes", "commercial_api", "commercial"]);
+
+function quoteDay(q) {
+  return String((q && q.date) || "").replace(/-/g, "");
+}
+
+function latestQuote(current, incoming, now = new Date()) {
+  const valid = (q) => {
+    if (!q || !(Number(q.price) > 0)) return false;
+    const t = quoteStampMs(q);
+    return !Number.isFinite(t) || t <= now.getTime() + 30000;
+  };
+  if (!valid(incoming)) return valid(current) ? current : null;
+  if (!valid(current)) return incoming;
+  const a = quoteStampMs(current), b = quoteStampMs(incoming);
+  if (!Number.isFinite(b)) return current;
+  if (!Number.isFinite(a)) return incoming;
+  if (quoteDay(current) === quoteDay(incoming)) {
+    const ai = INDICATIVE_TYPES.has(current.quoteType);
+    const bi = INDICATIVE_TYPES.has(incoming.quoteType);
+    if (ai !== bi) return ai ? incoming : current;
+  }
+  if (b > a) return incoming;
+  if (b < a) return current;
+  let chosen = current;
+  if (["cache", "yahoo"].includes(current.quoteType) && !["cache", "yahoo"].includes(incoming.quoteType)) {
+    chosen = incoming;
+  } else if (LIVE_TYPES.has(incoming.quoteType) && incoming.quoteType === "trade" && current.quoteType !== "trade"
+      && incoming.price === current.price) {
+    chosen = incoming;
+  }
+  const other = chosen === current ? incoming : current;
+  if (other.lastTradeConfirmedAt && Number(other.lastTradeConfirmedAt) > Number(chosen.lastTradeConfirmedAt || 0)
+      && other.price === chosen.price) {
+    chosen = { ...chosen, lastTradeConfirmedAt: other.lastTradeConfirmedAt };
+  }
+  return chosen;
+}
+
+function isConfirmedLastTrade(q, now = new Date()) {
+  return Boolean(q && q.code !== "t00" && q.code !== "o00" && q.lastTradeConfirmedAt
+    && now.getTime() - Number(q.lastTradeConfirmedAt) <= 60000
+    && now.getTime() - Number(q.lastTradeConfirmedAt) >= -30000
+    && quoteDay(q) === taipeiYmd(now).replace(/-/g, ""));
+}
+
+function quoteUsableNow(q, now = new Date()) {
+  if (!q) return false;
+  if (INDICATIVE_TYPES.has(q.quoteType)) return false;
+  if (isTaiwanMarketOpenNow(now)) {
+    return Lamp.liveQuoteStatus(q, now).fresh || isConfirmedLastTrade(q, now);
+  }
+  return quoteDay(q) === FullMarket.latestSession(now).replace(/-/g, "");
+}
+
 function rememberLastGood(twResult) {
   if (!twResult) return;
+  const previous = lastGoodTw.data || {};
+  const quotes = { ...(previous.quotes || {}) };
+  for (const [code, q] of Object.entries(twResult.quotes || {})) {
+    const chosen = latestQuote(quotes[code], q);
+    if (chosen) quotes[code] = chosen;
+  }
   lastGoodTw = {
     ts: Date.now(),
-    data: mergeTwResult(lastGoodTw.data, twResult),
+    data: {
+      ...twResult,
+      taiex: latestQuote(previous.taiex, twResult.taiex),
+      otcIndex: latestQuote(previous.otcIndex, twResult.otcIndex),
+      quotes,
+    },
   };
 }
 
@@ -293,13 +357,109 @@ function fillFromLastGood(twResult, codes) {
     if (!twResult) return twResult;
     return { ...twResult, quotes: restrictQuotesToCodes(twResult.quotes, codes) };
   }
-  const merged = mergeTwResult(lastGoodTw.data, twResult || {});
+  const current = twResult || lastGoodTw.data;
+  const previous = lastGoodTw.data;
+  const quotes = {};
+  for (const code of codes) {
+    const q = latestQuote(previous.quotes && previous.quotes[code], current.quotes && current.quotes[code]);
+    if (q) quotes[code] = q;
+  }
+  // 同時刻且來源相同時保留這次回應的物件，內容已由 latestQuote 決定。
   return {
-    ...(twResult || lastGoodTw.data),
-    taiex: merged.taiex,
-    otcIndex: merged.otcIndex,
-    quotes: restrictQuotesToCodes(merged.quotes, codes),
+    ...current,
+    taiex: latestQuote(previous.taiex, current.taiex),
+    otcIndex: latestQuote(previous.otcIndex, current.otcIndex),
+    quotes,
   };
+}
+
+let storedQuotesCache = { ts: 0, promise: null };
+async function loadStoredQuotes() {
+  const now = Date.now();
+  if (!storedQuotesCache.promise || now - storedQuotesCache.ts >= 30000) {
+    storedQuotesCache = {
+      ts: now,
+      promise: within(Promise.resolve().then(() => IntradayStore.readOverlay()).catch(() => null), 1500)
+        .then((v) => v || null),
+    };
+  }
+  return storedQuotesCache.promise;
+}
+
+async function within(promise, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, ms)); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function cacheQuote(code, name, q, stamp, prevClose) {
+  const value = parseNum(q && q.price);
+  if (!value) return null;
+  const ms = typeof stamp === "number" ? stamp : NaN;
+  const c = Number.isFinite(ms) ? FullMarket.clock(new Date(ms)) : null;
+  const prev = parseNum(prevClose) || value;
+  return {
+    code,
+    name: name || code,
+    ...applyChange(value, prev),
+    open: parseNum(q.open) || value,
+    high: parseNum(q.high) || value,
+    low: parseNum(q.low) || value,
+    volLots: q.volLots || 0,
+    date: c ? c.compact : "",
+    time: c ? c.time : "",
+    updatedAt: c ? c.stamp : "",
+    quoteType: "cache",
+    quoteSource: "雲端／已儲存盤中資料",
+  };
+}
+
+function storedQuoteBundle(overlay) {
+  const { byCode, summary } = loadStaticLookup();
+  const result = { taiex: null, otcIndex: null, quotes: {} };
+  const put = (code, q) => {
+    if (!q) return;
+    if (code === "t00") result.taiex = latestQuote(result.taiex, q);
+    else if (code === "o00") result.otcIndex = latestQuote(result.otcIndex, q);
+    else result.quotes[code] = latestQuote(result.quotes[code], q);
+  };
+  for (const [code, s] of byCode) {
+    if (!s || s.quoteStatus === "no-trade" || !s.quoteDate || !s.quoteTime) continue;
+    put(String(code), cacheQuote(String(code), s.name, s,
+      quoteStampMs({ date: s.quoteDate, time: s.quoteTime }), Number(s.price) - Number(s.change || 0)));
+  }
+  if (overlay) {
+    for (const [code, q] of Object.entries(overlay.quotes || {})) {
+      if (!q || q.noTrade) continue;
+      put(String(code), cacheQuote(String(code), byCode.get(String(code))?.name,
+        q, quoteStampMs(q), q.prevClose));
+    }
+    if (overlay.liveIndex) {
+      const q = overlay.liveIndex;
+      put("t00", cacheQuote("t00", "發行量加權股價指數", q, quoteStampMs(q), q.prevClose));
+    }
+    const book = overlay.book;
+    const savedIndex = overlay.summary && overlay.summary.taiex;
+    if (book && book.intradayIndexAt && savedIndex && Number(book.taiex) > 0
+        && Number(book.taiex) === Number(savedIndex.price)) {
+      put("t00", cacheQuote("t00", "發行量加權股價指數", savedIndex,
+        Lamp.parseStampMs(book.intradayIndexAt), Number(savedIndex.price) - Number(savedIndex.change || 0)));
+    }
+  }
+  if (!result.taiex && summary?.taiex) {
+    const t = summary.taiex;
+    if (t.quoteDate && t.quoteTime) {
+      result.taiex = cacheQuote("t00", "發行量加權股價指數", t,
+        quoteStampMs({ date: t.quoteDate, time: t.quoteTime }), Number(t.price) - Number(t.change || 0));
+    }
+  }
+  return result;
 }
 
 async function fetchGlobalBundle(fetchedAt) {
@@ -413,9 +573,9 @@ function parseRequestedCodes(req) {
   };
 }
 
-async function fetchTaiwanLive(tseCodes, otcCodes, fetchedAt) {
+async function fetchTaiwanLive(tseCodes, otcCodes, fetchedAt, attempts = 2) {
   const symbols = ["^TWII", "^TWOII", ...tseCodes.map((c) => c + ".TW"), ...otcCodes.map((c) => c + ".TWO")];
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const url = "https://tw.stock.yahoo.com/_td-stock/api/resource/StockListService;isDataFormatted=true;tickerStr="
         + encodeURIComponent(symbols.join(",")) + "&lang=zh-Hant-TW&region=TW";
@@ -479,24 +639,337 @@ async function fetchTaiwanLive(tseCodes, otcCodes, fetchedAt) {
   return null;
 }
 
+async function collectTaiwanQuotes(tseCodes, otcCodes, fetchedAt, commercial) {
+  const open = isTaiwanMarketOpenNow();
+  const allCodes = [...tseCodes, ...otcCodes];
+  const keys = ["t00", "o00", ...allCodes];
+  const best = new Map();
+  const observations = new Map();
+  const sourceChecks = {};
+  const started = Date.now();
+  let finished = false;
+
+  function add(code, q, source) {
+    if (finished || !q || !keys.includes(code)) return;
+    const t = quoteStampMs(q);
+    const now = new Date();
+    if (Number.isFinite(t) && t > now.getTime() + 30000) return;
+    // 盤中不接收前一交易日的即時來源資料；較舊資料只由明確的快取路徑提供。
+    if (open && source !== "stored" && (!Number.isFinite(t) || quoteDay(q) !== taipeiYmd(now).replace(/-/g, ""))) return;
+    const chosen = latestQuote(best.get(code), q, now);
+    if (chosen) best.set(code, chosen);
+    if (["official", "commercial", "taiwan", "cnyes"].includes(source)) {
+      if (!observations.has(code)) observations.set(code, []);
+      observations.get(code).push({ q, source });
+    }
+  }
+
+  function confirmIlliquid() {
+    const now = new Date();
+    for (const code of allCodes) {
+      const q = best.get(code);
+      if (!q || Lamp.liveQuoteStatus(q, now).fresh || INDICATIVE_TYPES.has(q.quoteType)) continue;
+      const agreeing = new Set();
+      for (const o of observations.get(code) || []) {
+        if (quoteStampMs(o.q) === quoteStampMs(q) && Number(o.q.price) === Number(q.price)
+            && LIVE_TYPES.has(o.q.quoteType)) agreeing.add(o.source);
+      }
+      const healthy = [...agreeing].filter((source) =>
+        (observations.get("t00") || []).some((o) => o.source === source && Lamp.liveQuoteStatus(o.q, now).fresh));
+      if (healthy.length >= 2 && quoteDay(q) === taipeiYmd(now).replace(/-/g, "")) {
+        best.set(code, { ...q, lastTradeConfirmedAt: now.getTime() });
+      }
+    }
+  }
+
+  function addBundle(b, source) {
+    if (!b) return;
+    add("t00", b.taiex, source);
+    add("o00", b.otcIndex, source);
+    for (const [c, q] of Object.entries(b.quotes || {})) add(c, q, source);
+  }
+
+  function missing() {
+    confirmIlliquid();
+    const now = new Date();
+    return keys.filter((c) => {
+      const q = best.get(c);
+      if (open && c === "t00" && q && Lamp.liveQuoteStatus(q, now).fresh
+          && (Lamp.liveQuoteStatus(q, now).ageSeconds || 0) > 30) return true;
+      return !quoteUsableNow(q, now);
+    });
+  }
+
+  if (commercial) addBundle(commercial, "commercial");
+
+  const tasks = new Map();
+  const active = new Set();
+  function launch(name, loader, transform = (x) => x) {
+    if (tasks.has(name)) return tasks.get(name);
+    sourceChecks[name] = { status: "pending" };
+    const begin = Date.now();
+    const p = Promise.resolve().then(loader).then((value) => {
+      const bundle = transform(value);
+      let count = 0;
+      if (bundle) {
+        count = Number(Boolean(bundle.taiex)) + Number(Boolean(bundle.otcIndex)) + Object.keys(bundle.quotes || {}).length;
+        addBundle(bundle, name);
+      }
+      if (!finished) sourceChecks[name] = {
+        status: count ? "ok" : "unavailable", count, latencyMs: Date.now() - begin,
+        ...(name === "official" && officialError ? { error: officialError } : {}),
+      };
+      return bundle || null;
+    }).catch((err) => {
+      if (!finished) {
+        sourceChecks[name] = { status: "unavailable", error: String(err.message || err).slice(0, 120), latencyMs: Date.now() - begin };
+        console.warn("[/api/quotes] " + name + " failed:", err.message);
+      }
+      return null;
+    }).finally(() => active.delete(p));
+    tasks.set(name, p);
+    active.add(p);
+    return p;
+  }
+
+  let officialError = null;
+  const channels = ["tse_t00.tw", "otc_o00.tw",
+    ...tseCodes.map((c) => "tse_" + c + ".tw"),
+    ...otcCodes.map((c) => "otc_" + c + ".tw")].slice(0, 60);
+  const chunks = [];
+  for (let i = 0; i < channels.length; i += 30) chunks.push(channels.slice(i, i + 30));
+
+  const commercialComplete = Boolean(commercial && missing().length === 0);
+  if (!commercialComplete) {
+    // 每次更新都重新詢問證交所；上游恢復後會自動切回，不保留停用狀態。
+    launch("official", async () => {
+      const groups = await Promise.all(chunks.map(async (chunk, idx) => {
+        try {
+          return open || idx > 0
+            ? await fetchTwseMisBatch(chunk, open ? 3500 : 2400)
+            : await fetchTwseMisBatchWithRetry(chunk, 1800, 1500);
+        } catch (err) {
+          officialError = String(err.message || err);
+          console.warn("[/api/quotes] TWSE MIS batch " + (idx + 1) + " failed (" + officialError + ")");
+          return [];
+        }
+      }));
+      return groups.flat();
+    }, (rows) => {
+      const b = { taiex: null, otcIndex: null, quotes: {} };
+      for (const raw of rows || []) {
+        const q = parseMisRow(raw, fetchedAt);
+        if (!q) continue;
+        if (q.code === "t00") b.taiex = q;
+        else if (q.code === "o00") b.otcIndex = q;
+        else b.quotes[q.code] = q;
+      }
+      return b;
+    });
+  }
+
+  const running = (name) => tasks.has(name) && active.has(tasks.get(name));
+  const startTaiwan = () => launch("taiwan", () => fetchTaiwanLive(tseCodes, otcCodes, fetchedAt, open ? 1 : 2));
+  const startCnyes = () => launch("cnyes", async () => {
+    const items = [{ code: "t00" }, { code: "o00" },
+      ...tseCodes.map((code) => ({ code, otc: false })),
+      ...otcCodes.map((code) => ({ code, otc: true }))];
+    const data = await fetchCnyes(items, 2200);
+    const b = { taiex: null, otcIndex: null, quotes: {} };
+    const known = loadStaticLookup().byCode;
+    for (const [code, value] of Object.entries(data)) {
+      const { tradeValue, ...q } = value;
+      q.updatedAt = fetchedAt;
+      if (code === "t00") b.taiex = { ...q, name: "發行量加權股價指數" };
+      else if (code === "o00") b.otcIndex = { ...q, name: "櫃買指數" };
+      else b.quotes[code] = { ...q, name: known.get(code)?.name || q.name };
+    }
+    return b;
+  });
+
+  if (open) {
+    let taiwanStarted = 0;
+    while (!commercialComplete) {
+      const need = missing();
+      if (!need.length) break;
+      const elapsed = Date.now() - started;
+      if (elapsed >= 6500) break;
+      if (!tasks.has("taiwan") && (!running("official") || elapsed >= 700)) {
+        startTaiwan();
+        taiwanStarted = Date.now();
+      }
+      if (tasks.has("taiwan") && !tasks.has("cnyes")
+          && (!running("taiwan") || Date.now() - taiwanStarted >= 1200)) {
+        startCnyes();
+      }
+      if (tasks.has("cnyes") && !running("cnyes") && !running("taiwan")) {
+        // 備援都完成後，只短暫等待官方，避免拖慢整個畫面。
+        if (running("official")) {
+          await within(tasks.get("official"), Math.min(700, 6500 - elapsed));
+        }
+        break;
+      }
+      const waits = [...active];
+      const next = !tasks.has("taiwan") ? 700 - elapsed
+        : !tasks.has("cnyes") ? 1200 - (Date.now() - taiwanStarted) : 6500 - elapsed;
+      await within(Promise.race(waits.length ? waits : [new Promise(() => {})]), Math.max(1, Math.min(next, 6500 - elapsed)));
+    }
+  } else {
+    if (tasks.has("official")) await tasks.get("official");
+    if (missing().length && !commercialComplete) {
+      await startTaiwan();
+      if (missing().length) await startCnyes();
+    }
+  }
+
+  let need = missing();
+  const externalMissing = () => keys.some((c) => !best.has(c));
+  if (need.length) {
+    // 冷門股若已由即時來源回傳，且所有即時來源都成功，不必每次輪詢讀取雲端儲存。
+    const liveSourcesHealthy = ["taiwan", "cnyes"].every((n) => sourceChecks[n]?.status === "ok");
+    if (open && (!liveSourcesHealthy || externalMissing() || !quoteUsableNow(best.get("t00")))) {
+      const overlay = await loadStoredQuotes();
+      if (overlay) {
+        addBundle(storedQuoteBundle(overlay), "stored");
+        sourceChecks.stored = { status: "ok" };
+      } else {
+        sourceChecks.stored = { status: "unavailable" };
+      }
+    }
+  }
+
+  if (lastGoodTw.data) addBundle(lastGoodTw.data, "memory");
+  need = missing();
+  const delayedNeeded = need.filter((c) => {
+    const q = best.get(c);
+    if (!q) return true;
+    if (INDICATIVE_TYPES.has(q.quoteType)) return true;
+    // 已經從獨立即時來源取得今日成交，就不需要再用延遲 20 分鐘的資料補一次。
+    const direct = (observations.get(c) || []).some((o) => LIVE_TYPES.has(o.q.quoteType));
+    return !direct || !quoteUsableNow(best.get("t00"));
+  });
+
+  if (delayedNeeded.length && (open || !best.get("t00"))) {
+    const requested = [];
+    if (delayedNeeded.includes("t00")) requested.push({ code: "t00", sym: "^TWII" });
+    if (delayedNeeded.includes("o00")) requested.push({ code: "o00", sym: "^TWOII" });
+    requested.push(...tseCodes.filter((c) => delayedNeeded.includes(c)).slice(0, 12).map((c) => ({ code: c, sym: c + ".TW" })));
+    requested.push(...otcCodes.filter((c) => delayedNeeded.includes(c)).slice(0, 6).map((c) => ({ code: c, sym: c + ".TWO" })));
+    const remaining = Math.max(500, 8500 - (Date.now() - started));
+    const delayed = Promise.allSettled(requested.map(async ({ code, sym }) => {
+      const q = await fetchYahooQuote(sym);
+      if (q) add(code, {
+        code,
+        name: code === "t00" ? "發行量加權股價指數" : code === "o00" ? "櫃買指數"
+          : (loadStaticLookup().byCode.get(code)?.name || code),
+        ...q, updatedAt: fetchedAt, quoteType: "yahoo", quoteSource: "Yahoo Finance 延遲行情",
+      }, "delayed");
+    }));
+    await within(delayed, remaining);
+  }
+
+  if (open && externalMissing()) addBundle(storedQuoteBundle(null), "stored");
+  confirmIlliquid();
+
+  // 非交易時段若完全沒有外部資料，仍提供標明為快取的最後資料。
+  if (!best.get("t00") && !allCodes.some((c) => best.get(c))) {
+    addBundle(storedQuoteBundle(null), "stored");
+  }
+
+  const quotes = {};
+  for (const c of allCodes) if (best.get(c)) quotes[c] = best.get(c);
+  const taiex = best.get("t00") || null;
+  const otcIndex = best.get("o00") || null;
+  const selected = [taiex, otcIndex, ...Object.values(quotes)].filter(Boolean);
+  const types = new Set(selected.map((q) => q.quoteType));
+  const labels = {
+    trade: "TWSE MIS 官方即時", bidask: "TWSE MIS 官方即時", open: "TWSE MIS 官方即時",
+    prev: "TWSE MIS 官方即時", commercial: "商業即時行情", commercial_api: "商業即時行情",
+    "taiwan-yahoo": "Yahoo 台灣股市備援", cnyes: "鉅亨網即時備援",
+    yahoo: "Yahoo Finance 延遲備援（非即時）", cache: "已儲存盤中資料備援",
+  };
+  const names = [...new Set(selected.map((q) =>
+    (q.quoteType === "commercial_api" || q.quoteType === "commercial")
+      ? (commercial?.source || "商業即時行情")
+      : (labels[q.quoteType] || q.quoteSource || "已儲存盤中資料備援")))];
+  const official = (q) => q && ["trade", "bidask", "open", "prev"].includes(q.quoteType);
+  const commercialType = (q) => q && ["commercial", "commercial_api"].includes(q.quoteType);
+  const misOk = Boolean(taiex && official(taiex)) || (!taiex && selected.some(official));
+  const onlyCache = selected.length > 0 && selected.every((q) => q.quoteType === "cache");
+  const fallback = !selected.length || selected.some((q) => !official(q) && !commercialType(q));
+
+  let reason = null;
+  if (fallback) {
+    const reasons = [];
+    if (sourceChecks.official?.error) reasons.push("證交所：" + sourceChecks.official.error);
+    else if (sourceChecks.official?.status === "pending") reasons.push("證交所回應較慢");
+    else if (sourceChecks.official?.status !== "ok") reasons.push("證交所未提供可用報價");
+    else reasons.push("部分資料改採成交時間較新的來源");
+    if (sourceChecks.taiwan && sourceChecks.taiwan.status !== "ok") reasons.push("Yahoo 台灣股市暫時未提供報價");
+    if (sourceChecks.cnyes && sourceChecks.cnyes.status !== "ok") reasons.push("鉅亨網暫時未提供報價");
+    reason = reasons.join("；");
+  }
+
+  const diagnostic = {};
+  for (const [name, value] of Object.entries(sourceChecks)) {
+    const observed = name === "official" || name === "taiwan" || name === "cnyes" || name === "commercial"
+      ? [...observations.entries()].flatMap(([code, rows]) => rows.filter((o) => o.source === name).map((o) => ({ code, q: o.q })))
+      : [];
+    diagnostic[name] = { ...value };
+    if (observed.length) {
+      const now = new Date();
+      diagnostic[name].delayedCount = observed.filter((o) => {
+        const s = Lamp.liveQuoteStatus(o.q, now);
+        return s.trading && !s.fresh;
+      }).length;
+    }
+  }
+  finished = true;
+  return {
+    taiex, otcIndex, quotes,
+    source: names.join(" + ") || "尚無可用報價",
+    misOk,
+    commercialOk: Boolean(commercial && selected.some(commercialType)),
+    commercialError: commercial?.commercialError || null,
+    fallback,
+    fallbackReason: reason,
+    sourceChecks: diagnostic,
+    fromStored: onlyCache,
+    dataStatus: !selected.length || onlyCache ? "cache_fallback"
+      : !open ? "closed" : "realtime",
+    mixed: types.size > 1,
+  };
+}
+
 function normalizeLiveFreshness(result, now = new Date()) {
-  const next = { ...result, quotes: { ...(result.quotes || {}) } };
-  const annotate = (q) => {
+  const next = { ...result, quotes: { ...((result && result.quotes) || {}) } };
+  const delayedCodes = [];
+  const annotate = (q, code) => {
     if (!q) return q;
     const status = Lamp.liveQuoteStatus(q, now);
-    return { ...q, quoteAgeSeconds: status.ageSeconds, isDelayed: status.trading && !status.fresh };
+    const confirmed = status.trading && !status.fresh && isConfirmedLastTrade(q, now);
+    const indicative = INDICATIVE_TYPES.has(q.quoteType);
+    const delayed = Boolean(status.trading && ((!status.fresh && !confirmed) || indicative));
+    if (delayed) delayedCodes.push(code);
+    return { ...q, quoteAgeSeconds: status.ageSeconds, isDelayed: delayed, lastTradeConfirmed: Boolean(confirmed) };
   };
-  next.taiex = annotate(next.taiex);
-  next.otcIndex = annotate(next.otcIndex);
-  for (const [code, q] of Object.entries(next.quotes)) next.quotes[code] = annotate(q);
+  next.taiex = annotate(next.taiex, "t00");
+  next.otcIndex = annotate(next.otcIndex, "o00");
+  for (const [code, q] of Object.entries(next.quotes)) next.quotes[code] = annotate(q, code);
+  next.delayedCodes = delayedCodes;
   if (isTaiwanMarketOpenNow(now)) {
-    if (!next.taiex || next.taiex.isDelayed) {
+    if (!next.taiex || delayedCodes.length || (next.missingCodes || []).length) {
       next.dataStatus = next.dataStatus === "cache_fallback" ? "cache_fallback" : "delayed_fallback";
-    } else if (next.taiex.quoteType === "taiwan-yahoo") {
+    } else {
       next.dataStatus = "realtime";
     }
-  } else if (result.dataStatus === "realtime") {
-    next.dataStatus = "closed";
+  } else {
+    next.dataStatus = next.dataStatus === "cache_fallback" ? "cache_fallback" : "closed";
+  }
+  const selected = [next.taiex, next.otcIndex, ...Object.values(next.quotes)].filter(Boolean);
+  if (selected.length) {
+    const official = (q) => ["trade", "bidask", "open", "prev"].includes(q.quoteType);
+    next.misOk = Boolean(next.taiex ? official(next.taiex) : selected.some(official));
   }
   return next;
 }
@@ -506,12 +979,15 @@ function buildProviderStatus(providerCfg, twResult, scope, fetchedAt) {
   let label = "既有定時資料／快照";
   if (twResult.commercialOk) {
     mode = "commercial_api";
-    label = `已連線即時行情 API（${twResult.source}）`;
+    label = "已連線即時行情 API（" + twResult.source + "）";
   } else if (twResult.misOk) {
     mode = "public_live";
     label = providerCfg.apiKeyConfigured
       ? "既有公開即時行情（商業 API 異常回退）"
       : "既有公開即時行情／定時快照（未設定付費 API Key）";
+  } else if (twResult.dataStatus === "realtime") {
+    mode = "public_live_backup";
+    label = "免費公開即時備援（" + twResult.source + "）";
   } else if (!twResult.fallback) {
     mode = "public_live";
     label = "既有公開行情／定時快照";
@@ -525,7 +1001,8 @@ function buildProviderStatus(providerCfg, twResult, scope, fetchedAt) {
     apiKeyConfigured: providerCfg.apiKeyConfigured,
     apiUrlConfigured: providerCfg.apiUrlConfigured,
     commercialConnected: Boolean(twResult.commercialOk),
-    fallbackReason: twResult.commercialError || (twResult.fallback ? "外部即時端點暫時無法連線，已自動回退快取" : null),
+    fallbackReason: twResult.commercialError || twResult.fallbackReason
+      || (twResult.fallback ? "證交所暫時未提供較新報價，已改用可用備援" : null),
     scope,
     envHints: providerCfg.envHints,
     lastCheckedAt: fetchedAt,
@@ -533,47 +1010,17 @@ function buildProviderStatus(providerCfg, twResult, scope, fetchedAt) {
 }
 
 function buildStaticFallbackTw(tseCodes, otcCodes) {
-  const { byCode, summary } = loadStaticLookup();
-  const quotes = {};
-  const fallbackAt = summary?.updatedAt || getTaiwanNowString();
-  for (const c of [...tseCodes, ...otcCodes]) {
-    const st = byCode.get(c);
-    if (st && st.price > 0) {
-      quotes[c] = {
-        code: c,
-        name: st.name || c,
-        price: round2(st.price),
-        prevClose: round2(st.price - (st.change || 0)),
-        change: round2(st.change || 0),
-        changePct: round2(st.changePct || 0),
-        volLots: st.volLots || 0,
-        time: fallbackAt.slice(11, 19),
-        updatedAt: fallbackAt,
-        quoteType: "cache",
-      };
-    }
-  }
-  const taiex = summary?.taiex
-    ? {
-        code: "t00",
-        name: "發行量加權股價指數",
-        price: round2(summary.taiex.price),
-        change: round2(summary.taiex.change || 0),
-        changePct: round2(summary.taiex.changePct || 0),
-        time: fallbackAt.slice(11, 19),
-        updatedAt: fallbackAt,
-        quoteType: "cache",
-      }
-    : null;
+  const b = storedQuoteBundle(null);
   return {
-    taiex,
-    otcIndex: null,
-    quotes,
+    taiex: b.taiex,
+    otcIndex: b.otcIndex,
+    quotes: restrictQuotesToCodes(b.quotes, [...tseCodes, ...otcCodes]),
     source: "靜態快照快取備援",
     misOk: false,
     commercialOk: false,
     commercialError: null,
     fallback: true,
+    dataStatus: "cache_fallback",
   };
 }
 
@@ -584,267 +1031,82 @@ async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
   res.setHeader("Pragma", "no-cache");
 
-  if (req.method === "OPTIONS") {
-    return res.status(200).end();
-  }
+  if (req.method === "OPTIONS") return res.status(200).end();
 
   const startMs = Date.now();
   const fetchedAt = getTaiwanNowString();
   const providerCfg = getProviderConfig();
   const { tseCodes, otcCodes, scope, includeGlobal, force } = parseRequestedCodes(req);
   const allCodes = [...tseCodes, ...otcCodes];
-  const cacheKey = `${providerCfg.resolvedCommercial || "pub"}|${tseCodes.join(",")}|${otcCodes.join(",")}`;
+  const cacheKey = (providerCfg.resolvedCommercial || "pub") + "|" + tseCodes.join(",") + "|" + otcCodes.join(",");
   const now = Date.now();
 
   try {
     let twResult = null;
     let fromCache = false;
     const prevHit = twQuoteCache.get(cacheKey);
-
     if (!force && prevHit && now - prevHit.ts < TW_CACHE_TTL_MS) {
       twResult = fillFromLastGood(prevHit.data, allCodes);
       fromCache = true;
     }
-
     const globalPromise = includeGlobal ? fetchGlobalBundle(fetchedAt) : Promise.resolve(null);
 
     if (!twResult) {
-      let taiex = null;
-      let otcIndex = null;
-      const quotes = {};
-      let source = "TWSE MIS 官方即時";
-      let misOk = false;
-      let commercialOk = false;
+      let commercial = null;
       let commercialError = null;
-      let fallback = false;
-      let dataStatus = "realtime";
-
-      let taiwanBackupPromise = null;
-      let hedgeTriggered = false;
-      const loadTaiwanBackup = () => {
-        if (!taiwanBackupPromise) {
-          taiwanBackupPromise = fetchTaiwanLive(tseCodes, otcCodes, fetchedAt).catch(() => null);
-        }
-        return taiwanBackupPromise;
-      };
-      const hedgeOfficial = (official, backup, commercialIndex) => {
-        if (!isTaiwanMarketOpenNow() || commercialIndex) return official;
-        return new Promise((resolve) => {
-          let done = false;
-          let timer = null;
-          const finish = (value) => {
-            if (done) return;
-            done = true;
-            if (timer) clearTimeout(timer);
-            resolve(value);
-          };
-          official.then(finish, () => finish([]));
-          timer = setTimeout(() => {
-            hedgeTriggered = true;
-            backup().then((value) => {
-              if (value && Lamp.liveQuoteStatus(value.taiex, new Date()).fresh) finish([]);
-            });
-          }, 900);
-        });
-      };
-
-      // Tier 0: Configured Commercial Real-Time API Provider (Fugle / Custom REST) when env API key is present
       if (providerCfg.hasCommercialProvider && allCodes.length > 0) {
         const comm = await fetchCommercialQuotes(allCodes, fetchedAt);
-        if (comm.ok) {
-          commercialOk = true;
-          source = comm.providerName;
-          dataStatus = "realtime";
-          if (comm.taiex) taiex = comm.taiex;
-          Object.assign(quotes, comm.quotes);
-        } else if (comm.attempted && comm.error) {
+        if (comm.ok) commercial = { taiex: comm.taiex, otcIndex: null, quotes: comm.quotes, source: comm.providerName };
+        else if (comm.attempted && comm.error) {
           commercialError = comm.error;
           console.warn("[/api/quotes] Commercial provider fell back to public feeds:", comm.error);
         }
       }
-
-      // Tier 1: Free Official TWSE MIS Real-Time API (per-batch isolated try/catch + 6.5s total budget)
-      // Preserves Batch 1 (TAIEX + priority stocks) even if Batch 2 times out, preventing Vercel 10s 504 errors!
-      const missingTse = tseCodes.filter((c) => !quotes[c]);
-      const missingOtc = otcCodes.filter((c) => !quotes[c]);
-      if (!commercialOk || !taiex || missingTse.length > 0 || missingOtc.length > 0) {
-        const channels = [];
-        if (!taiex) channels.push("tse_t00.tw");
-        channels.push("otc_o00.tw");
-        missingTse.forEach((c) => channels.push(`tse_${c}.tw`));
-        missingOtc.forEach((c) => channels.push(`otc_${c}.tw`));
-
-        const capped = channels.slice(0, 60);
-        const chunks = [];
-        for (let i = 0; i < capped.length; i += 30) {
-          chunks.push(capped.slice(i, i + 30));
-        }
-
-        const officialPromise = Promise.all(chunks.map(async (chunk, idx) => {
-          try {
-            return idx === 0
-              ? await fetchTwseMisBatchWithRetry(chunk, 1800, 1500)
-              : await fetchTwseMisBatch(chunk, 2400);
-          } catch (err) {
-            console.warn("[/api/quotes] TWSE MIS batch " + (idx + 1) + " failed (" + err.message + ")");
-            return [];
-          }
-        })).then((groups) => groups.flat());
-
-        // 官方來源慢時同時取得台灣備援；下一次請求仍會優先詢問官方來源。
-        const allRows = await hedgeOfficial(officialPromise, () => loadTaiwanBackup(), commercialOk && Boolean(taiex));
-
-        for (const raw of allRows) {
-          const parsed = parseMisRow(raw, fetchedAt);
-          if (!parsed) continue;
-          if (parsed.code === "t00" && !taiex) taiex = parsed;
-          else if (parsed.code === "o00") otcIndex = parsed;
-          else if (!quotes[parsed.code]) quotes[parsed.code] = parsed;
-        }
-        misOk = Boolean(taiex || Object.keys(quotes).length > 0);
-        if (misOk && !commercialOk) {
-          dataStatus = "realtime";
-        }
-      }
-
-      // 官方回應成功也可能是舊報價；缺漏、延遲及只有委託價時改用台灣備援。
-      const openNow = isTaiwanMarketOpenNow();
-      const needsBackup = hedgeTriggered || !taiex || !otcIndex
-        || (openNow && (!Lamp.liveQuoteStatus(taiex, new Date()).fresh
-          || (Lamp.liveQuoteStatus(taiex, new Date()).ageSeconds || 0) > 30))
-        || (openNow && otcIndex && !Lamp.liveQuoteStatus(otcIndex, new Date()).fresh)
-        || allCodes.some((c) => !quotes[c] || (openNow && ["bidask", "open", "prev"].includes(quotes[c].quoteType)));
-      if (needsBackup && (openNow || !misOk || !taiex)) {
-        const backup = await loadTaiwanBackup();
-        if (backup) {
-          let used = false;
-          const choose = (current, incoming) => {
-            if (!incoming) return current;
-            if (!current) return incoming;
-            const currentTime = quoteStampMs(current);
-            const incomingTime = quoteStampMs(incoming);
-            if (!Number.isFinite(incomingTime)) return current;
-            if (!Number.isFinite(currentTime)) return incoming;
-            if (incomingTime < currentTime) return current;
-            if (["bidask", "open", "prev", "cache"].includes(current.quoteType)) return incoming;
-            if (!Lamp.liveQuoteStatus(current, new Date()).fresh && incomingTime > currentTime) return incoming;
-            if ((current.code === "t00" || current.code === "o00")
-                && (Lamp.liveQuoteStatus(current, new Date()).ageSeconds || 0) > 30
-                && incomingTime > currentTime
-                && Lamp.liveQuoteStatus(incoming, new Date()).fresh) return incoming;
-            return current;
-          };
-          const nextTaiex = choose(taiex, backup.taiex);
-          const nextOtc = choose(otcIndex, backup.otcIndex);
-          used = Boolean((nextTaiex && nextTaiex !== taiex) || (nextOtc && nextOtc !== otcIndex));
-          taiex = nextTaiex;
-          otcIndex = nextOtc;
-          for (const c of allCodes) {
-            const next = choose(quotes[c], backup.quotes[c]);
-            if (next && next !== quotes[c]) {
-              quotes[c] = next;
-              used = true;
-            }
-          }
-          if (used) {
-            if (!misOk && !commercialOk) {
-              source = "Yahoo 台灣股市備援";
-              fallback = true;
-            } else if (taiex && taiex.quoteType === "taiwan-yahoo") {
-              source = "Yahoo 台灣股市備援 + 部分官方行情";
-              fallback = true;
-              misOk = false;
-            } else {
-              source += " + Yahoo 台灣股市備援";
-            }
-          }
-        }
-      }
-
-      // 備援仍不足時，再使用其他備援或快取。
-
-      // Tier 2: Yahoo Finance delayed fallback ONLY if both commercial & MIS failed completely
-      const hasCurrentTaiwanBackup = Boolean(taiex && taiex.quoteType === "taiwan-yahoo"
-        && Lamp.liveQuoteStatus(taiex, new Date()).fresh);
-      if (!twResult && !commercialOk && !misOk && !hasCurrentTaiwanBackup) {
-        source = "Yahoo Finance 延遲備援（非即時）";
-        fallback = true;
-        dataStatus = "delayed_fallback";
-        const yfTaiex = await fetchYahooQuote("^TWII").catch(() => null);
-        if (yfTaiex) {
-          taiex = { code: "t00", name: "加權指數", ...yfTaiex, updatedAt: fetchedAt, quoteType: "yahoo" };
-        }
-        const fbList = [
-          ...tseCodes.slice(0, 12).map((c) => ({ code: c, sym: `${c}.TW` })),
-          ...otcCodes.slice(0, 6).map((c) => ({ code: c, sym: `${c}.TWO` })),
-        ];
-        const settled = await Promise.allSettled(fbList.map((x) => fetchYahooQuote(x.sym)));
-        settled.forEach((r, idx) => {
-          if (r.status === "fulfilled" && r.value) {
-            const c = fbList[idx].code;
-            quotes[c] = { code: c, ...r.value, updatedAt: fetchedAt, quoteType: "yahoo" };
-          }
-        });
-        const yahooResult = { taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus };
-        twResult = fillFromLastGood(yahooResult, allCodes);
-        twResult.source = source;
-        twResult.fallback = true;
-        twResult.dataStatus = dataStatus;
-      }
-
-      // Tier 3: Honest cache fallback if all external APIs timed out (never silently claims realtime!)
-      if (!twResult && !taiex && Object.keys(quotes).length === 0) {
-        dataStatus = "cache_fallback";
-        if (lastGoodTw.data) {
-          twResult = {
-            ...fillFromLastGood(lastGoodTw.data, allCodes),
-            fallback: true,
-            dataStatus,
-            commercialError,
-            source: "既有記憶體快取備援（外部逾時）",
-          };
-          fromCache = true;
-        } else if (prevHit?.data) {
-          twResult = { ...prevHit.data, fallback: true, dataStatus, commercialError, source: "既有記憶體快取備援（外部逾時）" };
-          fromCache = true;
-        } else {
-          twResult = buildStaticFallbackTw(tseCodes, otcCodes);
-          twResult.dataStatus = dataStatus;
-          twResult.commercialError = commercialError;
-          fromCache = true;
-        }
-      } else if (!twResult) {
-        twResult = fillFromLastGood({ taiex, otcIndex, quotes, source, misOk, commercialOk, commercialError, fallback, dataStatus }, allCodes);
-      }
-
-      if (twResult && (twResult.misOk || twResult.commercialOk || twResult.taiex || Object.keys(twResult.quotes || {}).length)) {
-        rememberLastGood(twResult);
-        twResult = fillFromLastGood(twResult, allCodes);
-        if (twQuoteCache.size > 40) twQuoteCache.clear();
-        twQuoteCache.set(cacheKey, { ts: now, data: twResult });
+      twResult = await collectTaiwanQuotes(tseCodes, otcCodes, fetchedAt, commercial);
+      twResult.commercialError = commercialError;
+      if (twResult.fromStored) fromCache = true;
+      twResult = fillFromLastGood(twResult, allCodes);
+      rememberLastGood(twResult);
+      if (twQuoteCache.size > 40) twQuoteCache.clear();
+      // 延遲或缺漏的回應不保留四秒，下一次請求可以立即重試。
+      const checked = normalizeLiveFreshness(twResult, new Date());
+      if (checked.dataStatus !== "delayed_fallback" && checked.dataStatus !== "cache_fallback"
+          && allCodes.every((c) => twResult.quotes[c])) {
+        twQuoteCache.set(cacheKey, { ts: Date.now(), data: twResult });
+      } else {
+        twQuoteCache.delete(cacheKey);
       }
     }
 
     const globalData = await globalPromise;
-
-    // 送出前依實際成交時間重新判斷新鮮度，快取也不例外。
-    if (lastGoodTw.data) {
-      twResult = fillFromLastGood(twResult, allCodes);
-    }
+    twResult = fillFromLastGood(twResult, allCodes);
+    twResult = { ...twResult, missingCodes: allCodes.filter((c) => !twResult.quotes[c]) };
     twResult = normalizeLiveFreshness(twResult, new Date());
+    // 最後合併快取後，來源名稱也必須對應實際回傳的每一檔。
+    const finalQuotes = [twResult.taiex, twResult.otcIndex, ...Object.values(twResult.quotes)].filter(Boolean);
+    const labels = {
+      trade: "TWSE MIS 官方即時", bidask: "TWSE MIS 官方即時", open: "TWSE MIS 官方即時",
+      prev: "TWSE MIS 官方即時", "taiwan-yahoo": "Yahoo 台灣股市備援",
+      cnyes: "鉅亨網即時備援", yahoo: "Yahoo Finance 延遲備援（非即時）",
+      cache: "已儲存盤中資料備援",
+    };
+    if (finalQuotes.length) {
+      const names = [...new Set(finalQuotes.map((q) => labels[q.quoteType]
+        || (q.quoteType === "commercial_api" ? "商業即時行情" : q.quoteSource || "已儲存盤中資料備援")))];
+      if (!finalQuotes.some((q) => q.quoteType === "commercial_api")) {
+        twResult.source = names.join(" + ");
+      }
+      twResult.fallback = finalQuotes.some((q) => !["trade", "bidask", "open", "prev", "commercial_api"].includes(q.quoteType));
+    }
     const providerStatus = buildProviderStatus(providerCfg, twResult, scope, fetchedAt);
     if (["delayed_fallback", "cache_fallback"].includes(twResult.dataStatus)) {
       providerStatus.mode = "snapshot_fallback";
-      providerStatus.label = "報價延遲，正在重新取得官方行情";
-      providerStatus.fallbackReason = twResult.taiex?.time
-        ? "加權報價時間 " + twResult.taiex.time + "（台灣時間）"
-        : "尚未取得有效的加權報價";
+      providerStatus.label = "部分或全部報價延遲，正在重新取得行情";
+      const items = twResult.delayedCodes.map((c) => c === "t00" ? "加權" : c === "o00" ? "櫃買" : c);
+      const detail = items.length ? "報價延遲：" + items.join("、") : "部分報價尚未取得";
+      providerStatus.fallbackReason = [detail, providerStatus.fallbackReason].filter(Boolean).join("；");
     }
-    const quoteTime =
-      twResult.taiex?.time ||
-      Object.values(twResult.quotes || {}).find((q) => q && q.time)?.time ||
-      "--";
-
+    const quoteTime = twResult.taiex?.time || Object.values(twResult.quotes || {}).find((q) => q && q.time)?.time || "--";
     return res.status(200).json({
       ok: true,
       fetchedAt,
@@ -852,13 +1114,16 @@ async function handler(req, res) {
       timestamp: Date.now(),
       latencyMs: Date.now() - startMs,
       scope,
-      dataStatus: twResult.dataStatus || (twResult.fallback ? "cache_fallback" : "realtime"),
+      dataStatus: twResult.dataStatus,
       isMarketOpen: isTaiwanMarketOpenNow(),
       fromCache,
       fallback: Boolean(twResult.fallback),
-      source: includeGlobal ? `${twResult.source} + Yahoo 全球` : twResult.source,
+      source: includeGlobal ? twResult.source + " + Yahoo 全球" : twResult.source,
       misLive: Boolean((twResult.misOk || twResult.commercialOk) && twResult.dataStatus === "realtime"),
       providerStatus,
+      sourceChecks: twResult.sourceChecks || {},
+      delayedCodes: twResult.delayedCodes,
+      missingCodes: twResult.missingCodes,
       taiex: twResult.taiex,
       otcIndex: twResult.otcIndex,
       quotes: twResult.quotes,
@@ -869,9 +1134,15 @@ async function handler(req, res) {
     });
   } catch (err) {
     console.error("[/api/quotes] unexpected error, serving static fallback:", err);
-    const fb = buildStaticFallbackTw(tseCodes, otcCodes);
+    const fb = normalizeLiveFreshness({
+      ...buildStaticFallbackTw(tseCodes, otcCodes),
+      dataStatus: "cache_fallback",
+    }, new Date());
+    fb.dataStatus = "cache_fallback";
     const { summary } = loadStaticLookup();
     const providerStatus = buildProviderStatus(providerCfg, fb, scope, fetchedAt);
+    providerStatus.mode = "snapshot_fallback";
+    providerStatus.label = "報價延遲，正在重新取得行情";
     return res.status(200).json({
       ok: true,
       fetchedAt,
@@ -886,6 +1157,8 @@ async function handler(req, res) {
       source: "快取備援（外部暫時逾時）",
       misLive: false,
       providerStatus,
+      delayedCodes: fb.delayedCodes,
+      missingCodes: allCodes.filter((c) => !fb.quotes[c]),
       taiex: fb.taiex,
       otcIndex: null,
       quotes: fb.quotes,

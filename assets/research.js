@@ -19,14 +19,20 @@
     const quality = lamp ? lamp.liveQuoteStatus(q, new Date(now)) : null;
     const isIndex = String(q.code || "") === "t00" || String(q.code || "") === "o00";
     const stockLimit = 180000;
-    const delayed = status === "delayed_fallback" || type === "yahoo"
-      || Boolean(quality && quality.trading && (isIndex ? !quality.fresh : (!current || now-stamp > stockLimit)));
-    const officialTrade = ["last","official","commercial","trade","taiwan-yahoo"].includes(type);
-    const recent = quality && isIndex ? quality.fresh : (now-stamp >= -30000 && now-stamp <= 180000);
-    const fresh = !cache && !delayed && status === "realtime" && officialTrade && current && mins !== null && recent;
+    const confirmed = Boolean(!isIndex && q.lastTradeConfirmed && q.isDelayed === false
+      && q.lastTradeConfirmedAt && now - Number(q.lastTradeConfirmedAt) >= -30000
+      && now - Number(q.lastTradeConfirmedAt) <= 60000 && current);
+    const delayed = q.isDelayed === true || type === "yahoo" || (status === "delayed_fallback" && !q.isDelayed && !(quality && quality.fresh))
+      || Boolean(quality && quality.trading && (isIndex ? !quality.fresh : (!current || (now-stamp > stockLimit && !confirmed))));
+    const officialTrade = ["last","official","commercial","trade","taiwan-yahoo","cnyes"].includes(type);
+    const recent = quality ? quality.fresh : (now-stamp >= -30000 && now-stamp <= 180000);
+    // 其他個股延遲時，整體仍顯示警告，但逐檔標示各自的實際狀態。
+    const partial = status === "delayed_fallback" && q.isDelayed === false && Boolean(quality && quality.trading && quality.fresh);
+    const fresh = !cache && !delayed && (status === "realtime" || partial) && officialTrade && current && mins !== null && recent;
     let label;
     if (cache) label = "行情快取備援";
     else if (delayed) label = "延遲報價";
+    else if (q.lastTradeConfirmed) label = "最後成交（多來源一致）";
     else if (fresh) label = "近期成交";
     else if (["bid","ask","bidask"].includes(type)) label = "委託參考價";
     else label = "報價時間待確認／非即時";

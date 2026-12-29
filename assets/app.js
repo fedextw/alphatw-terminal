@@ -1166,9 +1166,23 @@ function isOlderQuoteStamp(incoming, currentStamp) {
 function enforceLiveQuoteFreshness(data) {
   if (!data || !window.AlphaTWLamp) return data;
   const quality = window.AlphaTWLamp.liveQuoteStatus(data.taiex, new Date());
-  if (quality.trading && !quality.fresh && data.dataStatus !== "cache_fallback") {
+  const delayedStocks = Object.entries(data.quotes || {}).filter(([code, q]) => {
+    if (!q) return false;
+    const status = window.AlphaTWLamp.liveQuoteStatus(q, new Date());
+    const confirmed = q.lastTradeConfirmed && q.lastTradeConfirmedAt
+      && Date.now() - Number(q.lastTradeConfirmedAt) <= 60000
+      && String(q.date || "").replace(/-/g, "") === statusDay();
+    if (status.trading) q.isDelayed = !status.fresh && !confirmed || ["bidask", "open", "prev"].includes(q.quoteType);
+    else q.isDelayed = false;
+    return status.trading && q.isDelayed;
+  }).map(([code]) => code);
+  function statusDay() {
+    return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10).replace(/-/g, "");
+  }
+  if (quality.trading && (!quality.fresh || delayedStocks.length) && data.dataStatus !== "cache_fallback") {
     data.dataStatus = "delayed_fallback";
     data.misLive = false;
+    data.delayedCodes = [...new Set([...(data.delayedCodes || []), ...delayedStocks])];
   } else if (!quality.trading && data.dataStatus === "realtime") {
     data.dataStatus = "closed";
   }
@@ -1201,7 +1215,7 @@ function applyLiveQuotesPayload(data) {
     if (Number.isFinite(txStamp)) STATE.taiexQuoteStamp = txStamp;
     s.taiex = s.taiex || {};
     s.taiex.price = tx.price;
-    STATE.indexQuote = AlphaTWResearch.quoteInfo(tx, data.dataStatus, ["trade","bidask"].includes(tx.quoteType) ? "TWSE MIS" : data.source);
+    STATE.indexQuote = AlphaTWResearch.quoteInfo(tx, data.dataStatus, tx.quoteSource || (["trade","bidask"].includes(tx.quoteType) ? "TWSE MIS" : data.source));
     s.taiex.change = tx.change;
     s.taiex.changePct = tx.changePct;
 
@@ -1304,7 +1318,7 @@ function applyLiveQuotesPayload(data) {
     if (isOlderQuoteStamp(q, STATE.quoteStamp.get(code))) return;
     const stamp = quoteStampMs(q);
     if (Number.isFinite(stamp)) STATE.quoteStamp.set(code, stamp);
-    const meta = AlphaTWResearch.quoteInfo(q, data.dataStatus, q.quoteType === "trade" || q.quoteType === "bidask" ? "TWSE MIS" : data.source);
+    const meta = AlphaTWResearch.quoteInfo(q, data.dataStatus, q.quoteSource || (q.quoteType === "trade" || q.quoteType === "bidask" ? "TWSE MIS" : data.source));
     if (!data.isMarketOpen) meta.fresh = false;
     STATE.quoteMeta.set(code, meta);
     syncStockQuoteEverywhere(code, q);

@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
-const { resolveYahooPrevClose, snapshotPrevClose, taipeiYmd } = require("./_lib/quote-session");
+const { resolveYahooPrevClose, snapshotPrevClose, taipeiYmd, quoteStampMs } = require("./_lib/quote-session");
+const Lamp = require("../assets/data-lamp.js");
 
 const YF_HEADERS = {
   "User-Agent":
@@ -447,7 +448,8 @@ async function fetchLiveMisTick(code, isOtc, isIndex = false) {
       }
       return null;
     };
-    const price = num(row.z) ?? book1(row.b) ?? book1(row.a) ?? num(row.o);
+    const detail = row.trade && typeof row.trade === "object" ? row.trade : {};
+    const price = num(row.z) ?? num(detail.z) ?? book1(row.b) ?? book1(row.a) ?? num(row.o);
     const dStr = String(row.d || "").trim();
     if (!price || dStr.length !== 8) return null;
     const isoDate = `${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}`;
@@ -459,13 +461,45 @@ async function fetchLiveMisTick(code, isOtc, isIndex = false) {
       close: round2(price),
       prevClose: round2(num(row.y) ?? price),
       volume: Math.round((Number(String(row.v || "0").replace(/,/g, "")) || 0) * 1000),
-      tickTime: String(row.t || "").trim(),
+      tickTime: String((!num(row.z) && num(detail.z) && detail.t) || row.t || "").trim(),
+      quoteSource: "TWSE MIS",
     };
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchStockLiveTick(code, isOtc, isIndex = false) {
+  if (!Lamp.isMarketOpen(new Date(), 13 * 60 + 35)) return fetchLiveMisTick(code, isOtc, isIndex);
+  // 個股圖表與列表共用同一個逐檔選價流程。
+  const quotesHandler = require("./quotes");
+  let body = null;
+  const query = { includeGlobal: "0" };
+  if (isIndex) query.symbols = "";
+  else if (isOtc) query.otc = code;
+  else query.symbols = code;
+  await quotesHandler({ method: "GET", query }, {
+    setHeader() {},
+    status() { return this; },
+    json(value) { body = value; return this; },
+  });
+  const q = isIndex ? body?.taiex : body?.quotes?.[code];
+  if (!q || !(Number(q.price) > 0) || !Number.isFinite(quoteStampMs(q))) return null;
+  const d = String(q.date).replace(/-/g, "");
+  return {
+    time: d.slice(0, 4) + "-" + d.slice(4, 6) + "-" + d.slice(6, 8),
+    open: round2(q.open || q.price),
+    high: round2(Math.max(q.high || q.price, q.price)),
+    low: round2(q.low || q.price),
+    close: round2(q.price),
+    prevClose: round2(q.prevClose || q.price),
+    volume: Math.round((Number(q.volLots) || 0) * 1000),
+    tickTime: q.time,
+    quoteSource: q.quoteSource || body.source,
+    isDelayed: Boolean(q.isDelayed),
+  };
 }
 
 function mergeDailyLiveTick(candles, liveTick) {
@@ -519,7 +553,7 @@ module.exports = async (req, res) => {
     ? [`${code}.TWO`, `${code}.TW`]
     : [`${code}.TW`, `${code}.TWO`];
 
-  const liveTickPromise = fetchLiveMisTick(code, isOtc, isIndex);
+  const liveTickPromise = fetchStockLiveTick(code, isOtc, isIndex);
 
   let effectiveTf = normalizedTf;
   let fallbackNotice = null;
@@ -642,6 +676,9 @@ module.exports = async (req, res) => {
       price,
       change,
       changePct,
+      quoteTime: liveTick ? liveTick.time + " " + liveTick.tickTime : null,
+      quoteSource: liveTick ? liveTick.quoteSource || null : null,
+      isDelayed: liveTick ? Boolean(liveTick.isDelayed) : null,
       barCount: enrichedCandles.length,
       candles: enrichedCandles,
     });

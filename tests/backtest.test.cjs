@@ -89,7 +89,7 @@ test("API displays weekly chart while using separate completed daily bars for ba
     const url = new URL(input);
     if (url.hostname === "mis.twse.com.tw") return { ok: false };
     const range = url.searchParams.get("range");
-    seen.push(range);
+    if (range && range !== "5d") seen.push(range);
     const series = range === "5y" ? bars.slice(0, 60) : bars;
     return { ok: true, json: async () => ({ chart: { result: [{
       timestamp: series.map((c) => Date.parse(c.time) / 1000), meta: { currency: "TWD" },
@@ -119,9 +119,13 @@ test("API live quote changes chart closes but cannot pollute daily backtest inpu
   const last = bars.at(-1);
   global.fetch = async (input) => {
     const url = new URL(input);
-    if (url.hostname === "mis.twse.com.tw") return { ok: true, json: async () => ({
-      msgArray: [{ z: "999", o: "100", y: "100", h: "999", l: "100", d: last.time.replaceAll("-", ""), v: "2" }],
-    }) };
+    if (url.hostname === "mis.twse.com.tw") {
+      const now = new Date(Date.now() + 8 * 3600000).toISOString();
+      return new Response(JSON.stringify({ msgArray: [{
+        c: "2330", z: "999", o: "100", y: "100", h: "999", l: "100",
+        d: now.slice(0, 10).replaceAll("-", ""), t: now.slice(11, 19), v: "2",
+      }] }));
+    }
     const selector = (fn) => bars.map(fn);
     return { ok: true, json: async () => ({ chart: { result: [{
       timestamp: selector((c) => Date.parse(c.time) / 1000), meta: { currency: "TWD" },

@@ -102,7 +102,7 @@
           ok: false,
           tone: date === day && coverage && coverage.synced > 0 ? "warn" : "bad",
           lagMinutes: elapsed,
-          label: date !== day ? "盤中資料過期" : (expired ? (elapsed == null ? "資料狀態不明" : "全市場清單落後 " + elapsed + " 分鐘") : "盤中資料不完整"),
+          label: date !== day ? "盤中資料過期" : (expired ? (elapsed == null ? "資料狀態不明" : "全市場清單落後 " + elapsed + " 分鐘") : (dh.delayedQuotesDetected ? "全市場報價延遲" : "盤中資料不完整")),
           title: "全市場清單需要 " + day + " 的盤中報價。" + count + "系統會自動重試。",
           fullMarketAt, liveAt,
         };

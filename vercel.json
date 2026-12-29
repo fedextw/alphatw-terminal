@@ -9,6 +9,10 @@
       "includeFiles": "assets/data-lamp.js",
       "maxDuration": 30
     },
+    "api/stock.js": {
+      "includeFiles": "assets/data-lamp.js",
+      "maxDuration": 30
+    },
     "api/live-quotes.js": {
       "includeFiles": "assets/data-lamp.js",
       "maxDuration": 30
