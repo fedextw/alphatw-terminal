@@ -20,7 +20,7 @@ class WatchdogTest(unittest.TestCase):
                 return {"ok": True}
             stale = attempts["n"] <= stale_attempts
             day = "2026-12-28" if stale else "2026-12-29"
-            stamp = "2026-12-29 09:04:00" if stale else now.strftime("%Y-%m-%d %H:%M:%S")
+            stamp = "2026-12-29 09:04:00 (台灣時間)" if stale else now.strftime("%Y-%m-%d %H:%M (台灣時間)")
             if path.endswith("summary"):
                 return {"dataHealth": {
                     "status": "healthy", "tradeDate": day,

@@ -2,6 +2,7 @@
 """Independent Taiwan market refresh trigger. Only updates simulated market snapshots."""
 import datetime as dt
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -34,10 +35,14 @@ def request(path):
 
 
 def parse_stamp(value):
+    raw = str(value or "").replace("T", " ")
+    match = re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?", raw)
+    if not match:
+        return None
+    stamp = match.group(0)
     try:
-        raw = str(value or "")[:19]
-        fmt = "%Y-%m-%d %H:%M:%S" if len(raw) == 19 else "%Y-%m-%d %H:%M"
-        return dt.datetime.strptime(raw.replace("T", " "), fmt).replace(tzinfo=TW)
+        fmt = "%Y-%m-%d %H:%M:%S" if len(stamp) == 19 else "%Y-%m-%d %H:%M"
+        return dt.datetime.strptime(stamp, fmt).replace(tzinfo=TW)
     except ValueError:
         return None
 

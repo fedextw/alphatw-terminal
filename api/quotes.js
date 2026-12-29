@@ -710,7 +710,8 @@ async function handler(req, res) {
       // 官方回應成功也可能是舊報價；缺漏、延遲及只有委託價時改用台灣備援。
       const openNow = isTaiwanMarketOpenNow();
       const needsBackup = hedgeTriggered || !taiex || !otcIndex
-        || (openNow && !Lamp.liveQuoteStatus(taiex, new Date()).fresh)
+        || (openNow && (!Lamp.liveQuoteStatus(taiex, new Date()).fresh
+          || (Lamp.liveQuoteStatus(taiex, new Date()).ageSeconds || 0) > 30))
         || (openNow && otcIndex && !Lamp.liveQuoteStatus(otcIndex, new Date()).fresh)
         || allCodes.some((c) => !quotes[c] || (openNow && ["bidask", "open", "prev"].includes(quotes[c].quoteType)));
       if (needsBackup && (openNow || !misOk || !taiex)) {
@@ -727,6 +728,10 @@ async function handler(req, res) {
             if (incomingTime < currentTime) return current;
             if (["bidask", "open", "prev", "cache"].includes(current.quoteType)) return incoming;
             if (!Lamp.liveQuoteStatus(current, new Date()).fresh && incomingTime > currentTime) return incoming;
+            if ((current.code === "t00" || current.code === "o00")
+                && (Lamp.liveQuoteStatus(current, new Date()).ageSeconds || 0) > 30
+                && incomingTime > currentTime
+                && Lamp.liveQuoteStatus(incoming, new Date()).fresh) return incoming;
             return current;
           };
           const nextTaiex = choose(taiex, backup.taiex);
@@ -759,7 +764,9 @@ async function handler(req, res) {
       // 備援仍不足時，再使用其他備援或快取。
 
       // Tier 2: Yahoo Finance delayed fallback ONLY if both commercial & MIS failed completely
-      if (!twResult && !commercialOk && !misOk) {
+      const hasCurrentTaiwanBackup = Boolean(taiex && taiex.quoteType === "taiwan-yahoo"
+        && Lamp.liveQuoteStatus(taiex, new Date()).fresh);
+      if (!twResult && !commercialOk && !misOk && !hasCurrentTaiwanBackup) {
         source = "Yahoo Finance 延遲備援（非即時）";
         fallback = true;
         dataStatus = "delayed_fallback";
