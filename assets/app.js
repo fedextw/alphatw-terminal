@@ -1189,6 +1189,64 @@ function enforceLiveQuoteFreshness(data) {
   return data;
 }
 
+function latestDisplayQuote(quotes) {
+  let best = null;
+  for (const q of quotes) {
+    const stamp = quoteStampMs(q);
+    if (!q || !(Number(q.price) > 0) || !Number.isFinite(stamp)) continue;
+    if (!best || stamp > quoteStampMs(best)) best = q;
+  }
+  return best;
+}
+
+function displayTime(stamp) {
+  return new Date(stamp + 8 * 3600000).toISOString().slice(11, 19);
+}
+
+// 回應缺少時間時，以瀏覽器保留的同一交易日完整報價補回整筆資料。
+function retainCompleteLiveQuotes(data) {
+  if (!data) return data;
+  const previous = STATE.lastLivePayload || {};
+  const restore = (incoming, saved) => {
+    if (!saved || !Number.isFinite(quoteStampMs(saved))) return incoming;
+    if (incoming && Number.isFinite(quoteStampMs(incoming))) {
+      const sameDay = String(incoming.date).replace(/-/g, "") === String(saved.date).replace(/-/g, "");
+      // 同一交易日較舊的快取不得讓畫面時間倒退；保留整筆較新的報價。
+      if (sameDay && quoteStampMs(incoming) < quoteStampMs(saved)) return saved;
+      return incoming;
+    }
+    const incomingDay = String(incoming?.date || "").replace(/-/g, "");
+    const savedDay = String(saved.date || "").replace(/-/g, "");
+    const summaryDay = String(STATE.summary?.dataHealth?.tradeDate || "").replace(/-/g, "");
+    if (incomingDay && incomingDay !== savedDay) return incoming;
+    if (!incomingDay && summaryDay && savedDay < summaryDay) return incoming;
+    return saved;
+  };
+  const hadTaiex = data.taiex;
+  data.taiex = restore(data.taiex, previous.taiex) || null;
+  data.quotes = { ...(data.quotes || {}) };
+  for (const [code, q] of Object.entries(data.quotes)) {
+    data.quotes[code] = restore(q, previous.quotes?.[code]);
+  }
+  const indexStamp = quoteStampMs(data.taiex);
+  if (Number.isFinite(indexStamp)) {
+    const incomingTime = String(data.quoteTime || "").trim();
+    const incomingDate = String(hadTaiex?.date || data.taiex.date || "").replace(/-/g, "");
+    const topStamp = quoteStampMs({ date: incomingDate, time: incomingTime });
+    const latestStock = latestDisplayQuote(Object.values(data.quotes));
+    if (latestStock && String(latestStock.date).replace(/-/g, "") > String(data.taiex.date).replace(/-/g, "")) {
+      data.quoteTime = displayTime(quoteStampMs(latestStock));
+    } else if (!Number.isFinite(topStamp) || topStamp < indexStamp
+        || (hadTaiex && incomingDate !== String(data.taiex.date).replace(/-/g, ""))) {
+      data.quoteTime = displayTime(indexStamp);
+    }
+  } else {
+    const latest = latestDisplayQuote(Object.values(data.quotes));
+    if (latest) data.quoteTime = displayTime(quoteStampMs(latest));
+  }
+  return data;
+}
+
 function displayedQuoteClock(data) {
   return String(data?.taiex?.time || data?.quoteTime || "--");
 }
@@ -1204,6 +1262,7 @@ function liveStatusLabel(status, time, data) {
 }
 
 function applyLiveQuotesPayload(data) {
+  retainCompleteLiveQuotes(data);
   enforceLiveQuoteFreshness(data);
   const s = STATE.summary;
   if (!s || !data) return;
@@ -1236,31 +1295,41 @@ function applyLiveQuotesPayload(data) {
       const isoDate = `${dStr.slice(0, 4)}-${dStr.slice(4, 6)}-${dStr.slice(6, 8)}`;
       const candles = s.taiex.candles;
       const lastC = candles[candles.length - 1];
+      const sameC = isoDate === lastC.time ? lastC : null;
+      const positive = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
+      const open = Number((sameC && positive(sameC.open) && sameC.open) || (positive(tx.open) && tx.open) || tx.price);
+      const highs = [sameC && sameC.high, tx.high, open, tx.price].filter(positive).map(Number);
+      const lows = [sameC && sameC.low, tx.low, open, tx.price].filter(positive).map(Number);
       const liveBar = {
         time: isoDate,
-        open: tx.open || tx.price,
-        high: Math.max(tx.high || tx.price, tx.price),
-        low: Math.min(tx.low || tx.price, tx.price),
+        open,
+        high: Math.max(...highs),
+        low: Math.min(...lows),
         close: tx.price,
+        volume: Number((positive(tx.volume) && tx.volume) || (sameC && positive(sameC.volume) && sameC.volume) || 0),
         ma5: lastC.ma5,
         ma20: lastC.ma20,
         ma60: lastC.ma60,
       };
       if (isoDate > lastC.time) {
         candles.push(liveBar);
-      } else if (isoDate === lastC.time) {
-        lastC.close = liveBar.close;
-        lastC.high = Math.max(lastC.high || liveBar.high, liveBar.high);
-        lastC.low = Math.min(lastC.low || liveBar.low, liveBar.low);
+      } else if (sameC) {
+        Object.assign(lastC, liveBar);
+      }
+      const currentC = candles[candles.length - 1];
+      if (currentC && currentC.time === isoDate) {
+        s.taiex.high = currentC.high;
+        s.taiex.low = currentC.low;
+        s.taiex.volume = Number(currentC.volume) || 0;
       }
       if (STATE.taiexCandleSeries && STATE.taiexTf === "1d") {
         try {
           STATE.taiexCandleSeries.update({
-            time: liveBar.time,
-            open: liveBar.open,
-            high: liveBar.high,
-            low: liveBar.low,
-            close: liveBar.close,
+            time: currentC.time,
+            open: currentC.open,
+            high: currentC.high,
+            low: currentC.low,
+            close: currentC.close,
           });
           if (typeof STATE.taiexShowLegend === "function") {
             STATE.taiexShowLegend(candles[candles.length - 1]);
@@ -1460,15 +1529,28 @@ function applyLiveQuotesPayload(data) {
   evaluateBrowserNotifications();
 
   // 盤中日期列跟這次報價走，不讓快照上的上一個收盤日一直掛著。
-  const compact = String((!isOlderQuoteStamp(data.taiex, STATE.taiexQuoteStamp) && data.taiex?.date) || Object.values(acceptedQuotes).find((q) => q && q.date)?.date || "");
-  if (/^\d{8}$/.test(compact)) {
-    STATE.liveSession = {
-      date: `${compact.slice(0, 4)}-${compact.slice(4, 6)}-${compact.slice(6, 8)}`,
-      time: String(data.quoteTime || "").trim(),
-      open: Boolean(data.isMarketOpen),
-      delayed: data.dataStatus === "delayed_fallback",
-    };
-    renderMarketDateBar();
+  const latestAccepted = latestDisplayQuote(Object.values(acceptedQuotes));
+  const sessionQuote = Number.isFinite(quoteStampMs(data.taiex))
+    && !(latestAccepted && String(latestAccepted.date).replace(/-/g, "") > String(data.taiex.date).replace(/-/g, ""))
+    ? data.taiex
+    : latestAccepted;
+  const previousSession = STATE.liveSession;
+  const previousStamp = previousSession
+    ? quoteStampMs({ date: previousSession.date, time: previousSession.time }) : NaN;
+  const sessionStamp = quoteStampMs(sessionQuote);
+  if (Number.isFinite(sessionStamp)) {
+    const raw = String(sessionQuote.date).replace(/-/g, "");
+    const date = raw.slice(0, 4) + "-" + raw.slice(4, 6) + "-" + raw.slice(6, 8);
+    if (!previousSession || date > previousSession.date
+        || (date === previousSession.date && (!Number.isFinite(previousStamp) || sessionStamp >= previousStamp))) {
+      STATE.liveSession = {
+        date,
+        time: displayTime(sessionStamp),
+        open: Boolean(data.isMarketOpen),
+        delayed: data.dataStatus === "delayed_fallback",
+      };
+      renderMarketDateBar();
+    }
   }
 }
 

@@ -1182,6 +1182,51 @@ def repair_taiex_candle_gaps(taiex, prev_taiex):
     return taiex
 
 
+def sync_taiex_summary(taiex):
+    """Make the headline index agree with the daily candle for the same session."""
+    if not taiex or not taiex.get("candles"):
+        return taiex
+    bar = taiex["candles"][-1]
+    def positive(value):
+        try:
+            number = float(value or 0)
+            return number if math.isfinite(number) and number > 0 else None
+        except (TypeError, ValueError):
+            return None
+    high_values = [positive(bar.get(k)) for k in ("high", "open", "close")]
+    low_values = [positive(bar.get(k)) for k in ("low", "open", "close")]
+    price, close = positive(taiex.get("price")), positive(bar.get("close"))
+    if price and close and abs(price - close) < 0.01:
+        high_values.append(price)
+        low_values.append(price)
+    highs = [v for v in high_values if v is not None]
+    lows = [v for v in low_values if v is not None]
+    if highs:
+        bar["high"] = taiex["high"] = max(highs)
+    if lows:
+        bar["low"] = taiex["low"] = min(lows)
+    volume = int(positive(bar.get("volume")) or 0)
+    bar["volume"] = taiex["volume"] = volume
+    return taiex
+
+
+def retain_taiex_same_day_data(taiex, previous):
+    """Preserve published volume and ranges when a later download omits them."""
+    if not taiex or not previous:
+        return taiex
+    old = {str(c.get("time")): c for c in (previous.get("candles") or [])}
+    for bar in taiex.get("candles") or []:
+        prior = old.get(str(bar.get("time")))
+        if not prior:
+            continue
+        try:
+            if not float(bar.get("volume") or 0) and float(prior.get("volume") or 0) > 0:
+                bar["volume"] = int(float(prior["volume"]))
+        except (TypeError, ValueError):
+            continue
+    return taiex
+
+
 def build_us_supply_chain(us_leaders, usd_twd, stock_by_code):
     leader_map = {u["symbol"]: u for u in us_leaders}
     tsm_q = leader_map.get("TSM", {"price": 0.0, "change": 0.0, "changePct": 0.0})
@@ -1972,13 +2017,18 @@ def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct=0.0, c
             if len(d_str) == 8 and taiex.get("candles"):
                 iso_d = f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:8]}"
                 last_c = taiex["candles"][-1]
+                same_c = last_c if iso_d == str(last_c.get("time")) else {}
+                open_price = parse_mis_num(row.get("o")) or parse_mis_num(same_c.get("open")) or price
+                high_values = [price, open_price, parse_mis_num(row.get("h")), parse_mis_num(same_c.get("high"))]
+                low_values = [price, open_price, parse_mis_num(row.get("l")), parse_mis_num(same_c.get("low"))]
+                index_volume = parse_mis_num(row.get("m")) or parse_mis_num(row.get("v"))
                 bar = {
                     "time": iso_d,
-                    "open": round(parse_mis_num(row.get("o")) or price, 2),
-                    "high": round(max(parse_mis_num(row.get("h")) or price, price), 2),
-                    "low": round(min(parse_mis_num(row.get("l")) or price, price), 2),
+                    "open": round(open_price, 2),
+                    "high": round(max(v for v in high_values if v), 2),
+                    "low": round(min(v for v in low_values if v), 2),
                     "close": round(price, 2),
-                    "volume": last_c.get("volume", 0),
+                    "volume": int(max(parse_mis_num(same_c.get("volume")) or 0, index_volume or 0)),
                     "ma5": last_c.get("ma5"),
                     "ma20": last_c.get("ma20"),
                     "ma60": last_c.get("ma60"),
@@ -2007,6 +2057,7 @@ def overlay_intraday_mis_quotes(taiex, all_stocks, stock_by_code, sox_pct=0.0, c
         if st:
             st.update(score_security(st, sox_pct))
 
+    sync_taiex_summary(taiex)
     final_roc = mis_date_roc or (today_roc if synced_codes else "")
     print(
         f"[OK] Stage 2 TWSE MIS overlay: TAIEX={taiex.get('price')} ({taiex.get('changePct'):+.2f}%), "
@@ -2832,6 +2883,8 @@ def main():
         taiex = repair_taiex_candle_gaps(taiex, prev_taiex)
     except Exception as exc:
         print(f"[WARN] taiex candle gap repair failed: {exc}", flush=True)
+
+    taiex = sync_taiex_summary(retain_taiex_same_day_data(taiex, prev_taiex))
 
     market_regime = compute_market_regime(taiex, global_data, breadth)
 

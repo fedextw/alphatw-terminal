@@ -56,6 +56,7 @@ async function fetchCnyes(items, timeoutMs = 2200) {
         high: pos(row["12"]) || price,
         low: pos(row["13"]) || price,
         volLots: index ? 0 : Math.max(0, Math.round(num(row["200013"]) || 0)),
+        ...(index && pos(row["200013"]) ? { volume: Math.round(pos(row["200013"])) } : {}),
         date: d.slice(0, 10).replace(/-/g, ""),
         time: d.slice(11, 19),
         quoteType: "cnyes",

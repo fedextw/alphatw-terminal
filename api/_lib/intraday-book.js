@@ -1,5 +1,7 @@
 "use strict";
 
+const { syncTaiexSummary } = require("./taiex-summary");
+
 function roundMoney(shares, price) {
   return Math.round(Number(shares) * Number(price));
 }
@@ -110,6 +112,8 @@ function patchSummary(summary, taiex, syncedCount, now = new Date()) {
         : snapshotPrev > 0
         ? snapshotPrev
         : Number(next.taiex.price) || Number(taiex.price);
+    delete next.taiex.quoteDate;
+    delete next.taiex.quoteTime;
     next.taiex.price = Number(taiex.price);
     next.taiex.change = Math.round((next.taiex.price - prev) * 100) / 100;
     next.taiex.changePct = prev ? Math.round(((next.taiex.price - prev) / prev) * 10000) / 100 : next.taiex.changePct;
@@ -119,13 +123,18 @@ function patchSummary(summary, taiex, syncedCount, now = new Date()) {
       : t.date;
     if (iso === t.date) {
       const last = candles[candles.length - 1];
+      const same = last && String(last.time) === iso ? last : null;
+      const p = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+      const open = p(same && same.open) || p(taiex.open) || next.taiex.price;
+      const highs = [same && same.high, taiex.high, open, next.taiex.price].map(p).filter((v) => v != null);
+      const lows = [same && same.low, taiex.low, open, next.taiex.price].map(p).filter((v) => v != null);
       const bar = {
         time: iso,
-        open: Number(taiex.open) || next.taiex.price,
-        high: Math.max(Number(taiex.high) || next.taiex.price, next.taiex.price),
-        low: Math.min(Number(taiex.low) || next.taiex.price, next.taiex.price),
+        open,
+        high: Math.max(...highs),
+        low: Math.min(...lows),
         close: next.taiex.price,
-        volume: last && last.volume ? last.volume : 0,
+        volume: p(taiex.volume) || p(same && same.volume) || 0,
         ma5: last ? last.ma5 : null,
         ma20: last ? last.ma20 : null,
         ma60: last ? last.ma60 : null,
@@ -133,8 +142,16 @@ function patchSummary(summary, taiex, syncedCount, now = new Date()) {
       if (!last || String(last.time) < iso) candles.push(bar);
       else if (last.time === iso) Object.assign(last, bar);
       next.taiex.candles = candles;
+      if (taiex.time) {
+        next.taiex.quoteDate = iso;
+        next.taiex.quoteTime = String(taiex.time);
+      } else {
+        delete next.taiex.quoteDate;
+        delete next.taiex.quoteTime;
+      }
     }
   }
+  if (next.taiex && Array.isArray(next.taiex.candles)) syncTaiexSummary(next.taiex);
   next.dataHealth = next.dataHealth || {};
   next.dataHealth.updatedAt = next.updatedAt;
   const applied = Number(syncedCount) || 0;

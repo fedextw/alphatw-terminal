@@ -53,6 +53,28 @@ function normalizeTime(value) {
   return "";
 }
 
+// 證交所偶爾省略 t；只從同一筆行情、同一日期的來源時間補回。
+// 個股若只有委託價，本筆嵌套成交時間不代表現在的委託價，仍須使用原報價欄位。
+function misQuoteTime(row) {
+  if (!row) return "";
+  const trade = row.trade && typeof row.trade === "object" ? row.trade : {};
+  const nested = !parsePosNum(row.z) && parsePosNum(trade.z) ? normalizeTime(trade.t) : "";
+  if (nested) return nested;
+  const direct = normalizeTime(row.t);
+  if (direct) return direct;
+  const day = compactDate(row.d);
+  if (!day) return "";
+  const ms = Number(row.tlong);
+  if (Number.isFinite(ms) && ms > 0) {
+    const d = new Date(ms + 8 * 3600 * 1000);
+    if (Number.isFinite(d.getTime())) {
+      const iso = d.toISOString();
+      if (iso.slice(0, 10).replace(/-/g, "") === day) return iso.slice(11, 19);
+    }
+  }
+  return "";
+}
+
 function quoteStampMs(quote) {
   if (!quote) return NaN;
   const day = compactDate(quote.date);
@@ -220,6 +242,8 @@ module.exports = {
   compactDate,
   isoFromCompact,
   quoteStampMs,
+  normalizeTime,
+  misQuoteTime,
   isOlderQuote,
   pickNewerQuote,
   previousSessionCloseFromCandles,

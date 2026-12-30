@@ -18,7 +18,7 @@ const Lamp = require("../assets/data-lamp.js");
 const FullMarket = require("./_lib/full-market-overlay");
 const IntradayStore = require("./_lib/intraday-store");
 const { fetchCnyes } = require("./_lib/cnyes-quotes");
-const { quoteStampMs } = require("./_lib/quote-session");
+const { quoteStampMs, misQuoteTime, normalizeTime: normalizeQuoteTime } = require("./_lib/quote-session");
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -201,7 +201,7 @@ function parseMisRow(row, fetchedAt) {
     high: highPrice != null ? round2(highPrice) : round2(price),
     low: lowPrice != null ? round2(lowPrice) : round2(price),
     volLots: Math.round(volLots),
-    time: String((!parseNum(row.z) && parseNum(detail.z) && detail.t) || row.t || "").trim(),
+    time: misQuoteTime(row),
     date: String(row.d || "").trim(),
     updatedAt: fetchedAt,
     quoteType,
@@ -293,8 +293,15 @@ function latestQuote(current, incoming, now = new Date()) {
   if (!valid(incoming)) return valid(current) ? current : null;
   if (!valid(current)) return incoming;
   const a = quoteStampMs(current), b = quoteStampMs(incoming);
-  if (!Number.isFinite(b)) return current;
-  if (!Number.isFinite(a)) return incoming;
+  if (!Number.isFinite(b) || !Number.isFinite(a)) {
+    // 已知較新交易日的不完整報價，不可被前一交易日資料倒退。
+    const currentDay = quoteDay(current), incomingDay = quoteDay(incoming);
+    if (currentDay && incomingDay && currentDay !== incomingDay) {
+      return incomingDay > currentDay ? incoming : current;
+    }
+    if (!Number.isFinite(b)) return current;
+    return incoming;
+  }
   if (quoteDay(current) === quoteDay(incoming)) {
     const ai = INDICATIVE_TYPES.has(current.quoteType);
     const bi = INDICATIVE_TYPES.has(incoming.quoteType);
@@ -326,6 +333,7 @@ function isConfirmedLastTrade(q, now = new Date()) {
 
 function quoteUsableNow(q, now = new Date()) {
   if (!q) return false;
+  if (!Number.isFinite(quoteStampMs(q))) return false;
   if (INDICATIVE_TYPES.has(q.quoteType)) return false;
   if (isTaiwanMarketOpenNow(now)) {
     return Lamp.liveQuoteStatus(q, now).fresh || isConfirmedLastTrade(q, now);
@@ -374,16 +382,45 @@ function fillFromLastGood(twResult, codes) {
 }
 
 let storedQuotesCache = { ts: 0, promise: null };
-async function loadStoredQuotes() {
+let lastStoredQuotes = null;
+function loadStoredQuotes() {
   const now = Date.now();
   if (!storedQuotesCache.promise || now - storedQuotesCache.ts >= 30000) {
-    storedQuotesCache = {
-      ts: now,
-      promise: within(Promise.resolve().then(() => IntradayStore.readOverlay()).catch(() => null), 1500)
-        .then((v) => v || null),
-    };
+    const source = Promise.resolve().then(() => IntradayStore.readOverlay()).catch(() => null);
+    const remembered = source.then((v) => {
+      if (v) {
+        const previous = lastStoredQuotes;
+        const prevStamp = previous ? Lamp.parseStampMs(previous.fullMarketUpdatedAt || previous.savedAt) : NaN;
+        const nextStamp = Lamp.parseStampMs(v.fullMarketUpdatedAt || v.savedAt);
+        if (!previous || !Number.isFinite(prevStamp) || !Number.isFinite(nextStamp) || nextStamp >= prevStamp) {
+          lastStoredQuotes = v;
+        } else {
+          // 保留每檔較新的完整報價，即使另一次讀取拿到較舊的整份快照。
+          const quotes = { ...(v.quotes || {}) };
+          for (const [code, old] of Object.entries(previous.quotes || {})) {
+            quotes[code] = quotes[code]
+              ? (quoteStampMs(old) > quoteStampMs(quotes[code]) ? old : quotes[code])
+              : old;
+          }
+          const liveIndex = previous.liveIndex && (!v.liveIndex
+            || quoteStampMs(previous.liveIndex) > quoteStampMs(v.liveIndex)) ? previous.liveIndex : v.liveIndex;
+          lastStoredQuotes = { ...v, quotes, liveIndex };
+        }
+        return lastStoredQuotes;
+      }
+      return null;
+    });
+    const entry = { ts: now, promise: null };
+    entry.promise = within(remembered, 1500).then((v) => {
+      if (!v && storedQuotesCache === entry) {
+        // 暫時讀取失敗不快取 30 秒；稍後的請求可重新讀取。
+        entry.ts = Date.now() - 28000;
+      }
+      return v || lastStoredQuotes || null;
+    });
+    storedQuotesCache = entry;
   }
-  return storedQuotesCache.promise;
+  return storedQuotesCache.promise.then((v) => v || lastStoredQuotes || null);
 }
 
 async function within(promise, ms) {
@@ -443,6 +480,12 @@ function storedQuoteBundle(overlay) {
     if (overlay.liveIndex) {
       const q = overlay.liveIndex;
       put("t00", cacheQuote("t00", "發行量加權股價指數", q, quoteStampMs(q), q.prevClose));
+    }
+    const savedSummaryIndex = overlay.summary && overlay.summary.taiex;
+    if (savedSummaryIndex && savedSummaryIndex.quoteDate && savedSummaryIndex.quoteTime) {
+      put("t00", cacheQuote("t00", "發行量加權股價指數", savedSummaryIndex,
+        quoteStampMs({ date: savedSummaryIndex.quoteDate, time: savedSummaryIndex.quoteTime }),
+        Number(savedSummaryIndex.price) - Number(savedSummaryIndex.change || 0)));
     }
     const book = overlay.book;
     const savedIndex = overlay.summary && overlay.summary.taiex;
@@ -652,6 +695,9 @@ async function collectTaiwanQuotes(tseCodes, otcCodes, fetchedAt, commercial) {
   function add(code, q, source) {
     if (finished || !q || !keys.includes(code)) return;
     const t = quoteStampMs(q);
+    if (!Number.isFinite(t)) {
+      console.warn("[/api/quotes] incomplete quote timestamp:", code, source, String(q.date || ""));
+    }
     const now = new Date();
     if (Number.isFinite(t) && t > now.getTime() + 30000) return;
     // 盤中不接收前一交易日的即時來源資料；較舊資料只由明確的快取路徑提供。
@@ -827,7 +873,11 @@ async function collectTaiwanQuotes(tseCodes, otcCodes, fetchedAt, commercial) {
   if (need.length) {
     // 冷門股若已由即時來源回傳，且所有即時來源都成功，不必每次輪詢讀取雲端儲存。
     const liveSourcesHealthy = ["taiwan", "cnyes"].every((n) => sourceChecks[n]?.status === "ok");
-    if (open && (!liveSourcesHealthy || externalMissing() || !quoteUsableNow(best.get("t00")))) {
+    const incomplete = keys.some((c) => {
+      const q = best.get(c);
+      return !q || !Number.isFinite(quoteStampMs(q));
+    });
+    if (open ? (!liveSourcesHealthy || externalMissing() || !quoteUsableNow(best.get("t00"))) : incomplete) {
       const overlay = await loadStoredQuotes();
       if (overlay) {
         addBundle(storedQuoteBundle(overlay), "stored");
@@ -869,6 +919,17 @@ async function collectTaiwanQuotes(tseCodes, otcCodes, fetchedAt, commercial) {
   }
 
   if (open && externalMissing()) addBundle(storedQuoteBundle(null), "stored");
+  // 延遲來源仍未給出時間時，再以同日已保存的完整報價補回；價格與時間使用同一筆資料。
+  if (open && keys.some((c) => best.has(c) && !Number.isFinite(quoteStampMs(best.get(c))))) {
+    addBundle(storedQuoteBundle(null), "stored");
+  }
+  // 無法取得任何完整同日報價時，不把缺少時間的資料當成完整報價回傳。
+  for (const code of keys) {
+    const q = best.get(code);
+    if (q && !Number.isFinite(quoteStampMs(q))) {
+      best.delete(code);
+    }
+  }
   confirmIlliquid();
 
   // 非交易時段若完全沒有外部資料，仍提供標明為快取的最後資料。
@@ -1009,6 +1070,24 @@ function buildProviderStatus(providerCfg, twResult, scope, fetchedAt) {
   };
 }
 
+// 同一個交易日內取實際成交時間最新者；不同交易日只取最新的一天。
+// 加權有完整時間時沿用加權，否則從個股與櫃買中選出最新的完整時間。
+function responseQuoteTime(result) {
+  if (!result) return "--";
+  const valid = (q) => q && Number(q.price) > 0 && Number.isFinite(quoteStampMs(q));
+  const stocks = Object.values(result.quotes || {}).filter(valid);
+  if (valid(result.taiex)) {
+    const indexDay = quoteDay(result.taiex);
+    if (!stocks.some((q) => quoteDay(q) > indexDay)) return normalizeQuoteTime(result.taiex.time);
+  }
+  let best = null;
+  const candidates = stocks.length ? stocks : [result.otcIndex].filter(valid);
+  for (const q of candidates) {
+    if (!best || quoteStampMs(q) > quoteStampMs(best)) best = q;
+  }
+  return best ? normalizeQuoteTime(best.time) : "--";
+}
+
 function buildStaticFallbackTw(tseCodes, otcCodes) {
   const b = storedQuoteBundle(null);
   return {
@@ -1106,7 +1185,7 @@ async function handler(req, res) {
       const detail = items.length ? "報價延遲：" + items.join("、") : "部分報價尚未取得";
       providerStatus.fallbackReason = [detail, providerStatus.fallbackReason].filter(Boolean).join("；");
     }
-    const quoteTime = twResult.taiex?.time || Object.values(twResult.quotes || {}).find((q) => q && q.time)?.time || "--";
+    const quoteTime = responseQuoteTime(twResult);
     return res.status(200).json({
       ok: true,
       fetchedAt,
@@ -1134,8 +1213,33 @@ async function handler(req, res) {
     });
   } catch (err) {
     console.error("[/api/quotes] unexpected error, serving static fallback:", err);
+    let fallbackData = buildStaticFallbackTw(tseCodes, otcCodes);
+    try {
+      // 例外備援也要保留記憶體與雲端中同日較新的完整報價。
+      const stored = storedQuoteBundle(lastStoredQuotes);
+      const all = [tseCodes, otcCodes].flat();
+      const merge = (code, a, b) => {
+        let chosen = a || null;
+        for (const q of b) chosen = latestQuote(chosen, q);
+        return chosen;
+      };
+      const memory = lastGoodTw.data || {};
+      const combinedQuotes = {};
+      for (const code of all) {
+        const q = merge(code, fallbackData.quotes[code], [stored.quotes[code], memory.quotes && memory.quotes[code]]);
+        if (q) combinedQuotes[code] = q;
+      }
+      fallbackData = {
+        ...fallbackData,
+        taiex: merge("t00", fallbackData.taiex, [stored.taiex, memory.taiex]),
+        otcIndex: merge("o00", fallbackData.otcIndex, [stored.otcIndex, memory.otcIndex]),
+        quotes: combinedQuotes,
+      };
+    } catch (fallbackError) {
+      console.warn("[/api/quotes] saved fallback unavailable:", fallbackError.message);
+    }
     const fb = normalizeLiveFreshness({
-      ...buildStaticFallbackTw(tseCodes, otcCodes),
+      ...fallbackData,
       dataStatus: "cache_fallback",
     }, new Date());
     fb.dataStatus = "cache_fallback";
@@ -1146,7 +1250,7 @@ async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       fetchedAt,
-      quoteTime: fb.taiex?.time || "--",
+      quoteTime: responseQuoteTime(fb),
       timestamp: Date.now(),
       latencyMs: Date.now() - startMs,
       scope,

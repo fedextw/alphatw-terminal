@@ -3,6 +3,7 @@
 const calendar = require("../../assets/data-lamp.js");
 const session = require("./quote-session");
 const { fetchCnyes } = require("./cnyes-quotes");
+const { syncTaiexSummary } = require("./taiex-summary");
 
 const SPARK_BATCH = 20;
 const SPARK_CONCURRENCY = 6;
@@ -192,7 +193,6 @@ function parseExchangeQuote(row) {
   const price = positive(row.z) || positive(trade.z);
   const volume = numeric(row.v);
   const date = String(row.d || "").trim();
-  const time = String(row.t || "").trim();
   if (!price && volume === 0 && !positive(row.o) && prev) {
     return makeQuote(code, prev, prev, date, "09:00:00", "twse-mis", {
       noTrade: true, volLots: 0, tradeValue: 0,
@@ -204,8 +204,7 @@ function parseExchangeQuote(row) {
     extra.volLots = Math.round(volume);
     extra.tradeValue = round(price * volume * 1000 / 1e8, 3);
   }
-  const usedTime = !positive(row.z) && positive(trade.z) && normalizeTime(trade.t)
-    ? trade.t : time;
+  const usedTime = session.misQuoteTime(row);
   return makeQuote(code, price, prev, date, usedTime, "twse-mis", extra);
 }
 
@@ -223,6 +222,9 @@ function newerQuote(a, b) {
   if (!b) return a;
   const ad = isoDate(a.date), bd = isoDate(b.date);
   if (ad !== bd) return bd > ad ? b : a;
+  const aTime = session.quoteStampMs(a), bTime = session.quoteStampMs(b);
+  if (!Number.isFinite(bTime)) return a;
+  if (!Number.isFinite(aTime)) return b;
   if (Boolean(a.noTrade) !== Boolean(b.noTrade)) return a.noTrade ? b : a;
   return session.quoteStampMs(b) >= session.quoteStampMs(a) ? b : a;
 }
@@ -332,6 +334,9 @@ async function fetchTaiwanIndex(now = new Date()) {
       const c = taipeiStampFromUnix(ts);
       const q = {
         code: "t00",
+        ...((positive(row.volumeK) || positive(row.volume)) ? {
+          volume: Math.round(positive(row.volumeK) || positive(row.volume) / 1000),
+        } : {}),
         price: positive(row.price),
         prevClose: positive(row.previousClose),
         open: positive(row.openPrice),
@@ -536,6 +541,11 @@ async function fetchFullMarketQuotes(stocks, options = {}) {
 
 function applyQuoteToStock(stock, quote) {
   if (!stock || !quote || !(Number(quote.price) > 0)) return false;
+  // 不讓缺少時間的資料覆蓋同一交易日或更早資料中已保存的完整報價。
+  if (quote.date && !Number.isFinite(session.quoteStampMs(quote))) {
+    const existing = session.quoteStampMs({ date: stock.quoteDate, time: stock.quoteTime });
+    if (Number.isFinite(existing)) return false;
+  }
   stock.price = Number(quote.price);
   if (quote.change != null && Number.isFinite(Number(quote.change))) stock.change = Number(quote.change);
   if (quote.changePct != null && Number.isFinite(Number(quote.changePct))) stock.changePct = Number(quote.changePct);
@@ -851,6 +861,19 @@ function buildSummaryView(summary, fileAll, overlay, fileSummary, now = new Date
       if (item.quoteStatus === "no-trade") delete item.quoteStatus;
     }
   });
+
+  if (next.taiex) {
+    const others = [fileSummary && fileSummary.taiex, overlay && overlay.summary && overlay.summary.taiex];
+    for (const candle of next.taiex.candles || []) {
+      if (!candle || Number(candle.volume) > 0) continue;
+      for (const other of others) {
+        const same = other && Array.isArray(other.candles)
+          && other.candles.find((c) => c && c.time === candle.time && Number(c.volume) > 0);
+        if (same) { candle.volume = Number(same.volume); break; }
+      }
+    }
+    syncTaiexSummary(next.taiex, others.map((o) => o || null).concat([overlay && overlay.liveIndex]));
+  }
 
   setHealth(next, state, now);
   return next;

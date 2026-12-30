@@ -4,7 +4,9 @@ const fs = require("fs");
 const path = require("path");
 const { applyIntradayBook, patchSummary, inSession, pickNewerBook, pickNewerSummary, taipeiParts } = require("./_lib/intraday-book");
 const { readOverlay, writeOverlay } = require("./_lib/intraday-store");
-const { quoteStampMs, snapshotPrevClose, resolveYahooPrevClose, applyChange, taipeiYmd } = require("./_lib/quote-session");
+const { quoteStampMs, misQuoteTime, snapshotPrevClose, resolveYahooPrevClose, applyChange, taipeiYmd } = require("./_lib/quote-session");
+const { syncTaiexSummary } = require("./_lib/taiex-summary");
+const { fillMissingTaiexVolumes } = require("./_lib/taiex-volume");
 const full = require("./_lib/full-market-overlay");
 const { fetchFullMarketQuotes } = full;
 const Lamp = require("../assets/data-lamp.js");
@@ -39,7 +41,9 @@ function parseRow(row) {
     high: num(row.h),
     low: num(row.l),
     date: String(row.d || "").trim(),
-    time: String((!num(row.z) && row.trade && num(row.trade.z) && row.trade.t) || row.t || "").trim(),
+    time: misQuoteTime(row),
+    ...((code === "t00" || code === "o00") && (num(row.m) || num(row.v))
+      ? { volume: Math.round(num(row.m) || num(row.v)) } : {}),
   };
 }
 
@@ -115,6 +119,7 @@ async function fetchYahooTick(symbol, snapshotPrev) {
         low: num(meta.regularMarketDayLow) || moved.price,
         date,
         time,
+        ...(num(meta.regularMarketVolume) ? { volume: Math.round(num(meta.regularMarketVolume)) } : {}),
       };
     } catch {
       // Try backup host.
@@ -245,14 +250,17 @@ function runRefresh(req) {
 }
 
 let lastReadAttempt = 0;
+let lastReadOverlay = null;
 async function serve(res, kind) {
   let overlay = null;
   try {
     overlay = await readOverlay({ strict: true });
+    if (overlay) lastReadOverlay = overlay;
   } catch (err) {
     console.warn("[intraday-tick] overlay read failed:", err.message);
-    // 不把這次讀取當成沒有資料而去覆寫；仍回傳基本資料並標示狀態。
+    // 寫入路徑仍然不會使用這份資料；行情讀取只保留此執行個體先前成功讀到的快照。
     overlay = null;
+    if (kind !== "book" && lastReadOverlay) overlay = lastReadOverlay;
   }
 
   const fileAll = readJson("all_stocks.json");
@@ -299,6 +307,7 @@ async function serve(res, kind) {
     payload = view && view.payload;
   } else {
     payload = full.buildSummaryView(chooseSummary(fileSummary, overlay), fileAll, overlay, fileSummary, now);
+    if (payload) await fillMissingTaiexVolumes(payload);
   }
   if (!payload) {
     res.status(404).json({ ok: false });
@@ -514,7 +523,17 @@ async function update(req, res) {
         const previous = overlay && overlay.liveIndex;
         if (index && full.quoteValid(index, taipeiYmd(now), new Date())) {
           if (!previous || !full.quoteValid(previous, taipeiYmd(now), new Date())
-              || quoteStampMs(index) >= quoteStampMs(previous)) return { ...index, code: "t00" };
+              || quoteStampMs(index) >= quoteStampMs(previous)) {
+            const saved = { ...index, code: "t00" };
+            if (previous && full.quoteValid(previous, taipeiYmd(now), new Date())) {
+              const highs = [previous.high, index.high, index.price].map(Number).filter((v) => v > 0);
+              const lows = [previous.low, index.low, index.price].map(Number).filter((v) => v > 0);
+              if (highs.length) saved.high = Math.max(...highs);
+              if (lows.length) saved.low = Math.min(...lows);
+              if (!(Number(saved.volume) > 0) && Number(previous.volume) > 0) saved.volume = previous.volume;
+            }
+            return saved;
+          }
         }
         return previous || null;
       })(),
@@ -545,6 +564,9 @@ async function update(req, res) {
       }
     }
 
+    if (nextSummary.taiex) {
+      syncTaiexSummary(nextSummary.taiex, [fileSummary && fileSummary.taiex, nextOverlay.liveIndex]);
+    }
     let writeError = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
