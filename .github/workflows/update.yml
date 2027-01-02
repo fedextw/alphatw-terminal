@@ -55,6 +55,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Load latest saved data
+        if: github.ref_name == github.event.repository.default_branch
+        run: python3 -u scripts/publish_data.py prepare
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -124,19 +130,6 @@ jobs:
         continue-on-error: true
         run: python -u scripts/ai_team_book.py
 
-      - name: Commit and push updated JSON files
+      - name: Save updated JSON files and publish in scheduled windows
         if: ${{ !cancelled() && steps.market.outcome == 'success' && github.ref_name == github.event.repository.default_branch }}
-        run: |
-          git config user.name "AlphaTW Bot"
-          git config user.email "bot@alphatw.local"
-          git add data/*.json
-          git diff --staged --quiet || git commit -m "chore: update AlphaTW Pro Max full market data"
-          for attempt in 1 2 3 4; do
-            if git push; then
-              exit 0
-            fi
-            echo "git push failed (attempt ${attempt}/4); rebasing on latest main and retrying..."
-            git pull --rebase origin "${GITHUB_REF_NAME}"
-            sleep $((attempt * 4))
-          done
-          exit 1
+        run: python3 -u scripts/publish_data.py finish
